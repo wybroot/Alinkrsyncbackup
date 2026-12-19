@@ -9,6 +9,7 @@ import (
 )
 
 type planConfig struct {
+	Flow                   flowRule
 	Name, Host, Cron, Zone string
 	Enabled, Archived      bool
 	Policy                 backup.Policy
@@ -50,7 +51,8 @@ func (c *Console) planConfig(id string) (planConfig, error) {
 			}
 		}
 	}
-	return p, nil
+	p.Flow, err = c.flowFor(id)
+	return p, err
 }
 
 func (c *Console) recordPlan(actor, id, op string) error {
@@ -109,6 +111,7 @@ func (c *Console) inspectPlan(s session, id string) (lifecycle, error) {
 	view.Token = fmt.Sprintf("%x", sha256.Sum256(data))
 	if s.Role != "admin" {
 		view.Config.Routes = nil
+		view.Config.Flow.Before = ""
 	}
 	return view, nil
 }
@@ -144,6 +147,9 @@ func (c *Console) lifecycleAction(s session, id, op string, in action) (any, err
 		due := int64(0)
 		label = "暂停计划"
 		if op == "resume" {
+			if err = c.checkFlowScope(s, id); err != nil {
+				return nil, err
+			}
 			if _, err = c.previewPlan(s, action{Host: p.Host, Cron: p.Cron, Zone: p.Zone}, time.Now()); err != nil {
 				return nil, err
 			}
@@ -168,6 +174,13 @@ func (c *Console) lifecycleAction(s session, id, op string, in action) (any, err
 	case "archive":
 		if view.Busy || p.Archived || in.Name != p.Name {
 			return nil, problem("请核对任务名称并等待在途备份、重试和清理结束")
+		}
+		linked, e := c.db.Query("SELECT 1 FROM plan_flows WHERE predecessor=? LIMIT 1", id)
+		if e != nil {
+			return nil, e
+		}
+		if len(linked) > 0 {
+			return nil, problem("请先解除其他任务对此任务的依赖")
 		}
 		label = "归档任务"
 		if err = c.db.Exec("UPDATE plans SET due=0 WHERE id=?", id); err != nil {

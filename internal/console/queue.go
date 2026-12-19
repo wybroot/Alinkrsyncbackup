@@ -30,6 +30,9 @@ func (c *Console) finish(id, state, msg string) error {
 
 // Caller holds mu and a short control transaction.
 func (c *Console) enqueue(job, actor, request string) (string, error) {
+	return c.enqueueAttempt(job, actor, request, false)
+}
+func (c *Console) enqueueAttempt(job, actor, request string, retry bool) (string, error) {
 	if request != "" {
 		rows, err := c.db.Query("SELECT run FROM requests WHERE actor=? AND job=? AND key=?", actor, job, request)
 		if err != nil {
@@ -49,6 +52,11 @@ func (c *Console) enqueue(job, actor, request string) (string, error) {
 	} else {
 		if err = c.db.Exec("INSERT INTO queue(id,job,actor,created,state,phase) VALUES(?,?,?,unixepoch(),'queued','等待执行')", id, job, actor); err != nil {
 			return "", err
+		}
+		if !retry {
+			if err = c.bindFlow(id, job, actor); err != nil {
+				return "", err
+			}
 		}
 	}
 	if request != "" {
@@ -216,8 +224,8 @@ func (c *Console) worker(ctx context.Context) error {
 func (c *Console) runOne(parent context.Context) (bool, error) {
 	c.mu.Lock()
 	c.transfers.waiting[primaryLane] = false
-	rows, err := c.db.Query("SELECT q.id,q.job,h.id,h.fingerprint FROM queue q JOIN plans p ON p.id=q.job JOIN hosts h ON h.id=p.host LEFT JOIN backup_retries b ON b.run=q.id WHERE q.state='queued' AND (b.due IS NULL OR b.due<=unixepoch()) ORDER BY q.rowid LIMIT 1")
-	if err != nil || len(rows) == 0 {
+	r, err := c.readyRun(time.Now())
+	if err != nil || r == nil {
 		c.mu.Unlock()
 		return false, err
 	}
@@ -227,7 +235,6 @@ func (c *Console) runOne(parent context.Context) (bool, error) {
 		return false, nil
 	}
 	defer c.releaseTransfer(primaryLane)
-	r := rows[0]
 	id := r[0]
 	if err = c.db.Exec("UPDATE queue SET state='running',started=unixepoch(),phase='准备' WHERE id=?", id); err != nil {
 		c.mu.Unlock()
@@ -330,12 +337,26 @@ func (c *Console) retryBackup(id, job string) error {
 		}
 		number++
 	}
-	if number > 2 {
+	flow, err := c.db.Query("SELECT retries FROM run_flows WHERE run=?", id)
+	if err != nil {
+		return err
+	}
+	limit := 2
+	if len(flow) > 0 {
+		limit, err = strconv.Atoi(flow[0][0])
+		if err != nil {
+			return err
+		}
+	}
+	if number > limit {
 		return nil
 	}
 	delay := []int{60, 300}[number-1] + rand.IntN(11)
-	next, err := c.enqueue(job, "@retry", "")
+	next, err := c.enqueueAttempt(job, "@retry", "", true)
 	if err != nil {
+		return err
+	}
+	if err = c.inheritFlow(id, next); err != nil {
 		return err
 	}
 	if err = c.db.Exec("INSERT INTO backup_retries VALUES(?,?,?,?)", next, root, strconv.Itoa(number), stamp(now()+int64(delay))); err != nil {

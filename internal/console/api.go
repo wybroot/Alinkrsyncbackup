@@ -45,6 +45,7 @@ func decodeLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) b
 }
 
 type action struct {
+	Flow                   *flowRule
 	InspectionDays         *int
 	Setup                  *jobSetup
 	Drill                  *drillPlan
@@ -76,7 +77,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/replicas/{id}/drills/{op}",
 		"POST /api/v1/notices/{id}/{op}",
 		"POST /api/v1/targets/{id}/register",
-		"POST /api/v1/jobs/preview", "PUT /api/v1/jobs/{id}/notifications",
+		"PUT /api/v1/jobs/{id}/flow", "POST /api/v1/jobs/preview", "PUT /api/v1/jobs/{id}/notifications",
 		"POST /api/v1/targets/{id}/probe", "POST /api/v1/jobs/{id}/replicas", "POST /api/v1/copies/{id}/{op}", "POST /api/v1/replicas/{id}/{op}",
 		"POST /api/v1/jobs/{id}/retention", "POST /api/v1/versions/{id}/{op}",
 		"GET /api/v1/me", "GET /api/v1/dashboard", "GET /api/v1/runs/{id}/events",
@@ -173,6 +174,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 			case "POST /api/v1/jobs/{id}/lifecycle/{op}":
 				out, e = c.lifecycleAction(s, id, r.PathValue("op"), in)
 				after = c.notify
+			case "PUT /api/v1/jobs/{id}/flow":
+				e = c.setFlow(s, id, in)
 			case "PUT /api/v1/jobs/{id}/notifications":
 				e = c.updateJobRoutes(s, id, in.Setup)
 				if e == nil {
@@ -255,6 +258,9 @@ func (c *Console) change(s session, pattern, id, req string, in action) (any, fu
 		return deny("无操作权限")
 	}
 	if pattern == "PUT /api/v1/jobs/{id}" || pattern == "POST /api/v1/jobs/{id}/runs" {
+		if err := c.checkFlowScope(s, id); err != nil {
+			return nil, nil, err
+		}
 		if err := c.requireActive(id); err != nil {
 			return nil, nil, err
 		}
@@ -435,6 +441,8 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 	}
 	filter := " WHERE (?='*' OR p.host=?)"
 	if s.canRun() {
+		get("flows", "job before start end retries", `SELECT f.job,CASE WHEN ?='*' OR prev.host=? THEN f.predecessor WHEN f.predecessor IS NOT NULL THEN 'restricted' END,f.opens,f.closes,f.retries
+ FROM plan_flows f JOIN plans p ON p.id=f.job LEFT JOIN plans prev ON prev.id=f.predecessor`+filter, s.Scope, s.Scope, s.Scope, s.Scope)
 		get("hosts", "id name probe checked fingerprint", "SELECT id,name,probe,checked,fingerprint FROM hosts WHERE (?='*' OR id=?) ORDER BY name", s.Scope, s.Scope)
 		if err != nil {
 			return nil, err

@@ -11,7 +11,7 @@ function consoleUI(){
  }
  const ctx=vm.createContext({URLSearchParams,Blob,document:{querySelector:element,addEventListener(){}},fetch:()=>new Promise(()=>{}),clearTimeout(){},AbortSignal});
  const run=s=>vm.runInContext(s,ctx);
- for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","lifecycle","inspections","reports","templates","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
+ for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","lifecycle","inspections","reports","templates","flow","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
  run(`data={me:{Role:"admin",Name:"owner"},runs:[],versions:[],jobs:[{id:"first",name:"<demo>",host:"files",due:"0"}],replicas:[],alarms:[],
  operations:{at:2000000,completed:[],failedCopies:[],runs:[{state:"succeeded",count:"3"},{state:"failed",count:"1"},{state:"canceled",count:"2"}],
  trend:[{at:"1999999",poolTotal:"100",poolFree:"5",controlTotal:"0",controlFree:"0"}],config:{version:"preview"},controlBackup:[]}}`);
@@ -396,4 +396,21 @@ test("templates reuse wizard fields and confirm server preview only",async()=>{
  assert.equal(run("requests[1].path"),"templates/preview");
  await run("batchEl.onsubmit(submitEvent)");
  assert.deepEqual(JSON.parse(run('JSON.stringify(requests[2])')),{path:"templates/apply",method:"POST",body:{Ticket:"ok"}});
+});
+
+test("task flow order, scope, cycle checks and escaped window summary",()=>{
+ const {run}=consoleUI();
+ run(`data.jobs.push({id:"db",name:"DB",host:"web"},{id:"files",name:"files",host:"web"},{id:"old",name:"old",archived:"1"});
+ data.flows=[{job:"first",before:"db",start:"22:00",end:"02:00",retries:"1"},{job:"files",before:"first",retries:"2"}]`);
+ assert.equal(run('flowOrder("files")'),"DB → <demo> → files");
+ assert.throws(()=>run('flowOrder("db","files")'),/循环依赖/);
+ assert.throws(()=>run('flowOrder("db","restricted")'),/权限范围/);
+ assert.match(run('flowBadge(data.flows[0])'),/22:00–02:00/);
+ assert.match(run('flowBadge(data.flows[1])'),/&lt;demo&gt;/);
+ assert.match(run('planButtons(data.jobs[0],true)'),/任务编排/);
+ assert.doesNotMatch(run('planButtons(data.jobs[0],false)'),/任务编排/);
+ const form=run('flowForm("files",{Zone:"UTC",Flow:{Before:"first",Start:"",End:"",Retries:0}})');
+ assert.doesNotMatch(form,/value="old"|value="files"|<demo>/);
+ assert.match(form,/value="first" selected/);
+ assert.match(form,/value="0" selected/);
 });

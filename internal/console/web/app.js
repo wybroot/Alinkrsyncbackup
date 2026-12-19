@@ -166,10 +166,11 @@ function render(){
   if(r.oldest&&Date.now()/1000-Number(r.oldest)>86400)alerts.push(esc(r.name)+" → "+esc(r.target)+" 积压已超过 24 小时");
  }
  const warnings=alerts.map(a=>`<p class="alert">${a}</p>`).join("");
+ const flows=new Map((data.flows||[]).map(f=>[f.job,f]));
  const jobTable=()=>table("任务与计划",["任务 / 来源","计划","下次执行","最近可用版本","最近运行",...(write?["操作"]:[])],jobs.filter(j=>matchesJobFilter(j,focusList)).map(j=>[
   esc(j.name)+"<small>"+esc(hosts.find(h=>h.id===j.host)?.name||j.host)+"</small>"+
    (hosts.find(h=>h.id===j.host)?.type==="Windows · 静态文件批次"?"<small>签发凭证用任务 ID · "+esc(j.id)+"</small>":""),
-  (j.archived==="1"?"已归档":j.due==="0"?"已停用":esc(j.cron))+"<small>"+esc(j.zone)+"</small>",when(j.due),when(j.latest)+"<small>最近主池演练通过 "+when(j.lastDrill)+"</small><small>"+button("history","查看版本",j.id)+"</small>",badge(j.lastState),
+  (j.archived==="1"?"已归档":j.due==="0"?"已停用":esc(j.cron))+"<small>"+esc(j.zone)+"</small>"+flowBadge(flows.get(j.id)),when(j.due),when(j.latest)+"<small>最近主池演练通过 "+when(j.lastDrill)+"</small><small>"+button("history","查看版本",j.id)+"</small>",badge(j.lastState),
   ...(write?[planButtons(j,admin)]:[])
  ]),focusList?"没有符合条件的任务":"尚未创建任务。请先登记来源。");
  const runTable=rows=>table("运行记录",["任务 / 触发者","排队时间","耗时","状态","阶段与结果",...(write?["操作"]:[])],rows.map(r=>[
@@ -452,6 +453,7 @@ document.addEventListener("click",async e=>{
   if(op.startsWith("drill-")){await drillCommand(op,id);return}
   if(op==="job-filter"){focusList=id;render();return}
   if(op==="job"&&!id){jobWizard();return}
+  if(op==="flow"){await flowEditor(id);return}
   if(op==="lifecycle"){await managePlan(id);return}
   if(op==="job-notifications"){jobNotifications(id);return}
   if(op==="host"||op==="job"){editor(op==="job",id);return}
@@ -483,6 +485,7 @@ document.addEventListener("click",async e=>{
    await refresh();toast(op==="verify"?"已申请读回校验":"已更新保护状态");return;
   }
   if(op==="log"){logID=id;show("运行日志","读取中…");await logs(id);return}
+  if(op==="run"&&!confirmFlow(id))return;
   if(op==="cancel"&&!confirm("确认取消本次运行？已发布的版本会保留。"))return;
   const path={run:"jobs/"+id+"/runs",cancel:"runs/"+id+"/cancel",probe:"hosts/"+id+"/probe"}[op];
   const result=await api(path,"POST",{});
