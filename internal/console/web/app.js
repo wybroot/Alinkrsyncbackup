@@ -3,7 +3,7 @@ const $=s=>document.querySelector(s);
 const esc=x=>String(x??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
 const pages={home:"备份概览",operations:"运维中心",reports:"统计报表",connections:"业务配置",templates:"策略模板",hosts:"来源主机",jobs:"备份任务",runs:"运行记录",events:"日志查询",versions:"备份版本",inspections:"完整性巡检",drills:"恢复演练",copies:"副本管理",pool:"存储池",notices:"告警通知",audit:"操作审计",accounts:"账号与会话",settings:"系统配置"};
 const noticeKinds={freshness:"恢复点时效",missed:"计划未启动",anomaly:"异常变更",backup:"备份失败",drill:"恢复演练",control:"控制库备份",capacity:"容量",maintenance:"保留维护",source:"来源异常",inspection:"主池巡检",integrity:"完整性",test:"渠道测试"};
-const noticeKind=k=>esc(noticeKinds[k]||(k.startsWith("replica-budget-")?"副本容量预警 · "+k.slice(15):"")||(k.startsWith("drill-")?"副本演练 · "+k.slice(6):k.startsWith("copy-")?"副本 #"+k.slice(5):k));
+const noticeKind=k=>esc(noticeKinds[k]||replicaNotice(k)||(k.startsWith("replica-budget-")?"副本容量预警 · "+k.slice(15):"")||(k.startsWith("drill-")?"副本演练 · "+k.slice(6):k.startsWith("copy-")?"副本 #"+k.slice(5):k));
 function noticePage(){
  const incidentTable=table("当前告警",["任务","类型","发生时间","处理人"],data.incidents.map(i=>[
   esc(i.job),noticeKind(i.kind),when(i.opened),i.ack?esc(i.ack)+" 已确认":button("notice-ack","确认告警",i.id)
@@ -162,9 +162,10 @@ function render(){
   for(const [name,v] of [["主池",data.capacity.Pool],["控制目录",data.capacity.Control]])if(v.Message)alerts.push(name+" · "+esc(v.Message));
  }else if(data.free==null)alerts.push("无法读取存储池容量");
  for(const r of replicas){
+  const issues=replicaWarnings(r);
+  if(issues.length)alerts.push(esc(r.name)+" → "+esc(r.target)+" · "+esc(issues.join(" · ")));
   if(copies.some(c=>c.job===r.job&&c.target===r.target&&c.state==="failed"))alerts.push(esc(r.name)+" → "+esc(r.target)+" 有副本失败，请在副本管理中重试");
   if(Number(r.warnMiB)>0&&Number(r.used)>=Number(r.warnMiB)*1048576)alerts.push(esc(r.name)+" → "+esc(r.target)+" 副本已达逻辑容量预警值");
-  if(r.oldest&&Date.now()/1000-Number(r.oldest)>86400)alerts.push(esc(r.name)+" → "+esc(r.target)+" 积压已超过 24 小时");
  }
  const warnings=alerts.map(a=>`<p class="alert">${a}</p>`).join("");
  const flows=new Map((data.flows||[]).map(f=>[f.job,f]));
@@ -203,11 +204,12 @@ function render(){
   ...(write?[(v.requested==="1"?"":button("verify","读回校验",v.id))+guardButtons(v,admin)]:[])
  ]),"没有符合条件的版本，请调整查询条件")+'<div class="pager">'+(historyCursors.length>1?button("prevVersions","上一页"):"")+"<span>本页 "+versions.length+" 条</span>"+(data.nextVersion?button("nextVersions","下一页"):"")+"</div>"+(restore?deliveryTable():"");break;
  case "copies":
-  html=table("复制任务",["来源 → 目标","触发方式","本地最近可用","副本最近通过","待同步 / 保护容量","已核验逻辑大小",...(admin?["操作"]:[])],replicas.map(r=>[
+  html=button("replica-filter",focusList==="replica-alert"?"显示全部复制任务":"仅看时效与一致性异常 · "+replicas.filter(r=>replicaWarnings(r).length).length,"")+
+  table("复制任务",["来源 → 目标","触发方式","本地最近可用","副本最近通过","待同步 / 保护容量","已核验逻辑大小",...(admin?["操作"]:[])],replicas.filter(r=>focusList!=="replica-alert"||replicaWarnings(r).length).map(r=>[
    esc(r.name)+" → "+esc(r.target),(r.enabled==="0"?"已暂停":r.cron?esc(r.cron)+"<small>"+esc(r.zone)+"</small>":"主版本发布后")+(r.recheck==="1"?"<small>每 "+esc(r.days||30)+" 天复核</small>":""),
-   when(jobs.find(j=>j.id===r.job)?.latest),when(r.latest),esc(r.pending)+" 份 · "+size(r.bytes),replicaUsage(r),
-   ...(admin?[(r.enabled==="1"?button("pause","暂停",r.id):button("resume","恢复",r.id))+button("replica-retention","保留与预警",r.id)+button("cleanup-list","安全清理",r.id)]:[])
-  ]),"先在「存储池」测试目标，再从「备份任务」创建副本。")+
+   when(jobs.find(j=>j.id===r.job)?.latest),when(r.latest)+replicaHealth(r),replicaPending(r),replicaUsage(r),
+   ...(admin?[(r.enabled==="1"?button("pause","暂停",r.id):button("resume","恢复",r.id))+button("replica-freshness","副本时效",r.id)+(r.gap?button("replica-catch-up","补复制最新版本",r.id):"")+button("replica-retention","保留与预警",r.id)+button("cleanup-list","安全清理",r.id)]:[])
+  ]),focusList==="replica-alert"?"当前没有时效与一致性异常":"先在「存储池」测试目标，再从「备份任务」创建副本。")+
   table("同一版本的复制记录",["任务 / 目标","数据时间 / 源版本","状态","阶段 / 尝试次数","上次读回通过",...(write?["操作"]:[])],copies.map(c=>[
    esc(c.name)+"<small>"+esc(c.target)+"</small>",when(c.dataTime)+"<small>"+esc(c.origin)+"</small>",badge(c.state),
    progress(c)+"<small>"+esc(c.attempts)+" 次</small>",when(c.checked),
@@ -472,6 +474,9 @@ document.addEventListener("click",async e=>{
    else confirmDelivery(id,r.target,true,true,"<p>仅回退本次覆盖的文件。新增文件会保留，已变更的文件将阻止回退。</p>");
    return;
   }
+  if(op==="replica-filter"){focusList=focusList==="replica-alert"?"":"replica-alert";render();return}
+  if(op==="replica-freshness"){replicaFreshnessEditor(data.replicas.find(r=>r.id===id));return}
+  if(op==="replica-catch-up"){await replicaCatchUp(data.replicas.find(r=>r.id===id));return}
   if(op==="replicate"){replicaEditor(id);return}
   if(op==="registerPool"){registerPool(id);return}
   if(op==="target"){try{const result=await api("targets/"+id+"/probe","POST",{});toast(result.message)}finally{await refresh()}return}
@@ -482,7 +487,7 @@ document.addEventListener("click",async e=>{
     body.Origin=data.copies.find(c=>c.id===id).origin;
     if(!confirm("放弃复制 "+body.Origin+" 并解除此次清理保护？"))return;
    }
-   if(op==="pause"&&!confirm("暂停后不再接收新版本。已有待办继续受保护，正在运行的复制会继续。"))return;
+   if(op==="pause"&&!confirm("暂停后停止接收和启动复制，解除积压、过期和缺失提醒。已有待办继续受保护，正在运行的复制会继续。恢复后可手动补复制最新版本。"))return;
    await api((["pause","resume"].includes(op)?"replicas/":"copies/")+id+"/"+op,"POST",body);
    await refresh();return;
   }

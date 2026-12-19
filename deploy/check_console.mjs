@@ -69,9 +69,17 @@ freshness.elements.GraceMinutes={value:"60"};
 await freshness.onsubmit({preventDefault(){}});
 assert.deepEqual(JSON.parse(run('JSON.stringify(calls.find(c=>c.path==="jobs/j1/freshness"))')),
  {path:"jobs/j1/freshness",method:"PUT",body:{Token:"reviewed",Freshness:{MaxHours:36,GraceMinutes:60}}});
+run('data.replicas=[{id:"r1",name:"合同",target:"vault",lagHours:"24",maxHours:"0",revision:"reviewed"}]');
+await press("replica-freshness","r1");
+const limits=element("#replicaLimits");
+limits.elements.LagHours={value:"12"};
+limits.elements.MaxHours={value:"36"};
+await limits.onsubmit({preventDefault(){}});
+assert.deepEqual(JSON.parse(run('JSON.stringify(calls.find(c=>c.path==="replicas/r1/freshness"))')),
+ {path:"replicas/r1/freshness",method:"POST",body:{Token:"reviewed",ReplicaLimits:{LagHours:12,MaxHours:36}}});
 run('page="versions"; data.me.Role="auditor";render()');
 assert.doesNotMatch(body(),/浏览 \/ 恢复/);
 run('data.me.Role="restorer";render()');
 assert.match(body(),/浏览 \/ 恢复/);
 assert.doesNotMatch(body(),/读回校验/);
-console.log("首页筛选、历史翻页、计划确认、备份时效、角色操作与阶段进度的离线渲染检查通过。");
+console.log("首页筛选、历史翻页、计划确认、备份与副本时效、角色操作与阶段进度的离线渲染检查通过。");

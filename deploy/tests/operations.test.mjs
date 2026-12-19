@@ -11,7 +11,7 @@ function consoleUI(){
  }
  const ctx=vm.createContext({URLSearchParams,Blob,document:{querySelector:element,addEventListener(){}},fetch:()=>new Promise(()=>{}),clearTimeout(){},AbortSignal});
  const run=s=>vm.runInContext(s,ctx);
- for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-retention","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
+ for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-freshness","replica-retention","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
  run(`data={me:{Role:"admin",Name:"owner"},runs:[],versions:[],jobs:[{id:"first",name:"<demo>",host:"files",due:"0"}],replicas:[],alarms:[],
  operations:{at:2000000,completed:[],failedCopies:[],runs:[{state:"succeeded",count:"3"},{state:"failed",count:"1"},{state:"canceled",count:"2"}],
  trend:[{at:"1999999",poolTotal:"100",poolFree:"5",controlTotal:"0",controlFree:"0"}],config:{version:"preview"},controlBackup:[]}}`);
@@ -457,6 +457,33 @@ test("S3 targets show explicit Object Lock policy only when configured",()=>{
  assert.match(run('targetOption({id:"s3",type:"s3",lockMode:"GOVERNANCE",lockDays:"7"})'),/GOVERNANCE 7 天/);
 });
 
+test("replica health distinguishes missing, stale and mismatching versions",async()=>{
+ const {run,html}=consoleUI();
+ run(`page="copies";data.replicas=[
+ {job:"first",id:"r",target:"<vault>",name:"demo",enabled:"1",sourceOrigin:"abc",gap:"未复制",lag:"等待超时",oldest:"1",lagDeadline:"90",pending:"2",bytes:"123"},
+ {job:"first",id:"b",target:"second",enabled:"1",sourceOrigin:"abc",latestOrigin:"abc",sourceState:"succeeded",pending:"0",bytes:"0"}
+ ];render()`);
+ assert.match(html(),/仅看时效与一致性异常 · 1/);
+ assert.match(html(),/最新版本已读回通过/);
+ assert.match(html(),/补复制最新版本/);
+ assert.match(html(),/积压截止/);
+ assert.equal(run('noticeKind("replica-gap-r")'),"最新版本未复制 · &lt;vault&gt;");
+ run('focusList="replica-alert";data.me.Role="operator";render()');
+ assert.doesNotMatch(html(),/second|补复制最新版本|副本时效/);
+ run('data.me.Role="admin";data.replicas[0].mismatch="<a>";data.replicas[0].difference="记录异常";render()');
+ assert.match(html(),/异常源版本 &lt;a&gt;/);
+ const calls=await run(`(async()=>{
+  const calls=[];
+  api=async(...args)=>calls.push(args);
+  refresh=async()=>{};toast=()=>{};
+  globalThis.confirm=()=>false;
+  await replicaCatchUp(data.replicas[0]);
+  globalThis.confirm=()=>true;
+  await replicaCatchUp(data.replicas[0]);
+  return JSON.stringify(calls)
+ })()`);
+ assert.deepEqual(JSON.parse(calls),[["replicas/r/catch-up","POST",{Origin:"abc"}]]);
+});
 test("replica budgets, free space freshness and non-destructive forecast",()=>{
  const {run,html}=consoleUI();
  run(`page="copies";data.replicas=[{job:"first",target:"vault",id:"r",enabled:"1",warnMiB:"1",used:"1048576",pending:"0",bytes:"0"}];render()`);

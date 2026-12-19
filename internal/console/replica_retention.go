@@ -52,7 +52,7 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 		return nil, problem("仅管理员可管理副本保留规则")
 	}
 	rows, err := c.db.Query(`SELECT r.target,r.config,r.job,coalesce(p.enabled,0),coalesce(p.recent,7),coalesce(p.days,30),coalesce(p.warn_mib,0),coalesce(p.revision,''),
- EXISTS(SELECT 1 FROM alarms WHERE job=r.job),
+ EXISTS(SELECT 1 FROM alarms WHERE job=r.job) OR EXISTS(SELECT 1 FROM replica_differences WHERE replica=r.id),
  EXISTS(SELECT 1 FROM replica_drills WHERE replica=r.id AND state IN ('queued','running')),
  coalesce((SELECT version FROM replica_drills WHERE replica=r.id AND state='succeeded' ORDER BY ended DESC,rowid DESC LIMIT 1),''),
  EXISTS(SELECT 1 FROM plan_archives WHERE job=r.job)

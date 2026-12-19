@@ -213,10 +213,7 @@ func (c *Console) newReplica(s session, job string, in action) (any, error) {
 	}
 	// Include the latest ready point on creation. Future publications enqueue
 	// atomically in Store.register, even while the destination is unreachable.
-	err = c.db.Exec(`INSERT INTO copies(replica,origin,data_time,digest,bytes,state)
- SELECT ?,r.id,k.data_time,b.digest,b.bytes,? FROM runs r JOIN snapshots b USING(id) JOIN protection k USING(id)
- WHERE r.job=? AND b.status='ready' AND r.id NOT IN(SELECT id FROM removals)
- ORDER BY r.rowid DESC LIMIT 1`, id, state, job)
+	err = c.queueLatest(id, state)
 	if err != nil {
 		return nil, err
 	}
@@ -244,10 +241,13 @@ func (c *Console) replicaAction(s session, id, op string) error {
 	if err = c.db.Exec("UPDATE replicas SET enabled=? WHERE id=?", flag, id); err != nil {
 		return err
 	}
+	if err = c.monitorReplicas(now(), id); err != nil {
+		return err
+	}
 	return audit(c.db, s.Name, msg, id)
 }
 func (c *Console) copyAction(s session, id, op string, in action) error {
-	rows, err := c.db.Query("SELECT p.host,c.state,c.origin,c.checked FROM copies c JOIN replicas r ON c.replica=r.id JOIN plans p ON p.id=r.job WHERE c.id=?", id)
+	rows, err := c.db.Query("SELECT p.host,c.state,c.origin,c.checked,c.replica FROM copies c JOIN replicas r ON c.replica=r.id JOIN plans p ON p.id=r.job WHERE c.id=?", id)
 	if err != nil {
 		return err
 	}
@@ -281,6 +281,9 @@ func (c *Console) copyAction(s session, id, op string, in action) error {
 		return problem("未知操作")
 	}
 	if err = c.db.Exec("UPDATE copies SET state=?,phase=? WHERE id=?", next, msg, id); err != nil {
+		return err
+	}
+	if err = c.monitorReplicas(now(), rows[0][4]); err != nil {
 		return err
 	}
 	return audit(c.db, s.Name, msg, rows[0][2])
@@ -325,15 +328,7 @@ func (c *Console) copyView(s session, out map[string]any) error {
 		sort.Slice(targets, func(i, j int) bool { return targets[i]["id"] < targets[j]["id"] })
 		out["targets"] = targets
 	}
-	plans, err := c.records("id job name target enabled cron zone due recheck days pending bytes oldest latest used warnMiB",
-		`SELECT r.id,r.job,p.name,r.target,r.enabled,r.cron,r.zone,r.due,r.recheck,coalesce((SELECT days FROM inspection_plans WHERE job=r.job AND replica=r.id),30*r.recheck),
- (SELECT count(*) FROM copies WHERE replica=r.id AND state NOT IN ('succeeded','abandoned','expired','retiring')),
- (SELECT coalesce(sum(bytes),0) FROM copies WHERE replica=r.id AND state NOT IN ('succeeded','abandoned','expired','retiring')),
- (SELECT min(created) FROM copies WHERE replica=r.id AND state NOT IN ('succeeded','abandoned','expired','retiring')),
- (SELECT data_time FROM copies WHERE replica=r.id AND state='succeeded' ORDER BY data_time DESC LIMIT 1),
- (SELECT coalesce(sum(bytes),0) FROM copies WHERE replica=r.id AND checked>0),
- coalesce((SELECT warn_mib FROM replica_retention WHERE replica=r.id),0)
- FROM replicas r JOIN plans p ON p.id=r.job WHERE (?='*' OR p.host=?) ORDER BY r.rowid DESC`, s.Scope, s.Scope)
+	plans, err := c.replicaOverview(s.Scope, "", now())
 	if err != nil {
 		return err
 	}
@@ -402,7 +397,7 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 		c.mu.Unlock()
 		return false, err
 	}
-	rows, err := c.db.Query(`SELECT c.id,c.origin,r.job,c.digest,r.target,r.config,b.status,b.digest,c.checked,c.replica,c.bytes,c.state
+	rows, err := c.db.Query(`SELECT c.id,c.origin,r.job,c.digest,r.target,r.config,b.status,b.digest,c.checked,c.replica,c.bytes,c.state,EXISTS(SELECT 1 FROM replica_differences WHERE id=c.id)
  FROM copies c JOIN replicas r ON r.id=c.replica LEFT JOIN snapshots b ON b.id=c.origin
  WHERE r.enabled=1 AND (c.state='queued' OR (r.recheck=1 AND c.state='succeeded' AND c.checked<=unixepoch()-86400*coalesce((SELECT days FROM inspection_plans WHERE job=r.job AND replica=r.id),30))) ORDER BY c.state='queued' DESC,c.checked,c.id LIMIT 1`)
 	if err != nil || len(rows) == 0 {
@@ -470,6 +465,8 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 	switch {
 	case !ok || t.Fingerprint() != row[5]:
 		err = errors.New("目标配置已变更")
+	case row[12] == "1":
+		err = errors.New("源版本与复制记录不一致")
 	case row[8] != "0":
 		err = t.Recheck(ctx, c.store.Config, origin, job, row[3], progress)
 	case row[6] != "ready" || row[7] != row[3]:
@@ -523,6 +520,9 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 		}
 		if err := c.db.Exec("INSERT INTO copy_history(copy,result) VALUES(?,?)", id, msg); err != nil {
 			return err
+		}
+		if e := c.monitorReplicas(now(), row[9]); e != nil {
+			return e
 		}
 		return audit(c.db, "@replica", target+" "+msg, origin)
 	})

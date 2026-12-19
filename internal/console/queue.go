@@ -80,7 +80,10 @@ func (c *Console) schedule(at int64) error {
 		if err := c.due(at, ""); err != nil {
 			return err
 		}
-		return c.monitorFreshness(at, "")
+		if err := c.monitorFreshness(at, ""); err != nil {
+			return err
+		}
+		return c.monitorReplicas(at, "")
 	})
 }
 

@@ -74,6 +74,25 @@ const freshnessFields = `p.id,p.cron,p.zone,p.due,f.first_due,f.pending_due,f.ma
  EXISTS(SELECT 1 FROM runs WHERE job=p.id AND state='succeeded')`
 const freshnessNames = "id cron zone due firstDue pendingDue maxHours graceMinutes latest published"
 
+func dataDeadline(data time.Time, hours, cron, zone string, grace int64) (int64, error) {
+	n, err := strconv.ParseInt(hours, 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	if n != 0 {
+		return data.Unix() + n*3600, nil
+	}
+	plan, err := parsePlan(cron, zone)
+	if err != nil {
+		return 0, err
+	}
+	slot, err := plan.next(data)
+	if err != nil {
+		return 0, err
+	}
+	return max(data.Unix()+26*3600, slot+grace), nil
+}
+
 func freshnessStatus(r record, at int64) (stale, missed string, err error) {
 	if r["due"] == "0" {
 		return
@@ -111,21 +130,9 @@ func freshnessStatus(r record, at int64) (stale, missed string, err error) {
 		if e != nil {
 			return "主池恢复点数据时间无效", missed, nil
 		}
-		hours, e := strconv.ParseInt(r["maxHours"], 10, 64)
+		deadline, e = dataDeadline(data, r["maxHours"], r["cron"], r["zone"], grace)
 		if e != nil {
 			return "", "", e
-		}
-		deadline = data.Unix() + hours*3600
-		if hours == 0 {
-			plan, e := parsePlan(r["cron"], r["zone"])
-			if e != nil {
-				return "", "", e
-			}
-			slot, e := plan.next(data)
-			if e != nil {
-				return "", "", e
-			}
-			deadline = max(data.Unix()+26*3600, slot+grace)
 		}
 		if at > deadline {
 			stale = "主池最近可用恢复点的数据已过期，请检查备份和源数据时间"

@@ -45,6 +45,7 @@ func decodeLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) b
 }
 
 type action struct {
+	ReplicaLimits          *replicaLimits
 	ReplicaPolicy          *replicaPolicy
 	HoldDays               int
 	Reason                 string
@@ -174,7 +175,9 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 			case "POST /api/v1/copies/{id}/{op}":
 				e = c.copyAction(s, id, r.PathValue("op"), in)
 			case "POST /api/v1/replicas/{id}/{op}":
-				if op := r.PathValue("op"); op == "cleanup" || op == "cancel-cleanup" {
+				if op := r.PathValue("op"); op == "freshness" || op == "catch-up" {
+					e = c.updateReplicaHealth(s, id, op, in)
+				} else if op == "cleanup" || op == "cancel-cleanup" {
 					e = c.cleanupAction(s, id, op, in)
 				} else if op == "retention" {
 					out, e = c.replicaRetention(s, id, in)
