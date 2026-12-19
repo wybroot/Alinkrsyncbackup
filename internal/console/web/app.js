@@ -309,10 +309,13 @@ async function retention(id){
  };
  display(initial);
 }
+function targetLock(t){
+ return t.lockMode?"<small>Object Lock · "+esc(t.lockMode)+" · "+esc(t.lockDays)+" 天</small>":"";
+}
 function targetTable(targets){
  return table("副本目标",["名称 / 池标识","类型","剩余 / 总容量","连接与位置","操作"],targets.map(t=>[
   esc(t.label||t.id)+(t.label?"<small>"+esc(t.id)+"</small>":"")+"<small>"+esc(t.pool||"尚未登记")+"</small>",
-  esc(({local:"本地盘",nas:"NAS",sftp:"SFTP",s3:"S3 兼容"})[t.type]),
+  esc(({local:"本地盘",nas:"NAS",sftp:"SFTP",s3:"S3 兼容"})[t.type])+targetLock(t),
   t.free==null?"未报告":size(t.free)+" / "+size(t.total),
   esc(t.status)+"<small>"+when(t.checked)+"</small>",
   t.status==="正在探测"?"请稍候":t.pool?button("target","测试目标",t.id):button("registerPool","登记并测试",t.id,"primary")
@@ -324,7 +327,7 @@ function registerPool(id){
  if(!t?.token)return toast("目标已变化，请刷新");
  show("登记副本目标 · "+id,`<form id="poolEditor">
   <p class="review">${esc(t.type)} · ${esc(id)}<small>确认服务端已为该目标分配专用空目录或全新前缀。</small></p>
-  <p>将试写、读回并清理测试对象，成功后写入永久池标识。已有存储池请在服务端填写原池 ID。</p>
+  <p>${t.lockMode?targetLock(t)+"只读检查桶能力后写入池标识。登记和备份写入的对象可能无法提前删除，请核对保留期限与费用。":"将试写、读回并清理测试对象，成功后写入永久池标识。"}已有存储池请在服务端填写原池 ID。</p>
   <label>显示名称<input name="Name" required maxlength="40" value="${esc(t.label||id)}"></label>
   <label>输入目标标识 ${esc(id)} 确认<input name="Target" autocomplete="off" required></label>
   <button class="primary">确认登记并测试</button></form>`);
@@ -342,7 +345,7 @@ function registerPool(id){
   finally{submit.disabled=false;await refresh()}
  };
 }
-const targetOption=t=>'<option value="'+esc(t.id)+'">'+esc(t.label||t.id)+' · '+esc(t.type)+' · '+esc(t.status)+(t.free!=null?' · 剩余 '+size(t.free):'')+'</option>';
+const targetOption=t=>'<option value="'+esc(t.id)+'">'+esc(t.label||t.id)+' · '+esc(t.type)+(t.lockMode?' · '+esc(t.lockMode)+' '+esc(t.lockDays)+' 天':'')+' · '+esc(t.status)+(t.free!=null?' · 剩余 '+size(t.free):'')+'</option>';
 function replicaEditor(id){
  const targets=data.targets.filter(t=>t.selectable==="true");
  if(!targets.length){page="pool";render();toast("请先在存储池中测试复制目标");return}

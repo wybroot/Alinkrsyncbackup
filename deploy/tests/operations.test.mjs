@@ -429,3 +429,11 @@ test("guard expiry, review and role boundaries",()=>{
  assert.match(run("guardButtons(guarded,true)"),/解锁/);
  assert.match(run('guardButtons({locked:"0",id:"ver",expires:"1"},false)'),/撤回并锁定/);
 });
+
+test("S3 targets show explicit Object Lock policy only when configured",()=>{
+ const {run}=consoleUI();
+ assert.equal(run('targetLock({type:"s3"})'),"");
+ const html=run('targetTable([{id:"s3",type:"s3",lockMode:"COMPLIANCE",lockDays:"30"}])');
+ assert.match(html,/COMPLIANCE · 30 天/);
+ assert.match(run('targetOption({id:"s3",type:"s3",lockMode:"GOVERNANCE",lockDays:"7"})'),/GOVERNANCE 7 天/);
+});

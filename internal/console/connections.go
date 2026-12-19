@@ -17,20 +17,22 @@ import (
 
 // Only the alias and Kind may be returned to the browser.
 type profile struct {
-	Kind        string
-	Root        string `json:",omitempty"`
-	Host        string `json:",omitempty"`
-	Port        int    `json:",omitempty"`
-	User        string `json:",omitempty"`
-	Identity    string `json:",omitempty"`
-	KnownHosts  string `json:",omitempty"`
-	Credentials string `json:",omitempty"`
-	CA          string `json:",omitempty"`
-	Share       string `json:",omitempty"`
-	Mount       string `json:",omitempty"`
-	Endpoint    string `json:",omitempty"`
-	Bucket      string `json:",omitempty"`
-	Region      string `json:",omitempty"`
+	ObjectLockMode string `json:",omitempty"`
+	ObjectLockDays int    `json:",omitempty"`
+	Kind           string
+	Root           string `json:",omitempty"`
+	Host           string `json:",omitempty"`
+	Port           int    `json:",omitempty"`
+	User           string `json:",omitempty"`
+	Identity       string `json:",omitempty"`
+	KnownHosts     string `json:",omitempty"`
+	Credentials    string `json:",omitempty"`
+	CA             string `json:",omitempty"`
+	Share          string `json:",omitempty"`
+	Mount          string `json:",omitempty"`
+	Endpoint       string `json:",omitempty"`
+	Bucket         string `json:",omitempty"`
+	Region         string `json:",omitempty"`
 }
 
 type connectionInput struct {
@@ -54,7 +56,7 @@ func (p profile) target(root string) backup.Target {
 	if driver == "local-target" {
 		driver = "local"
 	}
-	return backup.Target{Driver: driver, Root: root, Host: p.Host, Port: p.Port, User: p.User, Identity: p.Identity, KnownHosts: p.KnownHosts, Mount: p.Mount, Share: p.Share, Endpoint: p.Endpoint, Bucket: p.Bucket, Region: p.Region, Credentials: p.Credentials, CA: p.CA}
+	return backup.Target{Driver: driver, ObjectLockMode: p.ObjectLockMode, ObjectLockDays: p.ObjectLockDays, Root: root, Host: p.Host, Port: p.Port, User: p.User, Identity: p.Identity, KnownHosts: p.KnownHosts, Mount: p.Mount, Share: p.Share, Endpoint: p.Endpoint, Bucket: p.Bucket, Region: p.Region, Credentials: p.Credentials, CA: p.CA}
 }
 func (p profile) valid() bool {
 	root := filepath.IsAbs(p.Root) && filepath.Clean(p.Root) == p.Root && p.Root != "/"
@@ -69,6 +71,7 @@ func (p profile) valid() bool {
 		base.Mount, base.Share = p.Mount, p.Share
 		return p == base && p.target(p.Root).Validate() == nil
 	case "s3":
+		base.ObjectLockMode, base.ObjectLockDays = p.ObjectLockMode, p.ObjectLockDays
 		base.Endpoint, base.Region, base.Bucket, base.Credentials, base.CA = p.Endpoint, p.Region, p.Bucket, p.Credentials, p.CA
 		return p == base && (p.CA == "" || filepath.IsAbs(p.CA)) && p.target(p.Root).Validate() == nil
 	case "ssh", "sftp":

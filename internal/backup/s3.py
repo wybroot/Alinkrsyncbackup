@@ -1,4 +1,6 @@
 """Embedded helper for bounded immutable S3 archive objects."""
+import datetime
+import struct
 import json
 import os
 import stat
@@ -25,9 +27,26 @@ def client(cfg):
                       s3={"addressing_style": "path"}))
 
 
+def lock_deadline(response, mode):
+    version = response.get("VersionId")
+    until = response.get("ObjectLockRetainUntilDate")
+    if (not version or version == "null" or not until or until.tzinfo is None
+            or response.get("ObjectLockMode") != mode):
+        return 0
+    return int(until.timestamp())
+
+
 def run(api, cfg, op, key, limit, src, dst):
     params = {"Bucket": cfg["Bucket"], "Key": cfg["Root"] + "/" + key}
-    if op == "list":
+    mode = cfg.get("ObjectLockMode")
+    if op == "capabilities":
+        bucket = {"Bucket": cfg["Bucket"]}
+        if api.get_bucket_versioning(**bucket).get("Status") != "Enabled":
+            return 46
+        lock = api.get_object_lock_configuration(**bucket)["ObjectLockConfiguration"]
+        if lock.get("ObjectLockEnabled") != "Enabled":
+            return 46
+    elif op == "list":
         prefix = cfg["Root"] + "/"
         pages = api.get_paginator("list_objects_v2")
         for page in pages.paginate(Bucket=cfg["Bucket"], Prefix=prefix, Delimiter="/"):
@@ -37,7 +56,7 @@ def run(api, cfg, op, key, limit, src, dst):
                 name = obj["Key"][len(prefix):]
                 if len(name) == 39 and name.endswith(".commit") and all(c in "0123456789abcdef" for c in name[:32]):
                     dst.write(name.encode("ascii") + b"\n")
-    elif op == "get":
+    elif op in ("get", "get-locked"):
         try:
             response = api.get_object(**params)
         except ClientError as exc:
@@ -49,17 +68,33 @@ def run(api, cfg, op, key, limit, src, dst):
             data = stream.read(limit + 1)
             if len(data) > limit or len(data) != response["ContentLength"]:
                 raise ValueError("size mismatch")
+            if op == "get-locked":
+                dst.write(struct.pack(">q", lock_deadline(response, mode)))
             dst.write(data)
         finally:
             stream.close()
     elif op == "put":
+        options = {}
+        if mode:
+            until = datetime.datetime.fromtimestamp(cfg["LockUntil"], datetime.timezone.utc)
+            if until <= datetime.datetime.now(datetime.timezone.utc):
+                return 46
+            options = dict(ObjectLockMode=mode, ObjectLockRetainUntilDate=until,
+                           ChecksumAlgorithm="SHA256")
         try:
-            api.put_object(**params, Body=src.read(), IfNoneMatch="*")
+            response = api.put_object(**params, Body=src.read(), IfNoneMatch="*", **options)
         except ClientError as exc:
             if exc.response["Error"]["Code"] in ("PreconditionFailed", "412"):
                 return 45
             raise
-    elif op == "delete" and key.startswith("probe-"):
+        if mode:
+            version = response.get("VersionId")
+            if not version or version == "null":
+                return 46
+            head = api.head_object(**params, VersionId=version)
+            if head.get("VersionId") != version or lock_deadline(head, mode) < cfg["LockUntil"]:
+                return 46
+    elif op == "delete" and not mode and key.startswith("probe-"):
         version = api.head_object(**params).get("VersionId")
         if version:
             params["VersionId"] = version

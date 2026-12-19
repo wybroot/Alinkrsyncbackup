@@ -20,6 +20,8 @@ type Target struct {
 	Host, User, Identity, KnownHosts          string
 	Port                                      int
 	Endpoint, Region, Bucket, Credentials, CA string
+	ObjectLockMode                            string `json:",omitempty"`
+	ObjectLockDays                            int    `json:",omitempty"`
 }
 
 func (t Target) Fingerprint() string { b, _ := json.Marshal(t); return digest(b) }
@@ -46,7 +48,19 @@ func LoadTargets(path string) (map[string]Target, error) {
 	}
 	return ts, nil
 }
+func (t Target) validateLock() error {
+	if t.ObjectLockMode == "" && t.ObjectLockDays == 0 {
+		return nil
+	}
+	if t.Driver != "s3" || (t.ObjectLockMode != "GOVERNANCE" && t.ObjectLockMode != "COMPLIANCE") || t.ObjectLockDays < 1 || t.ObjectLockDays > 3650 {
+		return errors.New("S3 Object Lock 需要 GOVERNANCE 或 COMPLIANCE 模式及 1 至 3650 天保留期")
+	}
+	return nil
+}
 func (t Target) Validate() error {
+	if e := t.validateLock(); e != nil {
+		return e
+	}
 	switch t.Driver {
 	case "local", "nas":
 		if t.Root == "/" || !filepath.IsAbs(t.Root) || filepath.Clean(t.Root) != t.Root {
@@ -92,6 +106,9 @@ type objects interface {
 const marker = "alink-archive.id"
 
 func (t Target) open(ctx context.Context) (objects, error) {
+	if e := t.validateLock(); e != nil {
+		return nil, e
+	}
 	if t.Driver == "s3" || t.Driver == "sftp" {
 		return t.remote(ctx)
 	}
@@ -295,26 +312,37 @@ func (t Target) probe(ctx context.Context, init bool, primary, reserved string, 
 	} else if err = checkID(o, report.ID); err != nil {
 		return report, err
 	}
-	k := "probe-" + newID()
-	if err = o.put(k, []byte(k)); err != nil {
-		return report, err
-	}
-	var conflict error
-	if t.Driver == "s3" {
-		conflict = o.put(k, []byte("overwrite"))
-	}
-	data, readErr := o.get(k, 128)
-	if err = o.dropProbe(k); err != nil {
-		return report, fmt.Errorf("无法回收探测对象: %w", err)
-	}
-	if t.Driver == "s3" && !errors.Is(conflict, os.ErrExist) {
-		return report, errors.New("S3 未确认条件写入冲突")
-	}
-	if readErr != nil || string(data) != k {
-		return report, errors.New("探测读回失败")
+	if t.ObjectLockMode != "" {
+		// An ordinary write/delete probe can leave retained test objects behind.
+		if _, err = o.(*remoteObjects).run("capabilities", "", nil, 0); err != nil {
+			return report, ErrObjectLock
+		}
+		report.Placement = "桶版本控制与 Object Lock 已启用，写入时核验保留期"
+	} else {
+		k := "probe-" + newID()
+		if err = o.put(k, []byte(k)); err != nil {
+			return report, err
+		}
+		var conflict error
+		if t.Driver == "s3" {
+			conflict = o.put(k, []byte("overwrite"))
+		}
+		data, readErr := o.get(k, 128)
+		if err = o.dropProbe(k); err != nil {
+			return report, fmt.Errorf("无法回收探测对象: %w", err)
+		}
+		if t.Driver == "s3" && !errors.Is(conflict, os.ErrExist) {
+			return report, errors.New("S3 未确认条件写入冲突")
+		}
+		if readErr != nil || string(data) != k {
+			return report, errors.New("探测读回失败")
+		}
 	}
 	if init && !preview {
 		putErr := o.put(marker, []byte(report.ID))
+		if t.ObjectLockMode != "" && putErr != nil {
+			return report, putErr
+		}
 		if err = checkID(o, report.ID); err != nil {
 			return report, fmt.Errorf("初始化目标池失败: %w", errors.Join(putErr, err))
 		}

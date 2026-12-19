@@ -1,0 +1,71 @@
+package backup
+
+import (
+	"errors"
+	"time"
+)
+
+var ErrObjectLock = errors.New("S3 Object Lock 未通过核验，请检查版本控制、对象保留模式、截止时间及权限")
+
+// Part of the archive index covered by the existing signed receipt.
+type objectRetention struct {
+	Mode  string
+	Days  int
+	Until int64
+}
+
+// One proof belongs to a single archive read. Track the minimum over the
+// actual GET responses, including the commit, rather than trusting the PUTs.
+type lockProof struct {
+	deadline, minimum int64
+	count             int
+}
+
+func (p *lockProof) observe(until int64) {
+	if p.count == 0 || until < p.minimum {
+		p.minimum = until
+	}
+	p.count++
+}
+
+func (r *remoteObjects) startProof() *lockProof {
+	r.proof = &lockProof{deadline: r.until}
+	return r.proof
+}
+func (t Target) startProof(o objects) (*lockProof, error) {
+	if t.ObjectLockMode == "" {
+		return nil, nil
+	}
+	if paced, ok := o.(pacedStore); ok {
+		o = paced.objects
+	}
+	src, ok := o.(interface{ startProof() *lockProof })
+	if !ok {
+		return nil, ErrObjectLock
+	}
+	return src.startProof(), nil
+}
+
+func (p *lockProof) verify(t Target, idx *archiveIndex, committed bool, progress ProgressFunc) error {
+	if p == nil {
+		return nil
+	}
+	lock := idx.Lock
+	expected := len(idx.Parts) + 1
+	if committed {
+		expected++
+	}
+	if lock == nil || lock.Mode != t.ObjectLockMode || lock.Days != t.ObjectLockDays || lock.Until <= 0 || p.count != expected {
+		return ErrObjectLock
+	}
+	if lock.Until <= time.Now().Unix() {
+		return errors.New("S3 Object Lock 已到期，请单独核对副本可恢复性")
+	}
+	if p.minimum < lock.Until {
+		return ErrObjectLock
+	}
+	if committed {
+		progress.emit("Object Lock 已核验至 "+time.Unix(lock.Until, 0).UTC().Format(time.RFC3339), 0, 0, Version{})
+	}
+	return nil
+}

@@ -69,3 +69,51 @@ class ArchiveObjects(unittest.TestCase):
                                    expected_params=dict(args, VersionId="V1"))
         with self.assertRaises(ClientError):
             self.request("delete", "probe-x")
+
+    def test_capability_probe_is_read_only(self):
+        bucket = {"Bucket": "test"}
+        self.cfg.update(ObjectLockMode="GOVERNANCE")
+        self.stub.add_response("get_bucket_versioning", {"Status": "Suspended"}, bucket)
+        self.assertEqual(self.request("capabilities"), 46)
+        for enabled in (False, True):
+            self.stub.add_response("get_bucket_versioning", {"Status": "Enabled"}, bucket)
+            config = {"ObjectLockEnabled": "Enabled"} if enabled else {}
+            self.stub.add_response("get_object_lock_configuration",
+                                   {"ObjectLockConfiguration": config}, bucket)
+            self.assertEqual(self.request("capabilities"), 0 if enabled else 46)
+        with self.assertRaises(ValueError):
+            self.request("delete", "probe-x")
+
+    def test_locked_put_checks_the_returned_version(self):
+        import datetime
+        until = datetime.datetime(2090, 1, 1, tzinfo=datetime.timezone.utc)
+        self.cfg.update(ObjectLockMode="COMPLIANCE", LockUntil=int(until.timestamp()))
+        put = dict(self.key, Body=b"abc", IfNoneMatch="*", ChecksumAlgorithm="SHA256",
+                   ObjectLockMode="COMPLIANCE", ObjectLockRetainUntilDate=until)
+        head = dict(self.key, VersionId="v1")
+        result = dict(VersionId="v1", ObjectLockMode="COMPLIANCE", ObjectLockRetainUntilDate=until)
+        for changes in ({}, {"VersionId": "v2"}, {"ObjectLockMode": "GOVERNANCE"},
+                        {"ObjectLockRetainUntilDate": until - datetime.timedelta(seconds=1)}):
+            self.stub.add_response("put_object", {"VersionId": "v1"}, put)
+            self.stub.add_response("head_object", dict(result, **changes), head)
+            self.assertEqual(self.request("put"), 46 if changes else 0)
+        self.stub.add_response("put_object", {}, put)
+        self.assertEqual(self.request("put"), 46)
+        self.cfg["LockUntil"] = 1
+        self.assertEqual(self.request("put"), 46)
+
+    def test_retention_is_from_the_actual_get(self):
+        import datetime
+        until = datetime.datetime(2090, 1, 1, tzinfo=datetime.timezone.utc)
+        self.cfg.update(ObjectLockMode="GOVERNANCE")
+        for version in ("v1", "null"):
+            response = dict(Body=io.BytesIO(b"abc"), VersionId=version, ContentLength=3,
+                            ObjectLockMode="GOVERNANCE", ObjectLockRetainUntilDate=until)
+            self.stub.add_response("get_object", response, self.key)
+            out = io.BytesIO()
+            self.assertEqual(s3.run(self.api, self.cfg, "get-locked", "part", 3, None, out), 0)
+            self.assertEqual(int.from_bytes(out.getvalue()[:8], "big"),
+                             int(until.timestamp()) if version == "v1" else 0)
+            self.assertEqual(out.getvalue()[8:], b"abc")
+        self.stub.add_client_error("get_object", "NoSuchKey", http_status_code=404)
+        self.assertEqual(self.request("get-locked"), 44)

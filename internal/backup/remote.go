@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,6 +43,8 @@ func (t Target) validateRemote() error {
 }
 
 type remoteObjects struct {
+	until  int64
+	proof  *lockProof
 	ctx    context.Context
 	target Target
 	args   []string
@@ -52,6 +55,9 @@ func (t Target) remote(ctx context.Context) (objects, error) {
 		return nil, err
 	}
 	r := &remoteObjects{ctx: ctx, target: t}
+	if t.ObjectLockMode != "" {
+		r.until = time.Now().Unix() + int64(t.ObjectLockDays)*86400
+	}
 	if t.Driver == "sftp" {
 		r.args = []string{"-q", "-F", "/dev/null", "-b", "-", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oIdentityAgent=none", "-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no", "-oGlobalKnownHostsFile=/dev/null", "-oUserKnownHostsFile=" + t.KnownHosts, "-oConnectTimeout=10", "-oClearAllForwardings=yes", "-P", strconv.Itoa(t.Port), "-i", t.Identity, t.User + "@" + t.Host}
 	}
@@ -66,6 +72,17 @@ func (r *remoteObjects) dropProbe(key string) error {
 	return err
 }
 func (r *remoteObjects) get(key string, max int64) ([]byte, error) {
+	if r.proof != nil && key != marker {
+		raw, err := r.run("get-locked", key, nil, max)
+		if err != nil {
+			return nil, err
+		}
+		if len(raw) < 8 {
+			return nil, ErrObjectLock
+		}
+		r.proof.observe(int64(binary.BigEndian.Uint64(raw)))
+		return raw[8:], nil
+	}
 	return r.run("get", key, nil, max)
 }
 func (r *remoteObjects) put(key string, data []byte) error {
@@ -92,7 +109,10 @@ func (r *remoteObjects) run(op, key string, data []byte, max int64) ([]byte, err
 	var result bytes.Buffer
 	var local string
 	if r.target.Driver == "s3" {
-		config, _ := json.Marshal(r.target)
+		config, _ := json.Marshal(struct {
+			Target
+			LockUntil int64
+		}{r.target, r.until})
 		cmd = exec.CommandContext(ctx, "/usr/bin/python3", "-I", "-c", s3Helper, op, key, strconv.FormatInt(max, 10))
 		cmd.Stdin = bytes.NewReader(append(append(config, '\n'), data...))
 		cmd.Stdout = &result
@@ -142,7 +162,10 @@ func (r *remoteObjects) run(op, key string, data []byte, max int64) ([]byte, err
 		if op == "put" && r.target.Driver == "s3" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 45 {
 			return nil, os.ErrExist
 		}
-		if op == "get" && (r.target.Driver == "s3" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 44 || r.target.Driver == "sftp" && strings.Contains(stderr.String(), "File \""+r.target.Root+"/"+key+"\" not found.")) {
+		if r.target.Driver == "s3" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 46 {
+			return nil, ErrObjectLock
+		}
+		if (op == "get" || op == "get-locked") && (r.target.Driver == "s3" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 44 || r.target.Driver == "sftp" && strings.Contains(stderr.String(), "File \""+r.target.Root+"/"+key+"\" not found.")) {
 			return nil, os.ErrNotExist
 		}
 		if strings.Contains(stderr.String(), "Host key verification failed") {

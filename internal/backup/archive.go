@@ -20,6 +20,7 @@ const partSize = 16 << 20
 const indexLimit = 256 << 20
 
 type archiveIndex struct {
+	Lock   *objectRetention `json:",omitempty"`
 	Source commit
 	Files  []Entry
 	Parts  []archivePart
@@ -79,7 +80,16 @@ func (w *archiveWriter) flush() error {
 	part := archivePart{Sum: sum, Tag: sum[:32]}
 	n := len(w.idx.Parts)
 	key := w.r.part(n, part.Tag)
-	old, err := w.o.get(key, partSize)
+	// A retained orphan from a previous attempt may expire sooner. Never
+	// extend or overwrite it implicitly. Allocate a fresh key for this attempt.
+	var old []byte
+	err := error(os.ErrNotExist)
+	if w.idx.Lock == nil {
+		old, err = w.o.get(key, partSize)
+	} else {
+		part.Tag = newID()
+		key = w.r.part(n, part.Tag)
+	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("分卷 %d 无法检查: %w", n+1, err)
 	}
@@ -350,6 +360,10 @@ func (s *Store) publishArchive(ctx context.Context, t Target, o objects, report 
 	if err := checkID(o, t.ID); err != nil {
 		return empty, err
 	}
+	proof, err := t.startProof(o)
+	if err != nil {
+		return empty, err
+	}
 	prior, err := readReceipt(o, t, s.Config, v.ID)
 	if err == nil {
 		idx, err := readIndex(o, prior, s.Config, files)
@@ -358,6 +372,9 @@ func (s *Store) publishArchive(ctx context.Context, t Target, o objects, report 
 		}
 		a := archiveReader{ctx: ctx, o: o, r: prior, idx: idx, progress: p}
 		if err = a.verify(); err != nil {
+			return empty, err
+		}
+		if err = proof.verify(t, idx, true, p); err != nil {
 			return empty, err
 		}
 		return v, checkID(o, t.ID)
@@ -374,6 +391,9 @@ func (s *Store) publishArchive(ctx context.Context, t Target, o objects, report 
 		return empty, err
 	}
 	idx := archiveIndex{Files: files}
+	if proof != nil {
+		idx.Lock = &objectRetention{Mode: t.ObjectLockMode, Days: t.ObjectLockDays, Until: proof.deadline}
+	}
 	if err = json.Unmarshal(source, &idx.Source); err != nil {
 		return empty, err
 	}
@@ -403,6 +423,9 @@ func (s *Store) publishArchive(ctx context.Context, t Target, o objects, report 
 	if err = a.verify(); err != nil {
 		return empty, err
 	}
+	if err = proof.verify(t, fetched, false, p); err != nil {
+		return empty, err
+	}
 	if err = s.checkPool(); err != nil {
 		return empty, err
 	}
@@ -423,6 +446,9 @@ func (s *Store) publishArchive(ctx context.Context, t Target, o objects, report 
 	if got.Attempt != r.Attempt || got.Index != r.Index {
 		return empty, errors.New("目标提交冲突，请重新核验")
 	}
+	if err = proof.verify(t, fetched, true, p); err != nil {
+		return empty, err
+	}
 	return v, checkID(o, t.ID)
 }
 
@@ -435,12 +461,12 @@ func (t Target) ReadArchiveFrom(ctx context.Context, file, key, id, dest string,
 	if err != nil {
 		return nil, err
 	}
-	return t.readArchive(ctx, cfg, id, dest, owners, nil)
+	return t.readArchive(ctx, cfg, id, dest, owners, nil, false)
 }
 
 // Recheck needs only the trusted public configuration, even after primary expiry.
 func (t Target) Recheck(ctx context.Context, cfg Config, id, job, sum string, p ProgressFunc) error {
-	result, err := t.readArchive(ctx, cfg, id, "", false, p)
+	result, err := t.readArchive(ctx, cfg, id, "", false, p, true)
 	if err != nil {
 		return err
 	}
@@ -450,12 +476,19 @@ func (t Target) Recheck(ctx context.Context, cfg Config, id, job, sum string, p 
 	}
 	return nil
 }
-func (t Target) readArchive(ctx context.Context, cfg Config, id, dest string, owners bool, p ProgressFunc) (any, error) {
+func (t Target) readArchive(ctx context.Context, cfg Config, id, dest string, owners bool, p ProgressFunc, checkLock bool) (any, error) {
 	o, err := t.open(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer o.close()
+	var proof *lockProof
+	if checkLock {
+		proof, err = t.startProof(o)
+		if err != nil {
+			return nil, err
+		}
+	}
 	o = pacedObjects(ctx, o)
 	if err = checkID(o, t.ID); err != nil {
 		return nil, err
@@ -472,6 +505,9 @@ func (t Target) readArchive(ctx context.Context, cfg Config, id, dest string, ow
 	if dest == "" {
 		p.emit("目标读回校验", 0, 0, idx.Source.Version)
 		if err = a.verify(); err != nil {
+			return nil, err
+		}
+		if err = proof.verify(t, idx, true, p); err != nil {
 			return nil, err
 		}
 		return idx.Source.Version, checkID(o, t.ID)

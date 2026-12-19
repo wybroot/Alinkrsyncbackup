@@ -288,6 +288,10 @@ func (c *Console) copyView(s session, out map[string]any) error {
 		targets := []record{}
 		for id, t := range c.targets {
 			row := record{"id": id, "type": t.Driver, "pool": t.ID, "status": "待探测"}
+			if t.ObjectLockMode != "" {
+				row["lockMode"] = t.ObjectLockMode
+				row["lockDays"] = fmt.Sprint(t.ObjectLockDays)
+			}
 			row["label"] = c.poolLabels[id]
 			row["checked"] = stamp(c.probeTimes[id])
 			row["selectable"] = fmt.Sprint(c.selectable(id))
@@ -470,6 +474,9 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 	if row[8] != "0" {
 		msg = "副本复核通过"
 	}
+	if err == nil && t.ObjectLockMode != "" && strings.HasPrefix(phase, "Object Lock ") {
+		msg += " · " + phase
+	}
 	if err != nil {
 		state, msg, checked = "failed", copyError(err), row[8]
 		if checked != "0" {
@@ -500,11 +507,14 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 	})
 }
 func copyError(err error) string {
+	if errors.Is(err, backup.ErrObjectLock) {
+		return backup.ErrObjectLock.Error()
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "复制超时"
 	}
 	msg := err.Error()
-	for _, prefix := range []string{"条目 ", "多余条目", "分卷 ", "目标索引", "目标池标识", "目标配置", "目标可用空间", "源版本", "异地提交", "NAS ", "SFTP 主机"} {
+	for _, prefix := range []string{"S3 Object Lock ", "条目 ", "多余条目", "分卷 ", "目标索引", "目标池标识", "目标配置", "目标可用空间", "源版本", "异地提交", "NAS ", "SFTP 主机"} {
 		if strings.HasPrefix(msg, prefix) {
 			return strings.SplitN(msg, ":", 2)[0]
 		}
