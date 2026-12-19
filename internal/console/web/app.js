@@ -1,11 +1,11 @@
 "use strict";
 const $=s=>document.querySelector(s);
 const esc=x=>String(x??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
-const pages={home:"备份概览",operations:"运维中心",reports:"统计报表",connections:"业务配置",templates:"策略模板",hosts:"来源主机",jobs:"备份任务",runs:"运行记录",events:"日志查询",versions:"备份版本",inspections:"完整性巡检",drills:"恢复演练",copies:"副本管理",pool:"存储池",notices:"告警通知",audit:"操作审计",accounts:"账号与会话",settings:"系统配置"};
+const pages={home:"备份概览",risks:"风险中心",operations:"运维中心",reports:"统计报表",connections:"业务配置",templates:"策略模板",hosts:"来源主机",jobs:"备份任务",runs:"运行记录",events:"日志查询",versions:"备份版本",inspections:"完整性巡检",drills:"恢复演练",copies:"副本管理",pool:"存储池",notices:"告警通知",audit:"操作审计",accounts:"账号与会话",settings:"系统配置"};
 const noticeKinds={freshness:"恢复点时效",missed:"计划未启动",anomaly:"异常变更",backup:"备份失败",drill:"恢复演练",control:"控制库备份",capacity:"容量",maintenance:"保留维护",source:"来源异常",inspection:"主池巡检",integrity:"完整性",test:"渠道测试"};
 const noticeKind=k=>esc(noticeKinds[k]||replicaNotice(k)||(k.startsWith("replica-budget-")?"副本容量预警 · "+k.slice(15):"")||(k.startsWith("drill-")?"副本演练 · "+k.slice(6):k.startsWith("copy-")?"副本 #"+k.slice(5):k));
 function noticePage(){
- const incidentTable=table("当前告警",["任务","类型","发生时间","处理人"],data.incidents.map(i=>[
+ const incidentTable=table("当前告警 · 待确认优先，最多 200 条",["任务","类型","发生时间","处理人"],data.incidents.map(i=>[
   esc(i.job),noticeKind(i.kind),when(i.opened),i.ack?esc(i.ack)+" 已确认":button("notice-ack","确认告警",i.id)
  ]),"当前没有未恢复的告警");
  const channelsTable=table("已配置渠道",["渠道","类型","操作"],Object.entries(data.channels).map(([id,type])=>[
@@ -52,6 +52,8 @@ let data,page="home",timer,notice,logID="",generation=0;
 let historyQuery="",historyCursors=[""],focusList="";
 let eventQuery="",eventCursors=[""];
 function historyPath(){
+ if(page==="home"||page==="risks")return "dashboard?health=1";
+ if(page==="copies"&&focusList.startsWith("one:"))return "dashboard?copyJob="+encodeURIComponent(focusList.slice(4));
  if(page==="reports")return "dashboard?reports=1"+(reportQuery?"&"+reportQuery:"");
  if(page==="inspections")return "dashboard?inspections=1"+(inspectionJob?"&job="+encodeURIComponent(inspectionJob):"");
  if(page==="drills")return "dashboard?drills=1";
@@ -108,6 +110,7 @@ async function refreshHistory(){
 const dialog=$("dialog");
 dialog.onclose=()=>{logID="";if(!dialog.open&&$("#accountForm,#settingsForm,#connectionForm,#restoreForm,#applyRestore"))$("#detail").replaceChildren()};
 function signedOut(){
+ riskFilter=riskLevel="";riskPage=0;
  eventQuery="";eventCursors=[""];
  historyQuery="";historyCursors=[""];focusList="";$("#filters").replaceChildren();
  generation++;clearTimeout(timer);inspectionJob="";reportQuery="";data=null;page="home";dialog.close();
@@ -138,8 +141,11 @@ function render(){
  const {me,hosts=[],jobs,runs=[],versions,available=[]}=data;
  const admin=me.Role==="admin",write=admin||me.Role==="operator";
  const restore=me.Role==="restorer"||(admin&&data.destinations?.length>0);
- const {copies=[],replicas=[],targets=[]}=data;
- const nav=Object.keys(pages).filter(k=>(admin||!["notices","settings","connections","templates"].includes(k))&&(write||!["hosts","operations","events"].includes(k))&&(me.Role!=="restorer"||!["runs","copies","drills","inspections","reports"].includes(k)));
+ const single=focusList.startsWith("one:")?focusList.slice(4):"";
+ const {targets=[]}=data;
+ const selected=r=>!single||r.job===single;
+ const copies=(data.copies||[]).filter(selected),replicas=(data.replicas||[]).filter(selected);
+ const nav=Object.keys(pages).filter(k=>(admin||!["notices","settings","connections","templates"].includes(k))&&(write||!["hosts","operations","events"].includes(k))&&(me.Role!=="restorer"||!["risks","runs","copies","drills","inspections","reports"].includes(k)));
  if(!nav.includes(page))page="home";
  $("nav").innerHTML=nav.map(k=>button("page",pages[k],k,k===page?"active":"")).join("");
  $("#account").textContent=me.Name+" · "+roles[me.Role];
@@ -151,22 +157,15 @@ function render(){
  if(page==="accounts"&&admin)$("#actions").innerHTML=button("account-create","＋ 新增账号","","primary");
  if(page==="settings"&&admin&&data.settings)$("#actions").innerHTML=button("settings-edit","编辑运行配置","","primary");
  versionFilters();
- const counts=[["备份任务",jobs.length,"jobs"],...(me.Role==="restorer"?[]:[["排队和运行中",runs.filter(active).length,"active"]]),["暂无可用版本",jobs.filter(j=>j.archived!=="1"&&!j.latest).length,"unprotected"],["存储池可用",size(data.free),"pool"]];
+ const counts=[["备份任务",jobs.length,"jobs"],...(me.Role==="restorer"?[]:[["排队和运行中",data.health?.Active??runs.filter(active).length,"active"]]),["暂无可用版本",jobs.filter(j=>j.archived!=="1"&&!j.latest).length,"unprotected"],["存储池可用",size(data.free),"pool"]];
  const stats=`<div class="stats">${counts.map(([k,v,id])=>`<button data-do="focus" data-id="${id}"><small>${k} ↗</small><strong>${v}</strong></button>`).join("")}</div>`;
  const alarms=data.alarms||[];
  const alerts=alarms.filter(a=>a.kind!=="capacity"||!data.capacity).map(a=>esc(a.name)+" · "+esc(a.message))
   .concat(jobs.filter(j=>j.lastState==="failed"&&!alarms.some(a=>a.job===j.id)).map(j=>esc(j.name)+" 最近一次备份失败"))
   .concat(versions.filter(v=>v.status==="suspect"&&!alarms.some(a=>a.job===v.job&&a.kind==="integrity")).map(v=>esc(v.name)+" 版本 "+esc(v.id)+" 疑似损坏"));
- if(admin&&data.outbox?.some(o=>o.state==="failed"&&(o.event!=="raised"||!o.closed)))alerts.push("有通知投递失败，请在「告警通知」中查看或补发");
  if(data.capacity){
   for(const [name,v] of [["主池",data.capacity.Pool],["控制目录",data.capacity.Control]])if(v.Message)alerts.push(name+" · "+esc(v.Message));
  }else if(data.free==null)alerts.push("无法读取存储池容量");
- for(const r of replicas){
-  const issues=replicaWarnings(r);
-  if(issues.length)alerts.push(esc(r.name)+" → "+esc(r.target)+" · "+esc(issues.join(" · ")));
-  if(copies.some(c=>c.job===r.job&&c.target===r.target&&c.state==="failed"))alerts.push(esc(r.name)+" → "+esc(r.target)+" 有副本失败，请在副本管理中重试");
-  if(Number(r.warnMiB)>0&&Number(r.used)>=Number(r.warnMiB)*1048576)alerts.push(esc(r.name)+" → "+esc(r.target)+" 副本已达逻辑容量预警值");
- }
  const warnings=alerts.map(a=>`<p class="alert">${a}</p>`).join("");
  const flows=new Map((data.flows||[]).map(f=>[f.job,f]));
  const jobTable=()=>table("任务与计划",["任务 / 来源","计划","下次执行","最近可用版本","最近运行",...(write?["操作"]:[])],jobs.filter(j=>matchesJobFilter(j,focusList)).map(j=>[
@@ -183,14 +182,15 @@ function render(){
  switch(page){
  case "reports":html=data.report?reportsPage(data):'<p role="status">生成统计报表…</p>';break;
  case "inspections":html=data.inspectionPlans?inspectionsPage(data):'<p role="status">读取巡检记录…</p>';break;
- case "drills":html=data.drills?drillsPage(data):'<p role="status">读取演练记录…</p>';break;
+ case "drills":html=data.drills?drillsPage({...data,drillPlans:data.drillPlans.filter(selected),drills:data.drills.filter(selected)}):'<p role="status">读取演练记录…</p>';break;
  case "templates":html=data.templates?templatesPage():'<p role="status">读取策略模板…</p>';break;
  case "connections":html=data.profiles?connectionsPage():'<p role="status">读取业务配置…</p>';break;
  case "settings":html=data.settings?settingsPage(data.settings):'<p role="status">读取运行配置…</p>';break;
  case "accounts":html=data.sessions?accountPage(data):'<p role="status">正在读取会话…</p>';break;
  case "operations":html=data.operations?operationsPage(data):'<p role="status">读取监控数据…</p>';break;
  case "events":html=eventPage(data,eventCursors.length);break;
- case "home":html=stats+warnings+(runs.length?runTable(runs.slice(0,8)):"")+jobTable();break;
+ case "risks":html=healthPanel(true);break;
+ case "home":html=stats+(me.Role==="restorer"?warnings:healthPanel(false))+(runs.length?runTable(runs.slice(0,8)):"")+jobTable();break;
  case "jobs":html=jobFilters(jobs,focusList)+jobTable();break;
  case "notices":html=noticePage();break;
  case "hosts":html=table("已登记来源",["名称","来源标识","类型","最近检查","检查时间",...(admin?["操作"]:[])],hosts.map(h=>[esc(h.name),esc(h.id),esc(h.type),esc(h.probe||"未检查"),when(h.checked),...(admin?[button("probe","测试连接",h.id)]:[])]),"暂无已登记来源");break;
@@ -204,7 +204,7 @@ function render(){
   ...(write?[(v.requested==="1"?"":button("verify","读回校验",v.id))+guardButtons(v,admin)]:[])
  ]),"没有符合条件的版本，请调整查询条件")+'<div class="pager">'+(historyCursors.length>1?button("prevVersions","上一页"):"")+"<span>本页 "+versions.length+" 条</span>"+(data.nextVersion?button("nextVersions","下一页"):"")+"</div>"+(restore?deliveryTable():"");break;
  case "copies":
-  html=button("replica-filter",focusList==="replica-alert"?"显示全部复制任务":"仅看时效与一致性异常 · "+replicas.filter(r=>replicaWarnings(r).length).length,"")+
+  html=(single?"":button("replica-filter",focusList==="replica-alert"?"显示全部复制任务":"仅看时效与一致性异常 · "+replicas.filter(r=>replicaWarnings(r).length).length,""))+
   table("复制任务",["来源 → 目标","触发方式","本地最近可用","副本最近通过","待同步 / 保护容量","已核验逻辑大小",...(admin?["操作"]:[])],replicas.filter(r=>focusList!=="replica-alert"||replicaWarnings(r).length).map(r=>[
    esc(r.name)+" → "+esc(r.target),(r.enabled==="0"?"已暂停":r.cron?esc(r.cron)+"<small>"+esc(r.zone)+"</small>":"主版本发布后")+(r.recheck==="1"?"<small>每 "+esc(r.days||30)+" 天复核</small>":""),
    when(jobs.find(j=>j.id===r.job)?.latest),when(r.latest)+replicaHealth(r),replicaPending(r),replicaUsage(r),
@@ -219,6 +219,7 @@ function render(){
   (admin?targetTable(targets):"");break;
  case "audit":html=table("最近操作",["时间","账号","操作","对象标识"],data.audit.map(a=>[when(a.at),esc(a.actor),esc(a.action),esc(a.target)]));break;
  }
+ if(single&&["jobs","copies","drills"].includes(page))html='<div class="title"><b>当前任务 · '+esc(jobs.find(j=>j.id===single)?.name||"无权查看")+'</b><div>'+button("page","显示全部",page)+" "+button("page","返回风险中心","risks")+"</div></div>"+html;
  if($("#body").innerHTML!==html)$("#body").innerHTML=html;
  if(page==="reports"&&data.report)bindReportForm();
  if(page==="inspections"&&$("#inspectionJob"))$("#inspectionJob").onchange=e=>{inspectionJob=e.target.value;refresh()};
@@ -422,6 +423,7 @@ document.addEventListener("click",async e=>{
  const {do:op,id}=btn.dataset;
  btn.disabled=true;
  try{
+  if(op.startsWith("risk-")){await riskCommand(op,id);return}
   if(op==="page"||op==="focus"||op==="history"||op==="eventJob"){
    focusList=op==="focus"&&["active","unprotected"].includes(id)?id:"";
    page=op==="history"?"versions":focusList==="active"?"runs":focusList==="unprotected"?"jobs":id;

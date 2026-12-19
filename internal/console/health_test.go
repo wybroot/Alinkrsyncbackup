@@ -1,0 +1,131 @@
+package console
+
+import (
+	"alinkbackup/internal/backup"
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestHealthScopeAndCounts(t *testing.T) {
+	f, a, job, _ := replicaSetup(t)
+	db := f.c.db
+	rep := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	must(t, db.Transaction(func() error {
+		for i := 0; i < 205; i++ {
+			if err := db.Exec(`INSERT INTO copies(replica,origin,state,bytes,digest,data_time) VALUES(?,?,'failed',1,'digest','2026-01-01T00:00:00Z')`, rep, stamp(int64(i))); err != nil {
+				return err
+			}
+			if err := db.Exec("INSERT INTO incidents(job,kind,opened) VALUES(?,?,unixepoch())", job, "copy-"+stamp(int64(i))); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	must(t, backup.Alarm(db, job, "backup", "备份失败"))
+	must(t, backup.Alarm(db, job, "source", "来源故障"))
+	must(t, db.Exec("INSERT INTO outbox(id,fingerprint,route,event,created,state) VALUES('fail','fp','private','test',unixepoch(),'failed')"))
+	a.post(t, "jobs/"+job+"/runs", "{}")
+	read := func(who *client) *healthView {
+		t.Helper()
+		var out struct{ Health *healthView }
+		must(t, json.Unmarshal([]byte(who.call(t, "GET", "dashboard?health=1", "", 200)), &out))
+		return out.Health
+	}
+	var filtered struct{ Copies []record }
+	for _, filter := range []string{"unknown", job} {
+		must(t, json.Unmarshal([]byte(a.call(t, "GET", "dashboard?copyJob="+filter, "", 200)), &filtered))
+		if filter == job && len(filtered.Copies) != 200 || filter != job && len(filtered.Copies) != 0 {
+			t.Fatal(len(filtered.Copies))
+		}
+	}
+	h := read(a)
+	if h.Unacked == nil || *h.Unacked != 207 || h.Active != 1 {
+		t.Fatal(h)
+	}
+	var backups, replicas, deliveries int
+	for _, r := range h.Risks {
+		switch r["area"] {
+		case "replica":
+			replicas++
+			if !strings.Contains(r["message"], "205 份") || r["level"] != "critical" {
+				t.Fatal(r)
+			}
+		case "backup":
+			backups++
+			if !strings.Contains(r["message"], "来源故障") || strings.Count(r["message"], "备份失败") != 1 {
+				t.Fatal(r)
+			}
+		case "delivery":
+			deliveries++
+		}
+	}
+	if backups != 1 || replicas != 1 || deliveries != 1 {
+		t.Fatal(h)
+	}
+	a.call(t, "POST", "notices/1/ack", "{}", 200)
+	if next := read(a); *next.Unacked != 206 || len(next.Risks) != len(h.Risks) {
+		t.Fatal(next)
+	}
+	for i, who := range []*client{f.login(t, "ops", "operator", "db"), f.login(t, "audit", "auditor", "")} {
+		got := read(who)
+		if got.Unacked != nil || got.Active != i {
+			t.Fatal(got)
+		}
+		for _, r := range got.Risks {
+			if r["area"] == "delivery" || i == 0 && r["job"] == job {
+				t.Fatal(got)
+			}
+		}
+	}
+	if got := read(f.login(t, "restore", "restorer", "web")); got != nil {
+		t.Fatal(got)
+	}
+}
+
+func TestHealthDrillsAndStorage(t *testing.T) {
+	f, a, job, _ := replicaSetup(t)
+	c := f.c
+	rep := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	a.post(t, "jobs/"+job+"/runs", "{}")
+	_, err := c.runOne(t.Context())
+	must(t, err)
+	_, err = c.copyOne(t.Context())
+	must(t, err)
+	s := session{Role: "admin", Scope: "*"}
+	at := now()
+	view := func() []record {
+		t.Helper()
+		d, e := c.dashboard(s, nil)
+		must(t, e)
+		d["capacity"] = backup.Capacity{Pool: backup.Volume{Status: "unknown"}, Control: backup.Volume{Status: "ok"}}
+		h, e := c.health(s, d, at)
+		must(t, e)
+		if len(h.Risks) == 0 || h.Risks[0]["area"] != "storage" || h.Risks[0]["level"] != "critical" {
+			t.Fatal(h)
+		}
+		return h.Risks[1:]
+	}
+	if r := view(); len(r) != 2 || r[0]["level"] != "review" || r[1]["location"] != "vault" {
+		t.Fatal(r)
+	}
+	must(t, c.db.Exec("INSERT INTO drill_plans VALUES(?,1,5,256,?)", job, stamp(at+60)))
+	must(t, c.db.Exec("INSERT INTO drills(id,job,actor,created,samples,mib,state,phase,ended) VALUES('x',?,'boss',1,5,256,'succeeded','ok',?)", job, stamp(at-86400)))
+	must(t, c.db.Exec("INSERT INTO replica_drills(id,replica,actor,created,samples,mib,state,phase) VALUES('y',?,'boss',1,5,256,'running','start')", rep))
+	if r := view(); len(r) != 0 {
+		t.Fatal(r)
+	}
+	at++
+	if r := view(); len(r) != 1 || r[0]["level"] != "warning" {
+		t.Fatal(r)
+	}
+	must(t, backup.Alarm(c.db, job, "drill", "未通过"))
+	d, e := c.dashboard(s, nil)
+	must(t, e)
+	d["capacity"] = backup.Capacity{Pool: backup.Volume{Status: "ok"}, Control: backup.Volume{Status: "ok"}}
+	h, e := c.health(s, d, at)
+	must(t, e)
+	if len(h.Risks) != 1 || h.Risks[0]["level"] != "critical" || h.Risks[0]["message"] != "未通过" {
+		t.Fatal(h)
+	}
+}

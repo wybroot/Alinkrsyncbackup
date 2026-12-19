@@ -11,7 +11,7 @@ function consoleUI(){
  }
  const ctx=vm.createContext({URLSearchParams,Blob,document:{querySelector:element,addEventListener(){}},fetch:()=>new Promise(()=>{}),clearTimeout(){},AbortSignal});
  const run=s=>vm.runInContext(s,ctx);
- for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-freshness","replica-retention","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
+ for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-freshness","replica-retention","health","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
  run(`data={me:{Role:"admin",Name:"owner"},runs:[],versions:[],jobs:[{id:"first",name:"<demo>",host:"files",due:"0"}],replicas:[],alarms:[],
  operations:{at:2000000,completed:[],failedCopies:[],runs:[{state:"succeeded",count:"3"},{state:"failed",count:"1"},{state:"canceled",count:"2"}],
  trend:[{at:"1999999",poolTotal:"100",poolFree:"5",controlTotal:"0",controlFree:"0"}],config:{version:"preview"},controlBackup:[]}}`);
@@ -457,6 +457,47 @@ test("S3 targets show explicit Object Lock policy only when configured",()=>{
  assert.match(run('targetOption({id:"s3",type:"s3",lockMode:"GOVERNANCE",lockDays:"7"})'),/GOVERNANCE 7 天/);
 });
 
+test("risk center filters, paginates and keeps task drill-down scoped",async()=>{
+ const {run,html}=consoleUI();
+ run(`refresh=async()=>{};data.jobs.push({id:"second",name:"elsewhere",due:"0"});
+ data.health={Unacked:204,Active:230,Risks:[{area:"backup",job:"first",name:"<demo>",level:"critical",message:"<bad>"},
+ ...Array.from({length:21},(_,i)=>({area:"drill",job:"first",name:"demo",level:"review",location:"<vault>",message:"drill-"+i}))]}; render()`);
+ assert.equal(run("historyPath()"),"dashboard?health=1");
+ assert.match(html(),/当前风险 · 22 项/);
+ assert.match(html(),/待确认告警 · 204/);
+ assert.match(html(),/230/);
+ assert.match(html(),/尚未配置副本/);
+ assert.match(html(),/&lt;bad&gt;/);
+ assert.doesNotMatch(html(),/drill-20/);
+ await run('riskCommand("risk-area","drill")');
+ assert.match(html(),/第 1 \/ 2 页/);
+ assert.match(html(),/&lt;vault&gt;/);
+ assert.doesNotMatch(html(),/&lt;bad&gt;/);
+ await run('riskCommand("risk-next","")');
+ assert.match(html(),/drill-20/);
+ await run('riskCommand("risk-level","critical")');
+ assert.match(html(),/没有风险项/);
+ await run('riskCommand("risk-copy","first")');
+ assert.equal(run("historyPath()"),"dashboard?copyJob=first");
+ await run('riskCommand("risk-job","first")');
+ assert.match(html(),/返回风险中心/);
+ assert.doesNotMatch(html(),/elsewhere/);
+ run('data.drillPlans=[{job:"first",days:"0"},{job:"second",days:"0"}];data.drills=[]');
+ await run('riskCommand("risk-drill","first")');
+ assert.doesNotMatch(html(),/elsewhere/);
+ assert.match(html(),/立即演练/);
+});
+test("risk center visibility respects roles and unavailable data",()=>{
+ const {run,html,nav}=consoleUI();
+ run('data.me.Role="operator";page="home";render()');
+ assert.match(html(),/正在读取健康数据/);
+ run('data.health={Active:0,Risks:[]};render()');
+ assert.match(nav(),/风险中心/);
+ assert.doesNotMatch(html(),/通知投递|待确认告警/);
+ run('data.me.Role="restorer";page="risks";render()');
+ assert.doesNotMatch(nav(),/风险中心/);
+ assert.doesNotMatch(html(),/当前风险|待确认告警/);
+});
 test("replica health distinguishes missing, stale and mismatching versions",async()=>{
  const {run,html}=consoleUI();
  run(`page="copies";data.replicas=[

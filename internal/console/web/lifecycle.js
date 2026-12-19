@@ -79,6 +79,7 @@ async function managePlan(id){
 }
 
 function matchesJobFilter(job,filter){
+ if(filter?.startsWith("one:"))return job.id===filter.slice(4);
  if(filter==="freshness")return job.archived!=="1"&&job.due!=="0"&&Boolean(job.missed||job.stale);
  if(filter==="archived")return job.archived==="1";
  if(filter==="unprotected")return job.archived!=="1"&&!job.latest;

@@ -233,23 +233,31 @@ func (c *Console) runDrillLane(parent context.Context, lane int) (bool, error) {
 	})
 }
 
-func (c *Console) drillView(s session, result map[string]any) error {
-	if !s.canRun() && s.Role != "auditor" {
-		return problem("无权查看演练报告")
-	}
+func (c *Console) drillPlans(s session) ([]record, error) {
 	plans, err := c.records("job days samples mib due active", `SELECT p.id,coalesce(d.days,0),coalesce(d.samples,5),coalesce(d.mib,256),coalesce(d.due,0),
  (SELECT state FROM drills WHERE job=p.id AND state IN ('queued','running')) FROM plans p LEFT JOIN drill_plans d ON d.job=p.id WHERE (?='*' OR p.host=?)`, s.Scope, s.Scope)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	replicas, err := c.records("job days samples mib due active replica target lastDrill", `SELECT p.id,coalesce(d.days,0),coalesce(d.samples,5),coalesce(d.mib,256),coalesce(d.due,0),
  (SELECT state FROM replica_drills WHERE replica=r.id AND state IN ('queued','running')),r.id,r.target,
  (SELECT max(ended) FROM replica_drills WHERE replica=r.id AND state='succeeded')
  FROM replicas r JOIN plans p ON p.id=r.job LEFT JOIN replica_drill_plans d ON d.replica=r.id WHERE (?='*' OR p.host=?)`, s.Scope, s.Scope)
 	if err != nil {
+		return nil, err
+	}
+	return append(plans, replicas...), nil
+}
+
+func (c *Console) drillView(s session, result map[string]any) error {
+	if !s.canRun() && s.Role != "auditor" {
+		return problem("无权查看演练报告")
+	}
+	plans, err := c.drillPlans(s)
+	if err != nil {
 		return err
 	}
-	result["drillPlans"] = append(plans, replicas...)
+	result["drillPlans"] = plans
 	result["drills"], err = c.records("id job name actor created samples mib state phase version started ended elapsed report replica target", `SELECT * FROM (
  SELECT d.id,p.id,p.name,d.actor,d.created,d.samples,d.mib,d.state,d.phase,d.version,d.started,d.ended,d.elapsed,d.report,'','',d.rowid AS seq
  FROM drills d JOIN plans p ON p.id=d.job WHERE (?='*' OR p.host=?)

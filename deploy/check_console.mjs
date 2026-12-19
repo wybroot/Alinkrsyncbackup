@@ -40,6 +40,12 @@ run(`data={me:{Role:"admin"},hosts:[{id:"docs",name:"docs",type:"本机目录"}]
 const body=()=>element("#body").innerHTML;
 const press=(op,id="")=>click({target:{closest(){return {dataset:{do:op,id}}}}});
 assert.match(body(),/等待最终结果/);
+run(`data.health={Active:1,Unacked:3,Risks:[{area:"backup",level:"critical",job:"j1",name:"合同",message:"未通过"}]};render()`);
+await press("risk-area","backup");
+assert.match(body(),/主备份 · 1 项/);
+await press("risk-job","j1");
+assert.match(body(),/当前任务 · 合同/);
+await press("page","home");
 await press("focus","active");
 assert.match(body(),/显示全部记录/);
 await press("history","j1");
@@ -82,4 +88,4 @@ assert.doesNotMatch(body(),/浏览 \/ 恢复/);
 run('data.me.Role="restorer";render()');
 assert.match(body(),/浏览 \/ 恢复/);
 assert.doesNotMatch(body(),/读回校验/);
-console.log("首页筛选、历史翻页、计划确认、备份与副本时效、角色操作与阶段进度的离线渲染检查通过。");
+console.log("首页筛选、风险跳转、历史翻页、计划确认、备份与副本时效、角色操作与阶段进度的离线渲染检查通过。");

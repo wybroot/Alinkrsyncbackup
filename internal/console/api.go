@@ -539,7 +539,7 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 		}
 		result["channels"] = types
 		get("jobRoutes", "job route", "SELECT job,route FROM job_routes ORDER BY job,route")
-		get("incidents", "id job kind opened ack", "SELECT i.id,coalesce(p.name,i.job),i.kind,i.opened,i.ack FROM incidents i LEFT JOIN plans p ON p.id=i.job WHERE i.closed IS NULL ORDER BY i.id DESC LIMIT 200")
+		get("incidents", "id job kind opened ack", "SELECT i.id,coalesce(p.name,i.job),i.kind,i.opened,i.ack FROM incidents i LEFT JOIN plans p ON p.id=i.job WHERE i.closed IS NULL ORDER BY i.ack='' DESC,i.id DESC LIMIT 200")
 		get("outbox", "id route event job kind created state attempts due detail closed", `SELECT o.id,o.route,o.event,coalesce(p.name,i.job,'@system'),coalesce(i.kind,'test'),o.created,o.state,o.attempts,o.due,o.detail,i.closed
 		FROM outbox o LEFT JOIN incidents i ON i.id=o.incident LEFT JOIN plans p ON p.id=i.job
 		ORDER BY o.state='failed' DESC,o.rowid DESC LIMIT 200`)
@@ -552,10 +552,13 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 	  SELECT unixepoch(at),'@worker','已按保留策略清理',version FROM audit WHERE action='expire'
 	 ) WHERE ?='1' OR actor=? ORDER BY at DESC LIMIT 100`, all, s.Name)
 	if err == nil && s.Role != "restorer" {
-		err = c.copyView(s, result)
+		err = c.copyView(s, result, q.Get("copyJob"))
 	}
 	if err == nil {
 		err = c.deliveryView(s, result)
+	}
+	if err == nil && q.Get("health") == "1" && s.Role != "restorer" {
+		result["health"], err = c.health(s, result, now())
 	}
 	if err == nil && q.Get("templates") == "1" {
 		if s.Role != "admin" {
