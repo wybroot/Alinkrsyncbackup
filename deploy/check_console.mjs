@@ -32,6 +32,7 @@ run(`data={me:{Role:"admin"},hosts:[{id:"docs",name:"docs",type:"本机目录"}]
  const calls=[];
  api=async(path,method,body)=>{
   calls.push({path,method,body});
+  if(path==="jobs/j1/lifecycle")return {Token:"reviewed",Config:{Name:"合同",Enabled:true,Freshness:{MaxHours:0,GraceMinutes:120}}};
   if(path==="jobs/preview")return {times:["08:00","09:00","10:00"],capacity:{Pool:{Free:100},Control:{}},repo:"demo"};
   return data;
  };
@@ -61,9 +62,16 @@ await submit();
 await submit();
 assert.equal(run('calls.filter(c=>c.path==="jobs/j1"&&c.method==="PUT").length'),1);
 assert.equal(run('calls.filter(c=>c.path==="jobs/preview").length'),2);
+await press("freshness","j1");
+const freshness=element("#freshnessForm");
+freshness.elements.MaxHours={value:"36"};
+freshness.elements.GraceMinutes={value:"60"};
+await freshness.onsubmit({preventDefault(){}});
+assert.deepEqual(JSON.parse(run('JSON.stringify(calls.find(c=>c.path==="jobs/j1/freshness"))')),
+ {path:"jobs/j1/freshness",method:"PUT",body:{Token:"reviewed",Freshness:{MaxHours:36,GraceMinutes:60}}});
 run('page="versions"; data.me.Role="auditor";render()');
 assert.doesNotMatch(body(),/浏览 \/ 恢复/);
 run('data.me.Role="restorer";render()');
 assert.match(body(),/浏览 \/ 恢复/);
 assert.doesNotMatch(body(),/读回校验/);
-console.log("首页筛选、历史翻页、计划确认、角色操作与阶段进度的离线渲染检查通过。");
+console.log("首页筛选、历史翻页、计划确认、备份时效、角色操作与阶段进度的离线渲染检查通过。");

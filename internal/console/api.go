@@ -48,6 +48,7 @@ type action struct {
 	ReplicaPolicy          *replicaPolicy
 	HoldDays               int
 	Reason                 string
+	Freshness              *freshnessPolicy
 	Flow                   *flowRule
 	InspectionDays         *int
 	Setup                  *jobSetup
@@ -80,7 +81,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/replicas/{id}/drills/{op}",
 		"POST /api/v1/notices/{id}/{op}",
 		"POST /api/v1/targets/{id}/register",
-		"PUT /api/v1/jobs/{id}/flow", "POST /api/v1/jobs/preview", "PUT /api/v1/jobs/{id}/notifications",
+		"PUT /api/v1/jobs/{id}/freshness", "PUT /api/v1/jobs/{id}/flow", "POST /api/v1/jobs/preview", "PUT /api/v1/jobs/{id}/notifications",
 		"POST /api/v1/targets/{id}/probe", "POST /api/v1/jobs/{id}/replicas", "POST /api/v1/copies/{id}/{op}", "POST /api/v1/replicas/{id}/{op}",
 		"POST /api/v1/jobs/{id}/retention", "POST /api/v1/versions/{id}/{op}",
 		"GET /api/v1/me", "GET /api/v1/dashboard", "GET /api/v1/runs/{id}/events",
@@ -183,6 +184,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 			case "POST /api/v1/jobs/{id}/lifecycle/{op}":
 				out, e = c.lifecycleAction(s, id, r.PathValue("op"), in)
 				after = c.notify
+			case "PUT /api/v1/jobs/{id}/freshness":
+				e = c.setFreshness(s, id, in)
 			case "PUT /api/v1/jobs/{id}/flow":
 				e = c.setFlow(s, id, in)
 			case "PUT /api/v1/jobs/{id}/notifications":
@@ -495,12 +498,24 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 		sort.Strings(available)
 		result["available"] = available
 	}
-	get("jobs", "id name host cron zone due latest lastState lastDrill archived",
-		`SELECT p.id,p.name,p.host,p.cron,p.zone,p.due,
-  (SELECT data_time FROM runs JOIN snapshots USING(id) JOIN protection USING(id) WHERE job=p.id AND status='ready' AND id NOT IN (SELECT id FROM removals) ORDER BY runs.rowid DESC LIMIT 1),
+	if err == nil {
+		jobs, e := c.records(freshnessNames+" name host lastState lastDrill archived",
+			`SELECT `+freshnessFields+`,p.name,p.host,
   (SELECT state FROM queue WHERE job=p.id ORDER BY rowid DESC LIMIT 1),
   (SELECT max(ended) FROM drills WHERE job=p.id AND state='succeeded'),EXISTS(SELECT 1 FROM plan_archives WHERE job=p.id)
-  FROM plans p`+filter+" ORDER BY p.rowid DESC", s.Scope, s.Scope)
+  FROM plans p JOIN plan_freshness f ON f.job=p.id`+filter+" ORDER BY p.rowid DESC", s.Scope, s.Scope)
+		if e != nil {
+			return nil, e
+		}
+		at := now()
+		for _, j := range jobs {
+			j["stale"], j["missed"], e = freshnessStatus(j, at)
+			if e != nil {
+				return nil, e
+			}
+		}
+		result["jobs"] = jobs
+	}
 	if s.Role != "restorer" {
 		get("runs", "id job name actor created started ended state phase",
 			"SELECT q.id,q.job,p.name,q.actor,q.created,q.started,q.ended,q.state,q.phase FROM queue q JOIN plans p ON p.id=q.job"+filter+" ORDER BY q.ended IS NULL DESC,q.rowid DESC LIMIT 200", s.Scope, s.Scope)

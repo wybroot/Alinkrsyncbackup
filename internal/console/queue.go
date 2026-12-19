@@ -77,7 +77,10 @@ func (c *Console) schedule(at int64) error {
 		if err := c.scheduleDrills(at); err != nil {
 			return err
 		}
-		return c.due(at, "")
+		if err := c.due(at, ""); err != nil {
+			return err
+		}
+		return c.monitorFreshness(at, "")
 	})
 }
 
@@ -107,6 +110,12 @@ func (c *Console) due(at int64, job string) error {
 		}
 		id, err := c.enqueue(r[0], "@timer", "")
 		if err != nil {
+			return err
+		}
+		// A running attempt already covers a merged slot. A queued one
+		// must still start, even if the queue entry is later canceled.
+		if err = c.db.Exec(`UPDATE plan_freshness SET pending_due=? WHERE job=? AND pending_due=0
+ AND EXISTS(SELECT 1 FROM queue WHERE id=? AND started IS NULL)`, r[3], r[0], id); err != nil {
 			return err
 		}
 		if n > 1 {
@@ -306,6 +315,9 @@ func (c *Console) runOne(parent context.Context) (bool, error) {
 			return err
 		}
 		if e := c.finish(id, state, msg); e != nil {
+			return e
+		}
+		if e := c.monitorFreshness(now(), r[1]); e != nil {
 			return e
 		}
 		if state == "failed" && src.Host != "" && ctx.Err() == nil && transientTransfer(err) {

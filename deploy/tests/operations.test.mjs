@@ -11,7 +11,7 @@ function consoleUI(){
  }
  const ctx=vm.createContext({URLSearchParams,Blob,document:{querySelector:element,addEventListener(){}},fetch:()=>new Promise(()=>{}),clearTimeout(){},AbortSignal});
  const run=s=>vm.runInContext(s,ctx);
- for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","lifecycle","inspections","reports","templates","flow","guard","replica-retention","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
+ for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-retention","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
  run(`data={me:{Role:"admin",Name:"owner"},runs:[],versions:[],jobs:[{id:"first",name:"<demo>",host:"files",due:"0"}],replicas:[],alarms:[],
  operations:{at:2000000,completed:[],failedCopies:[],runs:[{state:"succeeded",count:"3"},{state:"failed",count:"1"},{state:"canceled",count:"2"}],
  trend:[{at:"1999999",poolTotal:"100",poolFree:"5",controlTotal:"0",controlFree:"0"}],config:{version:"preview"},controlBackup:[]}}`);
@@ -254,6 +254,25 @@ test("lifecycle controls depend on role, activity and deletion eligibility",()=>
  assert.match(run('managementHTML(view,true)'),/value="delete"/);
 });
 
+test("freshness deadlines, alerts and policy controls respect plan and role",()=>{
+ const {run,html}=consoleUI();
+ run('page="jobs";Object.assign(data.jobs[0],{due:"500",dataDeadline:"650",startDeadline:"660",missed:"<队列>",stale:"首次超时"});data.jobs.push({id:"other",name:"normal",due:"501"});focusList="freshness";render()');
+ assert.match(html(),/时效异常 · 1/);
+ assert.match(html(),/首次备份截止/);
+ assert.match(html(),/启动截止/);
+ assert.match(html(),/首次超时/);
+ assert.match(html(),/&lt;队列&gt;/);
+ assert.match(html(),/备份时效/);
+ assert.doesNotMatch(html(),/normal/);
+ run('data.me.Role="operator";data.jobs[0].latest="420";render()');
+ assert.match(html(),/数据时效截止/);
+ assert.doesNotMatch(html(),/备份时效/);
+ run('data.jobs[0].due="0";render()');
+ assert.match(html(),/时效异常 · 0/);
+ assert.doesNotMatch(html(),/启动截止/);
+ assert.equal(run('noticeKind("missed")'),"计划未启动");
+ assert.equal(run('noticeKind("freshness")'),"恢复点时效");
+});
 test("job filters separate archives from tasks needing their first backup",()=>{
  const {run,html}=consoleUI();
  run('page="jobs";data.jobs.push({id:"arch",name:"已封存样例",archived:"1",due:"0"},{id:"daily",name:"每日计划",due:"42",latest:"42"});focusList="unprotected";render()');

@@ -1,9 +1,9 @@
 "use strict";
 
 const planActions={
- pause:["暂停计划","暂停定时触发。已入队的任务、自动重试和清理继续运行，仍可手动备份。"],
+ pause:["暂停计划","暂停定时触发并解除时效告警。已入队的任务、自动重试和清理继续运行，仍可手动备份。"],
  resume:["恢复计划","从当前时间之后的下一个计划点开始执行。跳过暂停期间的计划。"],
- clone:["克隆任务","复制来源、执行周期、时区、保留规则和通知选择。新计划与自动清理保持停用，需单独配置编排、副本和演练。"],
+ clone:["克隆任务","复制来源、执行周期、时区、保留规则和通知选择。新计划与自动清理保持停用，备份时效恢复默认值，需单独配置编排、副本和演练。"],
  archive:["归档任务","停止新备份并撤销主池自动清理候选。历史版本仍可恢复，已有复制、校验和演练独立运行。"],
  unarchive:["解除归档","恢复手动备份和编辑功能。定时计划及自动清理仍然停用。"],
  delete:["删除空任务","永久移除此空任务的配置，保留变更记录和审计。"]
@@ -12,7 +12,7 @@ const planActions={
 function planButtons(job,admin){
  const archived=job.archived==="1";
  const edit=archived?"":button("run","立即备份",job.id)+button("job","编辑计划",job.id)+button("retention","保留策略",job.id);
- const extra=(admin&&!archived?button("flow","任务编排",job.id):"")+(admin?button("replicate","创建副本",job.id)+button("job-notifications","任务通知",job.id):"");
+ const extra=(admin&&!archived?button("flow","任务编排",job.id)+button("freshness","备份时效",job.id):"")+(admin?button("replicate","创建副本",job.id)+button("job-notifications","任务通知",job.id):"");
  return edit+extra+(admin||!archived?button("lifecycle","任务管理",job.id):"");
 }
 
@@ -20,7 +20,7 @@ function planSummary(p){
  const rules=Object.entries(retainFields).map(([key,label])=>label+" "+p.Policy[key]).join(" · ");
  const routes=p.Routes==null?"跟随系统":p.Routes.length?p.Routes.join("、"):"仅站内";
  return esc(p.Name)+" · "+esc(p.Host)+"<small>"+(p.Archived?"已归档":p.Enabled?"已启用":"已停用")+" · "+esc(p.Cron)+" · "+esc(p.Zone)+"</small>"+
-  "<small>自动清理"+(p.Policy.Enabled?"开启":"关闭")+" · "+esc(rules)+"</small><small>通知 · "+esc(routes)+"</small>"+(p.Flow?flowInfo(p.Flow.Before,p.Flow.Start,p.Flow.End,p.Flow.Retries):"");
+  "<small>自动清理"+(p.Policy.Enabled?"开启":"关闭")+" · "+esc(rules)+"</small><small>通知 · "+esc(routes)+"</small>"+freshnessSummary(p.Freshness)+(p.Flow?flowInfo(p.Flow.Before,p.Flow.Start,p.Flow.End,p.Flow.Retries):"");
 }
 
 function managementHTML(view,admin){
@@ -79,6 +79,7 @@ async function managePlan(id){
 }
 
 function matchesJobFilter(job,filter){
+ if(filter==="freshness")return job.archived!=="1"&&job.due!=="0"&&Boolean(job.missed||job.stale);
  if(filter==="archived")return job.archived==="1";
  if(filter==="unprotected")return job.archived!=="1"&&!job.latest;
  if(filter==="scheduled")return job.archived!=="1"&&job.due!=="0";
@@ -87,7 +88,7 @@ function matchesJobFilter(job,filter){
 }
 
 function jobFilters(jobs,current){
- const options=[["","全部"],["scheduled","已启用"],["disabled","已停用"],["archived","已归档"],["unprotected","暂无可用版本"]];
+ const options=[["","全部"],["scheduled","已启用"],["disabled","已停用"],["archived","已归档"],["unprotected","暂无可用版本"],["freshness","时效异常"]];
  return '<div class="job-filters" role="group" aria-label="按任务状态筛选">'+options.map(([id,label])=>{
   const count=jobs.filter(job=>matchesJobFilter(job,id)).length;
   return '<button data-do="job-filter" data-id="'+id+'" aria-pressed="'+(current===id)+'">'+label+' · '+count+'</button>';

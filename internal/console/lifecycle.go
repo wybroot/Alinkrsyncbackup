@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 )
 
 type planConfig struct {
+	Freshness              freshnessPolicy
 	Flow                   flowRule
 	Name, Host, Cron, Zone string
 	Enabled, Archived      bool
@@ -26,7 +28,7 @@ func (c *Console) requireActive(id string) error {
 
 func (c *Console) planConfig(id string) (planConfig, error) {
 	var p planConfig
-	rows, err := c.db.Query(`SELECT name,host,cron,zone,due,EXISTS(SELECT 1 FROM plan_archives WHERE job=plans.id) FROM plans WHERE id=?`, id)
+	rows, err := c.db.Query(`SELECT name,host,cron,zone,due,EXISTS(SELECT 1 FROM plan_archives WHERE job=plans.id) ,max_hours,grace_minutes FROM plans JOIN plan_freshness ON job=plans.id WHERE id=?`, id)
 	if err != nil {
 		return p, err
 	}
@@ -35,6 +37,14 @@ func (c *Console) planConfig(id string) (planConfig, error) {
 	}
 	r := rows[0]
 	p.Name, p.Host, p.Cron, p.Zone, p.Enabled, p.Archived = r[0], r[1], r[2], r[3], r[4] != "0", r[5] == "1"
+	p.Freshness.MaxHours, err = strconv.Atoi(r[6])
+	if err != nil {
+		return p, err
+	}
+	p.Freshness.GraceMinutes, err = strconv.Atoi(r[7])
+	if err != nil {
+		return p, err
+	}
 	p.Policy, err = backup.Current(c.db, id, p.Zone)
 	if err != nil {
 		return p, err

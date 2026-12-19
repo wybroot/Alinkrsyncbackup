@@ -111,6 +111,9 @@ func openDB(state string) (*catalog.DB, error) {
 				return err
 			}
 		}
+		if err := freshnessSchema(db); err != nil {
+			return err
+		}
 		return noticeSchema(db)
 	})
 	if err != nil {

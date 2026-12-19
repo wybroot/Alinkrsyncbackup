@@ -2,7 +2,7 @@
 const $=s=>document.querySelector(s);
 const esc=x=>String(x??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
 const pages={home:"备份概览",operations:"运维中心",reports:"统计报表",connections:"业务配置",templates:"策略模板",hosts:"来源主机",jobs:"备份任务",runs:"运行记录",events:"日志查询",versions:"备份版本",inspections:"完整性巡检",drills:"恢复演练",copies:"副本管理",pool:"存储池",notices:"告警通知",audit:"操作审计",accounts:"账号与会话",settings:"系统配置"};
-const noticeKinds={anomaly:"异常变更",backup:"备份失败",drill:"恢复演练",control:"控制库备份",capacity:"容量",maintenance:"保留维护",source:"来源异常",inspection:"主池巡检",integrity:"完整性",test:"渠道测试"};
+const noticeKinds={freshness:"恢复点时效",missed:"计划未启动",anomaly:"异常变更",backup:"备份失败",drill:"恢复演练",control:"控制库备份",capacity:"容量",maintenance:"保留维护",source:"来源异常",inspection:"主池巡检",integrity:"完整性",test:"渠道测试"};
 const noticeKind=k=>esc(noticeKinds[k]||(k.startsWith("replica-budget-")?"副本容量预警 · "+k.slice(15):"")||(k.startsWith("drill-")?"副本演练 · "+k.slice(6):k.startsWith("copy-")?"副本 #"+k.slice(5):k));
 function noticePage(){
  const incidentTable=table("当前告警",["任务","类型","发生时间","处理人"],data.incidents.map(i=>[
@@ -171,7 +171,7 @@ function render(){
  const jobTable=()=>table("任务与计划",["任务 / 来源","计划","下次执行","最近可用版本","最近运行",...(write?["操作"]:[])],jobs.filter(j=>matchesJobFilter(j,focusList)).map(j=>[
   esc(j.name)+"<small>"+esc(hosts.find(h=>h.id===j.host)?.name||j.host)+"</small>"+
    (hosts.find(h=>h.id===j.host)?.type==="Windows · 静态文件批次"?"<small>签发凭证用任务 ID · "+esc(j.id)+"</small>":""),
-  (j.archived==="1"?"已归档":j.due==="0"?"已停用":esc(j.cron))+"<small>"+esc(j.zone)+"</small>"+flowBadge(flows.get(j.id)),when(j.due),when(j.latest)+"<small>最近主池演练通过 "+when(j.lastDrill)+"</small><small>"+button("history","查看版本",j.id)+"</small>",badge(j.lastState),
+  (j.archived==="1"?"已归档":j.due==="0"?"已停用":esc(j.cron))+"<small>"+esc(j.zone)+"</small>"+flowBadge(flows.get(j.id)),when(j.due),when(j.latest)+freshnessBadge(j)+"<small>最近主池演练通过 "+when(j.lastDrill)+"</small><small>"+button("history","查看版本",j.id)+"</small>",badge(j.lastState),
   ...(write?[planButtons(j,admin)]:[])
  ]),focusList?"没有符合条件的任务":"尚未创建任务。请先登记来源。");
  const runTable=rows=>table("运行记录",["任务 / 触发者","排队时间","耗时","状态","阶段与结果",...(write?["操作"]:[])],rows.map(r=>[
@@ -459,6 +459,7 @@ document.addEventListener("click",async e=>{
   if(op==="job"&&!id){jobWizard();return}
   if(op==="cleanup-list"){await cleanupList(id);return}
   if(op==="replica-retention"){await replicaRetentionEditor(id);return}
+  if(op==="freshness"){await freshnessEditor(id);return}
   if(op==="flow"){await flowEditor(id);return}
   if(op==="lifecycle"){await managePlan(id);return}
   if(op==="job-notifications"){jobNotifications(id);return}
