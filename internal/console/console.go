@@ -116,7 +116,10 @@ func openDB(state string) (*catalog.DB, error) {
 		if err := freshnessSchema(db); err != nil {
 			return err
 		}
-		return noticeSchema(db)
+		if err := noticeSchema(db); err != nil {
+			return err
+		}
+		return incidentSchema(db)
 	})
 	if err != nil {
 		db.Close()

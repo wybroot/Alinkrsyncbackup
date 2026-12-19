@@ -1,12 +1,12 @@
 "use strict";
 const $=s=>document.querySelector(s);
 const esc=x=>String(x??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
-const pages={home:"备份概览",risks:"风险中心",operations:"运维中心",reports:"统计报表",connections:"业务配置",templates:"策略模板",hosts:"来源主机",jobs:"备份任务",runs:"运行记录",events:"日志查询",versions:"备份版本",inspections:"完整性巡检",drills:"恢复演练",copies:"副本管理",pool:"存储池",notices:"告警通知",audit:"操作审计",accounts:"账号与会话",settings:"系统配置"};
+const pages={home:"备份概览",risks:"风险中心",operations:"运维中心",reports:"统计报表",connections:"业务配置",templates:"策略模板",hosts:"来源主机",jobs:"备份任务",runs:"运行记录",events:"日志查询",versions:"备份版本",inspections:"完整性巡检",drills:"恢复演练",copies:"副本管理",pool:"存储池",notices:"告警通知",incidents:"告警历史",audit:"操作审计",accounts:"账号与会话",settings:"系统配置"};
 const noticeKinds={freshness:"恢复点时效",missed:"计划未启动",anomaly:"异常变更",backup:"备份失败",drill:"恢复演练",control:"控制库备份",capacity:"容量",maintenance:"保留维护",source:"来源异常",inspection:"主池巡检",integrity:"完整性",test:"渠道测试"};
 const noticeKind=k=>esc(noticeKinds[k]||replicaNotice(k)||(k.startsWith("replica-budget-")?"副本容量预警 · "+k.slice(15):"")||(k.startsWith("drill-")?"副本演练 · "+k.slice(6):k.startsWith("copy-")?"副本 #"+k.slice(5):k));
 function noticePage(){
- const incidentTable=table("当前告警 · 待确认优先，最多 200 条",["任务","类型","发生时间","处理人"],data.incidents.map(i=>[
-  esc(i.job),noticeKind(i.kind),when(i.opened),i.ack?esc(i.ack)+" 已确认":button("notice-ack","确认告警",i.id)
+ const incidentTable=table("当前告警 · 待确认优先，最多 200 条",["任务","类型","发生时间","认领人","处置"],data.incidents.map(i=>[
+  esc(i.job),noticeKind(i.kind),when(i.opened),i.ack?esc(i.ack):button("notice-ack","认领告警",i.id),button("incident-detail","查看处置",i.id)
  ]),"当前没有未恢复的告警");
  const channelsTable=table("已配置渠道",["渠道","类型","操作"],Object.entries(data.channels).map(([id,type])=>[
   esc(id),type==="email"?"邮件":"Webhook",button("notice-test","发送测试",id)
@@ -16,7 +16,7 @@ function noticePage(){
   badge(o.state)+"<small>"+esc(o.attempts)+" 次</small>",esc(o.detail)+(o.state==="queued"&&o.due!=="0"?"<small>下次尝试 "+when(o.due)+"</small>":""),
   o.state==="failed"&&(o.event!=="raised"||!o.closed)?button("notice-retry","补发通知",o.id):"—"
  ]),"暂无投递记录");
- return incidentTable+"<p class='hint'>确认仅记录经办人。故障恢复后自动解除告警。</p>"+channelsTable+history;
+ return button("page","查看告警历史","incidents")+incidentTable+"<p class='hint'>认领即确认，记录经办人。系统检测到告警条件消失后自动解除。</p>"+channelsTable+history;
 }
 const roles={admin:"管理员",operator:"备份运维",restorer:"恢复员",auditor:"审计员"};
 const labels={queued:"排队中",running:"运行中",canceling:"取消中",canceled:"已取消",failed:"失败",succeeded:"成功",ready:"可用",suspect:"疑似损坏"};
@@ -52,6 +52,9 @@ let data,page="home",timer,notice,logID="",generation=0;
 let historyQuery="",historyCursors=[""],focusList="";
 let eventQuery="",eventCursors=[""];
 function historyPath(){
+ if(page==="incidents"){
+  const params=new URLSearchParams(incidentQuery);params.set("incidents","1");params.set("before",incidentCursors.at(-1));return "dashboard?"+params;
+ }
  if(page==="home"||page==="risks")return "dashboard?health=1";
  if(page==="copies"&&focusList.startsWith("one:"))return "dashboard?copyJob="+encodeURIComponent(focusList.slice(4));
  if(page==="reports")return "dashboard?reports=1"+(reportQuery?"&"+reportQuery:"");
@@ -74,23 +77,23 @@ function historyPath(){
 }
 function versionFilters(){
  const area=$("#filters");
- const logs=page==="events";
- area.hidden=page!=="versions"&&!logs;
+ const logs=page==="events",incidents=page==="incidents";
+ area.hidden=page!=="versions"&&!logs&&!incidents;
  if(area.hidden){area.replaceChildren();return}
  if(area.firstChild&&area.dataset.mode===page)return;
  area.dataset.mode=page;
  const opts=data.jobs.map(j=>'<option value="'+esc(j.id)+'">'+esc(j.name)+'</option>').join("");
- const statuses=logs?["succeeded","failed","running","queued","canceling","canceled"].map(s=>[s,labels[s]]):
+ const statuses=incidents?Object.entries(incidentStatuses):logs?["succeeded","failed","running","queued","canceling","canceled"].map(s=>[s,labels[s]]):
   [["ready","可恢复"],["suspect","疑似损坏"],["locked","已锁定"],["warning","异常待复核"],["expiring","计划清理"]];
  area.innerHTML=`<form id="historyForm" class="filters">
-  <label>任务<select name="job"><option value="">全部任务</option>${opts}</select></label>
+  <label>任务<select name="job"><option value="">全部任务</option>${incidents?'<option value="@system">系统</option>':""}${opts}</select></label>
   <label>${logs?"运行状态":"状态"}<select name="status"><option value="">全部状态</option>${statuses.map(([s,title])=>'<option value="'+s+'">'+title+'</option>').join("")}</select></label>
-  <label>${logs?"事件":"数据"}日期从<input type="date" name="start"></label><label>至（含当天）<input type="date" name="end"></label>
-  <label>关键字<input name="q" maxlength="64" placeholder="${logs?"事件、运行 ID 或触发者":"任务名、版本 ID 或批次"}"></label>
+  <label>${incidents?"发生":logs?"事件":"数据"}日期从<input type="date" name="start"></label><label>至（含当天）<input type="date" name="end"></label>
+  <label>关键字<input name="q" maxlength="64" placeholder="${incidents?"编号、任务名、类型代码或认领人":logs?"事件、运行 ID 或触发者":"任务名、版本 ID 或批次"}"></label>
   <div><button class="primary">查询</button> <button type="button" data-do="clearFilters">重置</button></div>
  </form>`;
  const form=$("#historyForm");
- for(const [k,v] of new URLSearchParams(logs?eventQuery:historyQuery))if(form.elements.namedItem(k))form.elements.namedItem(k).value=v;
+ for(const [k,v] of new URLSearchParams(incidents?incidentQuery:logs?eventQuery:historyQuery))if(form.elements.namedItem(k))form.elements.namedItem(k).value=v;
  form.onsubmit=e=>{
   e.preventDefault();
   const params=new URLSearchParams(new FormData(form));
@@ -98,7 +101,8 @@ function versionFilters(){
   if(start&&end&&start>end)return toast("开始日期不能晚于结束日期");
   if(start)params.set("from",Date.parse(start+"T00:00:00")/1000);
   if(end){const next=new Date(end+"T00:00:00");next.setDate(next.getDate()+1);params.set("until",next.getTime()/1000)}
-  if(logs){eventQuery=params.toString();eventCursors=[""]}
+  if(incidents){incidentQuery=params.toString();incidentCursors=[""]}
+  else if(logs){eventQuery=params.toString();eventCursors=[""]}
   else{historyQuery=params.toString();historyCursors=[""]}
   refreshHistory();
  };
@@ -108,8 +112,9 @@ async function refreshHistory(){
  await refresh();
 }
 const dialog=$("dialog");
-dialog.onclose=()=>{logID="";if(!dialog.open&&$("#accountForm,#settingsForm,#connectionForm,#restoreForm,#applyRestore"))$("#detail").replaceChildren()};
+dialog.onclose=()=>{logID="";if(!dialog.open&&$("#accountForm,#settingsForm,#connectionForm,#restoreForm,#applyRestore,.incident"))$("#detail").replaceChildren()};
 function signedOut(){
+ incidentQuery="";incidentCursors=[""];
  riskFilter=riskLevel="";riskPage=0;
  eventQuery="";eventCursors=[""];
  historyQuery="";historyCursors=[""];focusList="";$("#filters").replaceChildren();
@@ -145,7 +150,7 @@ function render(){
  const {targets=[]}=data;
  const selected=r=>!single||r.job===single;
  const copies=(data.copies||[]).filter(selected),replicas=(data.replicas||[]).filter(selected);
- const nav=Object.keys(pages).filter(k=>(admin||!["notices","settings","connections","templates"].includes(k))&&(write||!["hosts","operations","events"].includes(k))&&(me.Role!=="restorer"||!["risks","runs","copies","drills","inspections","reports"].includes(k)));
+ const nav=Object.keys(pages).filter(k=>(admin||!["notices","incidents","settings","connections","templates"].includes(k))&&(write||!["hosts","operations","events"].includes(k))&&(me.Role!=="restorer"||!["risks","runs","copies","drills","inspections","reports"].includes(k)));
  if(!nav.includes(page))page="home";
  $("nav").innerHTML=nav.map(k=>button("page",pages[k],k,k===page?"active":"")).join("");
  $("#account").textContent=me.Name+" · "+roles[me.Role];
@@ -193,6 +198,7 @@ function render(){
  case "home":html=stats+(me.Role==="restorer"?warnings:healthPanel(false))+(runs.length?runTable(runs.slice(0,8)):"")+jobTable();break;
  case "jobs":html=jobFilters(jobs,focusList)+jobTable();break;
  case "notices":html=noticePage();break;
+ case "incidents":html=incidentHistoryPage(data);break;
  case "hosts":html=table("已登记来源",["名称","来源标识","类型","最近检查","检查时间",...(admin?["操作"]:[])],hosts.map(h=>[esc(h.name),esc(h.id),esc(h.type),esc(h.probe||"未检查"),when(h.checked),...(admin?[button("probe","测试连接",h.id)]:[])]),"暂无已登记来源");break;
  case "runs":html=(focusList?button("page","进行中 · 显示全部记录","runs"):"")+runTable(focusList==="active"?runs.filter(active):runs);break;
  case "versions":html=table("备份版本 · 第 "+historyCursors.length+" 页",["任务 / 版本 ID","数据时间 / 批次","状态 / 最近校验","条目 / 大小","保护状态",...(restore?["恢复"]:[]),...(write?["操作"]:[])],versions.map(v=>[
@@ -429,7 +435,7 @@ document.addEventListener("click",async e=>{
    page=op==="history"?"versions":focusList==="active"?"runs":focusList==="unprotected"?"jobs":id;
    if(op==="history"){historyQuery=new URLSearchParams({job:id}).toString();historyCursors=[""];$("#filters").replaceChildren()}
    if(op==="eventJob"){page="events";eventQuery=new URLSearchParams({job:id}).toString();eventCursors=[""];$("#filters").replaceChildren()}
-   if(page==="versions"||page==="events"){versionFilters();await refreshHistory()}
+   if(page==="versions"||page==="events"||page==="incidents"){versionFilters();await refreshHistory()}
    else{render();await refresh()}
    return;
   }
@@ -439,15 +445,16 @@ document.addEventListener("click",async e=>{
    if(op==="nextEvents"&&data.nextEvent)eventCursors.push(data.nextEvent);
    await refreshHistory();return;
   }
-  if(op==="clearFilters"||op==="prevVersions"||op==="nextVersions"){
+  if(page==="versions"&&(op==="clearFilters"||op==="prevVersions"||op==="nextVersions")){
    if(op==="clearFilters"){historyQuery="";historyCursors=[""];$("#filters").replaceChildren();versionFilters()}
    if(op==="prevVersions"&&historyCursors.length>1)historyCursors.pop();
    if(op==="nextVersions"&&data.nextVersion)historyCursors.push(data.nextVersion);
    await refreshHistory();return;
   }
+  if(op.startsWith("incident-")||(page==="incidents"&&op==="clearFilters")){await incidentCommand(op,id);return}
   if(op.startsWith("notice-")){
    if(op!=="notice-ack"&&!confirm("确认向已配置的外部渠道发送"+(op==="notice-test"?"测试消息":"这条通知")+"？"))return;
-   await api("notices/"+id+"/"+op.slice(7),"POST",{});await refresh();toast(op==="notice-ack"?"已确认告警":"通知已加入队列");return;
+   await api("notices/"+id+"/"+op.slice(7),"POST",{});await refresh();toast(op==="notice-ack"?"已认领告警":"通知已加入队列");return;
   }
   if(op==="close"){dialog.close();return}
   if(op==="logout"){await api("sessions/current","DELETE");signedOut();return}
@@ -506,7 +513,10 @@ document.addEventListener("click",async e=>{
   if(op==="run"){page="runs";focusList=""}
   toast(result.message||(op==="run"?"已提交，重复触发将合并":"已请求取消"));
   await refresh();
- }catch(err){toast(err.message)}finally{btn.disabled=false}
+ }catch(err){
+  if(dialog.open&&op.startsWith("incident-"))$("#dialogError").textContent=err.message;
+  else toast(err.message);
+ }finally{btn.disabled=false}
 });
 $("#login").onsubmit=async e=>{
  e.preventDefault();

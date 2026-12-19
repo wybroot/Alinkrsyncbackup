@@ -112,3 +112,12 @@ dialog:has(#cleanupList){width:min(94%,940px);overflow-wrap:anywhere}
 .riskTiles .review strong,.tag.risk-review{color:#285d8b}
 .tag.risk-critical{background:#fff0eb}.tag.risk-warning{background:#fff4da}.tag.risk-review{background:#e9f3ff}
 @media(max-width:520px){.riskTiles{grid-template-columns:1fr 1fr;padding:0 12px 12px}.riskTiles button{padding:10px}.health .title{padding:14px}}
+
+dialog:has(.incident){width:min(94%,680px)}
+.incident{overflow-wrap:anywhere}
+.incident ol{padding-left:18px;margin:12px 4px;border-left:2px solid #cde5e1;list-style:none}
+.incident li{position:relative;padding-bottom:16px}
+.incident li::before{content:"";position:absolute;left:-23px;top:7px;width:8px;height:8px;background:var(--green);border-radius:50%}
+.incident li p{white-space:pre-wrap;background:#f4f7fa;border-radius:7px;padding:10px;margin-top:6px}
+.incident textarea{resize:vertical;min-height:72px;width:100%;border:1px solid #cad5de;border-radius:7px;padding:8px;font:inherit}
+.incident>button{margin-top:12px}

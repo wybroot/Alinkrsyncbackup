@@ -80,6 +80,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/jobs/{id}/inspections/{op}", "POST /api/v1/replicas/{id}/inspections/{op}",
 		"POST /api/v1/jobs/{id}/drills/{op}",
 		"POST /api/v1/replicas/{id}/drills/{op}",
+		"GET /api/v1/incidents/{id}", "POST /api/v1/incidents/{id}/notes",
 		"POST /api/v1/notices/{id}/{op}",
 		"POST /api/v1/targets/{id}/register",
 		"PUT /api/v1/jobs/{id}/freshness", "PUT /api/v1/jobs/{id}/flow", "POST /api/v1/jobs/preview", "PUT /api/v1/jobs/{id}/notifications",
@@ -132,6 +133,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		return
 	case "GET /api/v1/jobs/{id}/lifecycle":
 		out, err = c.lifecycleView(s, id)
+	case "GET /api/v1/incidents/{id}":
+		out, err = c.incidentDetail(s, id, r.URL.Query().Get("before"))
 	case "GET /api/v1/me":
 		out = s
 	case "DELETE /api/v1/sessions/current":
@@ -168,6 +171,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 			case "POST /api/v1/jobs/{id}/drills/{op}", "POST /api/v1/replicas/{id}/drills/{op}":
 				out, e = c.drillAction(s, id, r.PathValue("op"), in.Drill, strings.HasPrefix(r.Pattern, "POST /api/v1/replicas/"))
 				after = c.notify
+			case "POST /api/v1/incidents/{id}/notes":
+				e = c.incidentNote(s, id, in)
 			case "POST /api/v1/notices/{id}/{op}":
 				e = c.noticeAction(s, id, r.PathValue("op"))
 			case "POST /api/v1/jobs/{id}/replicas":
@@ -219,7 +224,7 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		send(w, out)
 	case errors.As(err, &bad):
 		fail(w, 403, bad.Error())
-	case errors.Is(err, errReportFilter), errors.Is(err, errPlan), errors.Is(err, errFilter), errors.Is(err, errLogFilter), errors.Is(err, errDrillPlan):
+	case errors.Is(err, errIncidentFilter), errors.Is(err, errReportFilter), errors.Is(err, errPlan), errors.Is(err, errFilter), errors.Is(err, errLogFilter), errors.Is(err, errDrillPlan):
 		fail(w, 400, err.Error())
 	case errors.Is(err, backup.ErrPolicy):
 		fail(w, 409, err.Error())
@@ -556,6 +561,9 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 	}
 	if err == nil {
 		err = c.deliveryView(s, result)
+	}
+	if err == nil && q.Get("incidents") == "1" {
+		err = c.incidentHistory(s, q, result)
 	}
 	if err == nil && q.Get("health") == "1" && s.Role != "restorer" {
 		result["health"], err = c.health(s, result, now())

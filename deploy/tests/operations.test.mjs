@@ -11,7 +11,7 @@ function consoleUI(){
  }
  const ctx=vm.createContext({URLSearchParams,Blob,document:{querySelector:element,addEventListener(){}},fetch:()=>new Promise(()=>{}),clearTimeout(){},AbortSignal});
  const run=s=>vm.runInContext(s,ctx);
- for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-freshness","replica-retention","health","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
+ for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-freshness","replica-retention","health","incidents","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
  run(`data={me:{Role:"admin",Name:"owner"},runs:[],versions:[],jobs:[{id:"first",name:"<demo>",host:"files",due:"0"}],replicas:[],alarms:[],
  operations:{at:2000000,completed:[],failedCopies:[],runs:[{state:"succeeded",count:"3"},{state:"failed",count:"1"},{state:"canceled",count:"2"}],
  trend:[{at:"1999999",poolTotal:"100",poolFree:"5",controlTotal:"0",controlFree:"0"}],config:{version:"preview"},controlBackup:[]}}`);
@@ -457,6 +457,30 @@ test("S3 targets show explicit Object Lock policy only when configured",()=>{
  assert.match(run('targetOption({id:"s3",type:"s3",lockMode:"GOVERNANCE",lockDays:"7"})'),/GOVERNANCE 7 天/);
 });
 
+test("incident history, claim and notes preserve permissions and escaping",async()=>{
+ const {run,html,nav}=consoleUI();
+ run(`const item={id:"11",name:"<name>",kind:"backup",opened:"168",status:"pending",elapsed:"90061",ack:"",notes:"0"};
+ data.incidentHistory=[item];data.nextIncident="11";page="incidents";incidentQuery="status=pending";render()`);
+ assert.match(nav(),/告警历史/);
+ assert.match(html(),/1 天 1 小时 1 分 1 秒/);
+ assert.match(html(),/&lt;name&gt;/);
+ assert.match(html(),/下一页/);
+ assert.match(run('incidentHTML({Incident:item,Events:[]},false)'),/认领并处理/);
+ run('refreshHistory=async()=>{}');
+ await run('incidentCommand("incident-next")');
+ assert.equal(run('historyPath()'),"dashboard?status=pending&incidents=1&before=11");
+ await run('incidentCommand("clearFilters")');
+ assert.equal(run('historyPath()'),"dashboard?incidents=1&before=");
+ run('Object.assign(item,{status:"abandoned",ack:"<boss>"})');
+ const content=run('incidentHTML({Incident:item,Events:[{action:"note",actor:"<ops>",body:"<script>"}]},false)');
+ assert.match(content,/放弃时间 未记录/);
+ assert.match(content,/复盘备注/);
+ assert.match(content,/&lt;script&gt;/);
+ assert.doesNotMatch(content,/<script>|<ops>|<boss>/);
+ assert.equal(run('incidentDuration(item)'),"—");
+ run('data.me.Role="auditor";render()');
+ assert.doesNotMatch(nav(),/告警历史/);
+});
 test("risk center filters, paginates and keeps task drill-down scoped",async()=>{
  const {run,html}=consoleUI();
  run(`refresh=async()=>{};data.jobs.push({id:"second",name:"elsewhere",due:"0"});
