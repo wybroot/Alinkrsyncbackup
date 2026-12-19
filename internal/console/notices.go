@@ -1,0 +1,206 @@
+package console
+
+import (
+	"alinkbackup/internal/catalog"
+	"context"
+	"errors"
+	"strconv"
+	"time"
+)
+
+// The same triggers run for CLI and Web catalog writers. Only routing IDs
+// and configuration digests are stored, never network credentials.
+func noticeSchema(db *catalog.DB) error {
+	for _, q := range []string{
+		`CREATE TABLE IF NOT EXISTS notice_routes(id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS incidents(id INTEGER PRIMARY KEY,job TEXT NOT NULL,kind TEXT NOT NULL,opened INTEGER NOT NULL,closed INTEGER,ack TEXT DEFAULT '')`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS one_incident ON incidents(job,kind) WHERE closed IS NULL`,
+		`CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY,incident INTEGER,route TEXT NOT NULL,fingerprint TEXT NOT NULL,event TEXT NOT NULL,created INTEGER NOT NULL,state TEXT DEFAULT 'queued',due INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,detail TEXT DEFAULT '',UNIQUE(incident,route,fingerprint,event))`,
+		`CREATE INDEX IF NOT EXISTS pending_notice ON outbox(state,due)`,
+		`CREATE TABLE IF NOT EXISTS job_routes(job TEXT NOT NULL REFERENCES plans(id),route TEXT NOT NULL,PRIMARY KEY(job,route))`,
+		// Missing rows inherit the global channels. An empty route is the site-only sentinel.
+		`CREATE VIEW IF NOT EXISTS incident_routes AS
+ SELECT i.id AS incident,r.id AS route,r.fingerprint FROM incidents i CROSS JOIN notice_routes r
+ WHERE NOT EXISTS(SELECT 1 FROM job_routes j WHERE j.job=i.job)
+ OR EXISTS(SELECT 1 FROM job_routes j WHERE j.job=i.job AND j.route=r.id)`,
+		`DROP TRIGGER IF EXISTS incident_open`,
+		`CREATE TRIGGER incident_open AFTER INSERT ON incidents BEGIN
+ INSERT INTO outbox(id,incident,route,fingerprint,event,created)
+ SELECT lower(hex(randomblob(16))),NEW.id,route,fingerprint,'raised',NEW.opened FROM incident_routes WHERE incident=NEW.id;
+ END`,
+		`CREATE TRIGGER IF NOT EXISTS incident_close AFTER UPDATE OF closed ON incidents WHEN OLD.closed IS NULL AND NEW.closed>0 BEGIN
+ INSERT INTO outbox(id,incident,route,fingerprint,event,created)
+ SELECT lower(hex(randomblob(16))),NEW.id,r.id,r.fingerprint,'resolved',NEW.closed FROM notice_routes r
+ JOIN outbox o ON o.route=r.id AND o.fingerprint=r.fingerprint AND o.incident=NEW.id AND o.event='raised';
+ END`,
+		`CREATE TRIGGER IF NOT EXISTS notice_raise AFTER INSERT ON alarms BEGIN
+ INSERT INTO incidents(job,kind,opened) VALUES(NEW.job,NEW.kind,NEW.at); END`,
+		`CREATE TRIGGER IF NOT EXISTS notice_clear AFTER DELETE ON alarms BEGIN
+ UPDATE incidents SET closed=unixepoch() WHERE job=OLD.job AND kind=OLD.kind AND closed IS NULL; END`,
+		`CREATE TRIGGER IF NOT EXISTS notice_bad AFTER UPDATE OF status ON snapshots WHEN NEW.status='suspect' BEGIN
+ INSERT OR IGNORE INTO incidents(job,kind,opened) SELECT job,'integrity',unixepoch() FROM runs WHERE id=NEW.id; END`,
+		`CREATE TRIGGER IF NOT EXISTS notice_good AFTER UPDATE OF status ON snapshots WHEN NEW.status='ready' AND OLD.status='suspect' BEGIN
+ UPDATE incidents SET closed=unixepoch() WHERE job=(SELECT job FROM runs WHERE id=NEW.id) AND kind='integrity' AND closed IS NULL
+ AND NOT EXISTS(SELECT 1 FROM snapshots s JOIN runs r USING(id) WHERE r.job=incidents.job AND s.status='suspect'); END`,
+		`CREATE TRIGGER IF NOT EXISTS notice_copy AFTER UPDATE OF state ON copies WHEN NEW.state='failed' BEGIN
+ INSERT OR IGNORE INTO incidents(job,kind,opened) SELECT job,'copy-'||NEW.id,unixepoch() FROM replicas WHERE id=NEW.replica; END`,
+		`CREATE TRIGGER IF NOT EXISTS notice_copy_end AFTER UPDATE OF state ON copies WHEN NEW.state IN ('succeeded','abandoned') BEGIN
+ UPDATE incidents SET closed=CASE WHEN NEW.state='abandoned' THEN -1 ELSE unixepoch() END WHERE kind='copy-'||NEW.id AND closed IS NULL; END`,
+		`INSERT OR IGNORE INTO incidents(job,kind,opened) SELECT job,kind,at FROM alarms`,
+		`INSERT OR IGNORE INTO incidents(job,kind,opened) SELECT DISTINCT job,'integrity',unixepoch() FROM snapshots JOIN runs USING(id) WHERE status='suspect'`,
+		`INSERT OR IGNORE INTO incidents(job,kind,opened) SELECT r.job,'copy-'||c.id,unixepoch() FROM copies c JOIN replicas r ON c.replica=r.id WHERE c.state='failed'`,
+	} {
+		if err := db.Exec(q); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func CheckChannels(path string) error { _, err := loadChannels(path); return err }
+
+func (c *Console) ConfigureChannels(path string) error {
+	routes, err := loadChannels(path)
+	if err != nil {
+		return err
+	}
+	err = c.db.Transaction(func() error {
+		if err := c.db.Exec("DELETE FROM notice_routes"); err != nil {
+			return err
+		}
+		for id, r := range routes {
+			if err := c.db.Exec("INSERT INTO notice_routes VALUES(?,?)", id, r.fingerprint); err != nil {
+				return err
+			}
+		}
+		for _, q := range []string{
+			`UPDATE outbox SET state='retired',detail='渠道已移除或变更' WHERE state IN ('queued','sending','failed') AND NOT EXISTS(SELECT 1 FROM notice_routes r WHERE r.id=outbox.route AND r.fingerprint=outbox.fingerprint)`,
+			`UPDATE outbox SET state='queued',due=0,detail='重启后重试' WHERE state='sending'`,
+			`INSERT OR IGNORE INTO outbox(id,incident,route,fingerprint,event,created)
+   SELECT lower(hex(randomblob(16))),i.id,r.route,r.fingerprint,'raised',i.opened FROM incidents i JOIN incident_routes r ON r.incident=i.id WHERE i.closed IS NULL`,
+		} {
+			if err := c.db.Exec(q); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err == nil {
+		c.channels = routes
+	}
+	return err
+}
+
+func (c *Console) noticeAction(s session, id, op string) error {
+	if s.Role != "admin" {
+		return problem("仅管理员可操作通知")
+	}
+	var err error
+	switch op {
+	case "test":
+		r, ok := c.channels[id]
+		if !ok {
+			return problem("渠道不存在")
+		}
+		err = c.db.Exec("INSERT INTO outbox(id,route,fingerprint,event,created) VALUES(?,?,?,'test',unixepoch())", token(), id, r.fingerprint)
+	case "ack":
+		err = c.db.Exec("UPDATE incidents SET ack=? WHERE id=? AND closed IS NULL AND ack=''", s.Name, id)
+	case "retry":
+		err = c.db.Exec(`UPDATE outbox SET state='queued',due=0,detail='人工补发' WHERE id=? AND state='failed'
+  AND EXISTS(SELECT 1 FROM notice_routes r WHERE r.id=outbox.route AND r.fingerprint=outbox.fingerprint)
+  AND (event!='raised' OR EXISTS(SELECT 1 FROM incidents i WHERE i.id=outbox.incident AND i.closed IS NULL))`, id)
+	default:
+		return problem("操作无效")
+	}
+	if err != nil {
+		return err
+	}
+	changed, err := c.db.Query("SELECT changes()")
+	if err != nil {
+		return err
+	}
+	if changed[0][0] != "1" {
+		return problem("通知状态已变更，请刷新")
+	}
+	return audit(c.db, s.Name, "通知 "+op, id)
+}
+
+type pendingNotice struct {
+	notification
+	route    string
+	attempts int
+}
+
+func (c *Console) claimNotice(at int64) (p pendingNotice, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	err = c.db.Transaction(func() error {
+		rows, err := c.db.Query(`SELECT o.id,o.event,coalesce(i.job,'@system'),coalesce(i.kind,'test'),o.created,o.route,o.attempts
+  FROM outbox o LEFT JOIN incidents i ON i.id=o.incident JOIN notice_routes r ON r.id=o.route AND r.fingerprint=o.fingerprint
+  WHERE o.state='queued' AND o.due<=? AND NOT EXISTS(
+   SELECT 1 FROM outbox prior JOIN incidents old ON old.id=prior.incident
+   WHERE prior.route=o.route AND old.job=i.job AND old.kind=i.kind AND prior.rowid<o.rowid AND prior.state IN ('queued','sending'))
+  ORDER BY o.rowid LIMIT 1`, stamp(at))
+		if err != nil || len(rows) == 0 {
+			return err
+		}
+		a := rows[0]
+		p.ID, p.Event, p.Job, p.Kind, p.route = a[0], a[1], a[2], a[3], a[5]
+		p.At, _ = strconv.ParseInt(a[4], 10, 64)
+		p.attempts, _ = strconv.Atoi(a[6])
+		return c.db.Exec("UPDATE outbox SET state='sending',attempts=attempts+1 WHERE id=?", p.ID)
+	})
+	return p, err
+}
+
+func (c *Console) sendOne(ctx context.Context, at int64, send func(context.Context, channel, notification) receipt) (bool, error) {
+	p, err := c.claimNotice(at)
+	if err != nil || p.ID == "" {
+		return false, err
+	}
+	r, ok := c.channels[p.route]
+	if !ok {
+		return false, errors.New("通知渠道与队列不匹配")
+	}
+	request, cancel := context.WithTimeout(ctx, 12*time.Second)
+	result := send(request, r, p.notification)
+	cancel()
+	state, due := "failed", int64(0)
+	if result.ok {
+		state = "succeeded"
+	} else if result.retry && p.attempts < 2 {
+		state = "queued"
+		due = at + []int64{60, 300}[p.attempts]
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return true, c.db.Transaction(func() error {
+		if err := c.db.Exec("UPDATE outbox SET state=?,due=?,detail=? WHERE id=?", state, stamp(due), result.detail, p.ID); err != nil {
+			return err
+		}
+		return audit(c.db, "@notify", state+" · "+result.detail, p.ID)
+	})
+}
+
+func (c *Console) notificationWorker(ctx context.Context) error {
+	if len(c.channels) == 0 {
+		<-ctx.Done()
+		return nil
+	}
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		more, err := c.sendOne(ctx, now(), deliver)
+		if err != nil {
+			return err
+		}
+		if !more {
+			select {
+			case <-ticker.C:
+			case <-ctx.Done():
+				return nil
+			}
+		}
+	}
+	return nil
+}

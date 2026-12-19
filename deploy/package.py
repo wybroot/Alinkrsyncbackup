@@ -1,0 +1,43 @@
+"""Package the locally built Linux preview without any operator configuration."""
+import hashlib
+from pathlib import Path
+import platform
+import subprocess
+import tarfile
+
+root = Path(__file__).resolve().parents[1]
+binary = root / "bin" / "alinkbackup"
+if platform.system() != "Linux" or platform.machine() != "x86_64":
+    raise SystemExit("This preview package targets Linux AMD64.")
+if "M25-preview" not in subprocess.check_output([binary, "version"], text=True):
+    raise SystemExit("Rebuild bin/alinkbackup first.")
+helper = binary.parent / "alinkwindows-linux-amd64"
+windows = binary.parent / "alinkwindows.exe"
+if "M7-preview" not in subprocess.check_output([helper, "version"], text=True):
+    raise SystemExit("Rebuild the Linux Windows-batch helper first.")
+pe = windows.read_bytes()
+offset = int.from_bytes(pe[60:64], "little")
+if pe[:2] != b"MZ" or pe[offset:offset+6] != b"PE\0\0\x64\x86" or b"M7-preview" not in pe:
+    raise SystemExit("Rebuild bin/alinkwindows.exe for Windows x64 first.")
+windows.with_suffix(".exe.sha256").write_text(f"{hashlib.sha256(pe).hexdigest()}  {windows.name}\n")
+package = binary.parent / "alinkbackup-m25-linux-amd64.tar.gz"
+with tarfile.open(package, "w:gz") as archive:
+    archive.add(binary, "alinkbackup")
+    for path in (helper, windows, windows.with_suffix(".exe.sha256")):
+        archive.add(path, path.name)
+    for name in ("alinkbackup.service", "check_upgrade.py", "check_install.py",
+                 "profiles.example.json", "sources.example.json", "destinations.example.json", "agent.example.json",
+                 "database.example.json", "check_database.py",
+                 "windows.example.json", "check_windows.py",
+                 "vm.example.json", "check_vm.py", "check_reliability.py",
+                 "notifications.example.json", "check_notifications.py",
+                 "targets.example.json", "check_pools.py", "setup.py", "check_setup.py", "check_recovery.py"):
+        archive.add(root / "deploy" / name, name)
+    archive.add(root / "README.md", "README.md")
+    for path in sorted((root / "docs").glob("*.md")):
+        archive.add(path, str(path.relative_to(root)))
+    for name in ("docs/运行进度原型.html", "docs/schema.sql", "tools/m0/README.md"):
+        archive.add(root / name, name)
+checksum = hashlib.sha256(package.read_bytes()).hexdigest()
+package.with_suffix(".gz.sha256").write_text(f"{checksum}  {package.name}\n")
+print(package, checksum)

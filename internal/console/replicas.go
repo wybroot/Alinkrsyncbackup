@@ -1,0 +1,513 @@
+package console
+
+import (
+	"alinkbackup/internal/backup"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+)
+
+func (c *Console) ConfigureTargets(path string) error {
+	return c.ConfigureStorage(path, "")
+}
+func (c *Console) ConfigureStorage(path, profiles string) error {
+	targets := map[string]backup.Target{}
+	var err error
+	if path != "" {
+		targets, err = backup.LoadTargets(path)
+		if err != nil {
+			return err
+		}
+	}
+	c.targets = targets
+	c.poolLabels = map[string]string{}
+	if err = c.loadConnections(profiles); err != nil {
+		return err
+	}
+	hasPools := false
+	if c.db != nil && len(targets) > 0 {
+		tables, e := c.db.Query("SELECT name FROM sqlite_master WHERE type='table' AND name='web_pools'")
+		if e != nil {
+			return e
+		}
+		hasPools = len(tables) > 0
+	}
+	seen := map[string]bool{}
+	for name, t := range targets {
+		if hasPools {
+			rows, e := c.db.Query("SELECT pool,fingerprint,label,ready FROM web_pools WHERE name=?", name)
+			if e != nil {
+				return e
+			}
+			if len(rows) > 0 {
+				config := t
+				config.ID = ""
+				if rows[0][1] != config.Fingerprint() || t.ID != "" && t.ID != rows[0][0] {
+					return errors.New("目标已绑定其他配置，请恢复原配置或换用新名称")
+				}
+				if rows[0][3] == "1" {
+					t.ID = rows[0][0]
+					targets[name] = t
+				}
+				c.poolLabels[name] = rows[0][2]
+			}
+		}
+		if t.ID != "" {
+			if seen[t.ID] {
+				return errors.New("目标池标识不能重复")
+			}
+			seen[t.ID] = true
+		}
+		for other, d := range targets {
+			if other != name && (d.Driver == "local" || d.Driver == "nas") && t.CheckPaths(d.Root) != nil {
+				return errors.New("目标池目录不能重复或嵌套")
+			}
+		}
+		if err = c.store.CheckTarget(t); err != nil {
+			return err
+		}
+		for _, src := range c.sources {
+			if err = t.CheckPaths(src.Local); err != nil {
+				return err
+			}
+		}
+	}
+	c.probes = map[string]backup.ProbeResult{}
+	c.probeTimes = map[string]int64{}
+	c.probing = map[string]bool{}
+	return nil
+}
+func (c *Console) probeTarget(w http.ResponseWriter, r *http.Request, s session, id string, in action) {
+	register := r.Pattern == "POST /api/v1/targets/{id}/register"
+	c.mu.Lock()
+	t, ok := c.targets[id]
+	if !ok || s.Role != "admin" {
+		c.mu.Unlock()
+		fail(w, 403, "无目标池管理权限")
+		return
+	}
+	if c.probing[id] || register != (t.ID == "") {
+		c.mu.Unlock()
+		fail(w, 409, "目标正在探测或登记状态已变化，请刷新")
+		return
+	}
+	label := strings.TrimSpace(in.Name)
+	reserved := ""
+	if register {
+		if in.Target != id || in.Token != t.Fingerprint() || label == "" || len(label) > 128 || strings.ContainsAny(label, "\r\n\x00") {
+			c.mu.Unlock()
+			fail(w, 409, "请核对目标配置和登记名称")
+			return
+		}
+		err := c.db.Transaction(func() error {
+			if e := c.db.Exec("INSERT INTO web_pools(name,pool,fingerprint,label) VALUES(?,?,?,?) ON CONFLICT(name) DO UPDATE SET label=excluded.label WHERE ready=0", id, token(), t.Fingerprint(), label); e != nil {
+				return e
+			}
+			rows, e := c.db.Query("SELECT pool FROM web_pools WHERE name=? AND fingerprint=? AND ready=0", id, t.Fingerprint())
+			if e != nil {
+				return e
+			}
+			if len(rows) != 1 {
+				return errors.New("目标登记状态不一致")
+			}
+			reserved = rows[0][0]
+			return audit(c.db, s.Name, "开始登记目标池", id)
+		})
+		if err != nil {
+			c.mu.Unlock()
+			internal(w, err)
+			return
+		}
+	}
+	c.probing[id] = true
+	delete(c.probes, id)
+	c.mu.Unlock()
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	var report backup.ProbeResult
+	var err error
+	if register {
+		report, err = t.Register(ctx, c.store.Pool, reserved)
+	} else {
+		report, err = t.Probe(ctx, false, c.store.Pool)
+	}
+	c.mu.Lock()
+	delete(c.probing, id)
+	c.probeTimes[id] = now()
+	msg := "目标读写及清理测试通过"
+	if err != nil {
+		msg = "目标探测失败，请核对连接、池标识和读写权限"
+	} else if register {
+		msg = "目标池登记及读回测试通过"
+	}
+	dbErr := c.db.Transaction(func() error {
+		if register && err == nil {
+			if e := c.db.Exec("UPDATE web_pools SET ready=1 WHERE name=? AND pool=?", id, reserved); e != nil {
+				return e
+			}
+		}
+		return audit(c.db, s.Name, msg, id)
+	})
+	if dbErr == nil && err == nil {
+		if register {
+			t.ID = reserved
+			c.targets[id] = t
+			c.poolLabels[id] = label
+		}
+		c.probes[id] = report
+	}
+	c.mu.Unlock()
+	if dbErr != nil {
+		internal(w, dbErr)
+		return
+	}
+	if err != nil {
+		fail(w, 409, msg)
+		return
+	}
+	send(w, record{"message": msg + " · " + report.Placement})
+}
+
+func (c *Console) selectable(id string) bool {
+	t := c.targets[id]
+	elapsed := now() - c.probeTimes[id]
+	return t.ID != "" && c.probes[id].ID == t.ID && elapsed >= 0 && elapsed < 900
+}
+
+func (c *Console) newReplica(s session, job string, in action) (any, error) {
+	t, ok := c.targets[in.Target]
+	if s.Role != "admin" || !ok || !c.selectable(in.Target) || in.Token != "" && in.Token != t.ID {
+		return nil, problem("请由管理员先测试目标池")
+	}
+	rows, err := c.db.Query("SELECT zone FROM plans WHERE id=?", job)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, problem("来源任务无效")
+	}
+	zone := rows[0][0]
+	due, state := int64(0), "queued"
+	if in.Cron != "" {
+		p, e := parsePlan(in.Cron, zone)
+		if e != nil {
+			return nil, e
+		}
+		due, e = p.next(time.Now())
+		if e != nil {
+			return nil, e
+		}
+		state = "waiting"
+	}
+	id := token()
+	recheck := "0"
+	if in.Recheck {
+		recheck = "1"
+	}
+	if err = c.db.Exec("INSERT INTO replicas(id,job,target,pool,config,cron,zone,due,recheck) VALUES(?,?,?,?,?,?,?,?,?)", id, job, in.Target, t.ID, t.Fingerprint(), in.Cron, zone, stamp(due), recheck); err != nil {
+		return nil, err
+	}
+	// Include the latest ready point on creation. Future publications enqueue
+	// atomically in Store.register, even while the destination is unreachable.
+	err = c.db.Exec(`INSERT INTO copies(replica,origin,data_time,digest,bytes,state)
+ SELECT ?,r.id,k.data_time,b.digest,b.bytes,? FROM runs r JOIN snapshots b USING(id) JOIN protection k USING(id)
+ WHERE r.job=? AND b.status='ready' AND r.id NOT IN(SELECT id FROM removals)
+ ORDER BY r.rowid DESC LIMIT 1`, id, state, job)
+	if err != nil {
+		return nil, err
+	}
+	return record{"id": id}, audit(c.db, s.Name, "创建复制任务 "+in.Target, id)
+}
+
+func (c *Console) replicaAction(s session, id, op string) error {
+	if s.Role != "admin" || (op != "pause" && op != "resume") {
+		return problem("无法修改复制任务")
+	}
+	rows, err := c.db.Query("SELECT target,config FROM replicas WHERE id=?", id)
+	if err != nil {
+		return err
+	}
+	if len(rows) != 1 {
+		return problem("复制任务不存在")
+	}
+	flag, msg := "0", "暂停复制"
+	if op == "resume" {
+		if t, ok := c.targets[rows[0][0]]; !ok || t.Fingerprint() != rows[0][1] {
+			return problem("目标池已变更")
+		}
+		flag, msg = "1", "恢复复制"
+	}
+	if err = c.db.Exec("UPDATE replicas SET enabled=? WHERE id=?", flag, id); err != nil {
+		return err
+	}
+	return audit(c.db, s.Name, msg, id)
+}
+func (c *Console) copyAction(s session, id, op string, in action) error {
+	rows, err := c.db.Query("SELECT p.host,c.state,c.origin,c.checked FROM copies c JOIN replicas r ON c.replica=r.id JOIN plans p ON p.id=r.job WHERE c.id=?", id)
+	if err != nil {
+		return err
+	}
+	if len(rows) != 1 || !s.canRun() || !s.allowed(rows[0][0]) {
+		return problem("无操作权限")
+	}
+	state := rows[0][1]
+	next, msg := "queued", "重试原版本"
+	switch op {
+	case "verify":
+		if state != "succeeded" {
+			return problem("只能复核已发布副本")
+		}
+		msg = "已申请副本复核"
+	case "retry":
+		if rows[0][3] != "0" {
+			msg = "重新复核副本"
+		}
+		if state != "failed" && state != "waiting" {
+			return problem("当前状态无法重试")
+		}
+	case "abandon":
+		if s.Role != "admin" || in.Origin != rows[0][2] || state == "running" || state == "succeeded" || state == "abandoned" {
+			return problem("无法放弃该版本")
+		}
+		next, msg = "abandoned", "已放弃复制并解除引用"
+	default:
+		return problem("未知操作")
+	}
+	if err = c.db.Exec("UPDATE copies SET state=?,phase=? WHERE id=?", next, msg, id); err != nil {
+		return err
+	}
+	return audit(c.db, s.Name, msg, rows[0][2])
+}
+
+func (c *Console) copyView(s session, out map[string]any) error {
+	if s.Role == "admin" {
+		targets := []record{}
+		for id, t := range c.targets {
+			row := record{"id": id, "type": t.Driver, "pool": t.ID, "status": "待探测"}
+			row["label"] = c.poolLabels[id]
+			row["checked"] = stamp(c.probeTimes[id])
+			row["selectable"] = fmt.Sprint(c.selectable(id))
+			if t.ID == "" {
+				row["status"] = "待登记"
+				row["token"] = t.Fingerprint()
+			}
+			if c.probeTimes[id] > 0 {
+				row["status"] = "上次探测失败"
+			}
+			if c.probing[id] {
+				row["status"] = "正在探测"
+			}
+			if p, ok := c.probes[id]; ok {
+				row["status"] = p.Placement
+				if !c.selectable(id) {
+					row["status"] = "需重新测试 · " + p.Placement
+				}
+				if p.Total != nil {
+					row["total"] = fmt.Sprint(*p.Total)
+				}
+				if p.Free != nil {
+					row["free"] = fmt.Sprint(*p.Free)
+				}
+			}
+			targets = append(targets, row)
+		}
+		sort.Slice(targets, func(i, j int) bool { return targets[i]["id"] < targets[j]["id"] })
+		out["targets"] = targets
+	}
+	plans, err := c.records("id job name target enabled cron zone due recheck days pending bytes oldest latest",
+		`SELECT r.id,r.job,p.name,r.target,r.enabled,r.cron,r.zone,r.due,r.recheck,coalesce((SELECT days FROM inspection_plans WHERE job=r.job AND replica=r.id),30*r.recheck),
+ (SELECT count(*) FROM copies WHERE replica=r.id AND state NOT IN ('succeeded','abandoned')),
+ (SELECT coalesce(sum(bytes),0) FROM copies WHERE replica=r.id AND state NOT IN ('succeeded','abandoned')),
+ (SELECT min(created) FROM copies WHERE replica=r.id AND state NOT IN ('succeeded','abandoned')),
+ (SELECT data_time FROM copies WHERE replica=r.id AND state='succeeded' ORDER BY data_time DESC LIMIT 1)
+ FROM replicas r JOIN plans p ON p.id=r.job WHERE (?='*' OR p.host=?) ORDER BY r.rowid DESC`, s.Scope, s.Scope)
+	if err != nil {
+		return err
+	}
+	out["replicas"] = plans
+	out["copies"], err = c.records("id job name target origin dataTime digest bytes state phase attempts checked",
+		`SELECT c.id,p.id,p.name,r.target,c.origin,c.data_time,c.digest,c.bytes,c.state,c.phase,c.attempts,c.checked
+ FROM copies c JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
+ WHERE (?='*' OR p.host=?) ORDER BY c.state='running' DESC,c.state='failed' DESC,c.id DESC LIMIT 200`, s.Scope, s.Scope)
+	return err
+}
+
+func (c *Console) releaseCopies(at time.Time) error {
+	rows, err := c.db.Query("SELECT id,cron,zone FROM replicas WHERE enabled=1 AND due>0 AND due<=?", stamp(at.Unix()))
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	return c.db.Transaction(func() error {
+		for _, r := range rows {
+			plan, err := parsePlan(r[1], r[2])
+			if err != nil {
+				return err
+			}
+			due, err := plan.next(at)
+			if err != nil {
+				return err
+			}
+			if err = c.db.Exec("UPDATE copies SET state='queued' WHERE replica=? AND state='waiting'", r[0]); err != nil {
+				return err
+			}
+			if err = c.db.Exec("UPDATE replicas SET due=? WHERE id=?", stamp(due), r[0]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (c *Console) copyWorker(ctx context.Context) error {
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		more, err := c.copyOne(ctx)
+		if err == nil && !more && ctx.Err() == nil {
+			more, err = c.runDrillLane(ctx, copyLane)
+		}
+		if err != nil {
+			return err
+		}
+		if !more {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-ticker.C:
+			}
+		}
+	}
+	return nil
+}
+func (c *Console) copyOne(parent context.Context) (bool, error) {
+	c.mu.Lock()
+	c.transfers.waiting[copyLane] = false
+	if err := c.releaseCopies(time.Now()); err != nil {
+		c.mu.Unlock()
+		return false, err
+	}
+	rows, err := c.db.Query(`SELECT c.id,c.origin,r.job,c.digest,r.target,r.config,b.status,b.digest,c.checked,c.replica,c.bytes,c.state
+ FROM copies c JOIN replicas r ON r.id=c.replica LEFT JOIN snapshots b ON b.id=c.origin
+ WHERE r.enabled=1 AND (c.state='queued' OR (r.recheck=1 AND c.state='succeeded' AND c.checked<=unixepoch()-86400*coalesce((SELECT days FROM inspection_plans WHERE job=r.job AND replica=r.id),30))) ORDER BY c.state='queued' DESC,c.checked,c.id LIMIT 1`)
+	if err != nil || len(rows) == 0 {
+		c.mu.Unlock()
+		return false, err
+	}
+	settings := c.settings.Values
+	if !c.transfers.claim(copyLane, settings.Concurrency) {
+		c.mu.Unlock()
+		return false, nil
+	}
+	defer c.releaseTransfer(copyLane)
+	row := rows[0]
+	id, origin, job, target := row[0], row[1], row[2], row[4]
+	t, ok := c.targets[target]
+	inspection := ""
+	err = c.db.Transaction(func() error {
+		if row[8] != "0" {
+			inspection = token()
+			reason := "申请或重试"
+			if row[11] == "succeeded" {
+				reason = "定期"
+			}
+			if e := c.startInspection(inspection, job, origin, row[9], target, row[3], row[10], reason); e != nil {
+				return e
+			}
+		}
+		return c.db.Exec("UPDATE copies SET state='running',phase='预检',attempts=attempts+1 WHERE id=?", id)
+	})
+	c.mu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(parent, time.Duration(settings.CopyHours)*time.Hour)
+	ctx = backup.WithBandwidth(ctx, settings.CopyKiB)
+	defer cancel()
+	var progressErr error
+	var last time.Time
+	var phase string
+	progress := func(p backup.CopyProgress) {
+		if p.Phase == phase && p.Done != p.Total && time.Since(last) < time.Second {
+			return
+		}
+		last, phase = time.Now(), p.Phase
+		line := p.Phase
+		if p.Total > 0 {
+			line = fmt.Sprintf("%s %d%% · %d/%d B · %d/%d 项", phase, int(100*float64(p.Done)/float64(p.Total)), p.Done, p.Total, p.Entries, p.Count)
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if progressErr == nil {
+			progressErr = c.db.Exec("UPDATE copies SET phase=? WHERE id=?", line, id)
+			if progressErr == nil && inspection != "" {
+				progressErr = c.inspectionProgress(inspection, p)
+			}
+			if progressErr != nil {
+				cancel()
+			}
+		}
+	}
+	switch {
+	case !ok || t.Fingerprint() != row[5]:
+		err = errors.New("目标配置已变更")
+	case row[8] != "0":
+		err = t.Recheck(ctx, c.store.Config, origin, job, row[3], progress)
+	case row[6] != "ready" || row[7] != row[3]:
+		err = errors.New("源版本已不可用")
+	default:
+		_, err = c.store.CopyPinned(ctx, t, origin, job, row[3], progress)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if progressErr != nil {
+		return false, progressErr
+	}
+	state, msg, checked := "succeeded", "目标逐文件读回通过，已发布", stamp(now())
+	if row[8] != "0" {
+		msg = "副本复核通过"
+	}
+	if err != nil {
+		state, msg, checked = "failed", copyError(err), row[8]
+		if checked != "0" {
+			msg = "副本复核失败，" + msg
+		}
+		delete(c.probes, target)
+		if parent.Err() != nil {
+			state, msg = "queued", "服务停止，重启后核对"
+		}
+	}
+	return true, c.db.Transaction(func() error {
+		if err := c.db.Exec("UPDATE copies SET state=?,phase=?,checked=? WHERE id=?", state, msg, checked, id); err != nil {
+			return err
+		}
+		if inspection != "" {
+			final := state
+			if final == "queued" {
+				final = "interrupted"
+			}
+			if e := c.finishInspection(inspection, final, msg); e != nil {
+				return e
+			}
+		}
+		if err := c.db.Exec("INSERT INTO copy_history(copy,result) VALUES(?,?)", id, msg); err != nil {
+			return err
+		}
+		return audit(c.db, "@replica", target+" "+msg, origin)
+	})
+}
+func copyError(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "复制超时"
+	}
+	msg := err.Error()
+	for _, prefix := range []string{"条目 ", "多余条目", "分卷 ", "目标索引", "目标池标识", "目标配置", "目标可用空间", "源版本", "异地提交", "NAS ", "SFTP 主机"} {
+		if strings.HasPrefix(msg, prefix) {
+			return strings.SplitN(msg, ":", 2)[0]
+		}
+	}
+	return "复制或目标核验失败，请检查连接、权限和容量"
+}

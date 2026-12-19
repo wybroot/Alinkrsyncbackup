@@ -1,0 +1,249 @@
+package backup
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
+	"sync"
+	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
+)
+
+func validRelative(p string) bool {
+	return p != "." && filepath.IsLocal(p) && filepath.Clean(p) == p && !strings.ContainsRune(p, 0) && utf8.ValidString(p)
+}
+
+func (q Delivery) ValidSelection() bool {
+	if q.Paths == nil {
+		return q.Path == "" || validRelative(q.Path)
+	}
+	if q.Path != "" || len(q.Paths) == 0 || len(q.Paths) > 100 {
+		return false
+	}
+	for _, p := range q.Paths {
+		if !validRelative(p) {
+			return false
+		}
+	}
+	return true
+}
+
+// Preserve manifest order. Include ancestors for directory metadata, without
+// selecting their other children. Every explicitly requested path must exist.
+func selectEntries(entries []Entry, path string, paths []string) ([]Entry, error) {
+	if path != "" {
+		paths = []string{path}
+	}
+	if paths == nil {
+		return entries, nil
+	}
+	wanted, parents := map[string]bool{}, map[string]bool{}
+	for _, p := range paths {
+		wanted[p] = false
+		for dir := filepath.Dir(p); dir != "."; dir = filepath.Dir(dir) {
+			parents[dir] = true
+		}
+	}
+	var result []Entry
+	for _, e := range entries {
+		p := string(e.Path)
+		_, exact := wanted[p]
+		if exact {
+			wanted[p] = true
+		}
+		include := exact || parents[p]
+		for idx := strings.LastIndexByte(p, '/'); !include && idx >= 0; idx = strings.LastIndexByte(p[:idx], '/') {
+			_, include = wanted[p[:idx]]
+		}
+		if include {
+			result = append(result, e)
+		}
+	}
+	for _, found := range wanted {
+		if !found {
+			return nil, errors.New("版本中找不到指定条目，请重新选择")
+		}
+	}
+	return result, nil
+}
+
+type manifestIndex struct {
+	mu     sync.Mutex
+	recent [2]indexedManifest
+}
+type indexedManifest struct {
+	digest  string
+	entries []Entry
+	hidden  int
+}
+
+// Recheck the signed snapshot and on-disk digest on every page, including
+// cache hits. Parsed entries are immutable and shared by concurrent readers.
+func (s *Store) indexed(q Delivery) (indexedManifest, error) {
+	var index indexedManifest
+	if !idPattern.MatchString(q.Version) {
+		return index, errors.New("无效版本")
+	}
+	if err := s.checkPool(); err != nil {
+		return index, err
+	}
+	v, err := s.record(s.version(q.Version), q.Version)
+	if err != nil || v.Job != q.Job || v.Digest != q.Digest {
+		return index, errors.New("版本签名无效")
+	}
+	cache := &s.browse
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	for i, item := range cache.recent {
+		if item.digest == v.Digest {
+			cache.recent[0], cache.recent[i] = cache.recent[i], cache.recent[0]
+			return item, nil
+		}
+	}
+	raw, err := readRegular(filepath.Join(s.version(q.Version), "manifest.jsonl"))
+	if err != nil || digest(raw) != v.Digest {
+		return index, errors.New("清单摘要不符")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	index.digest = v.Digest
+	for dec.More() {
+		var e Entry
+		if err := dec.Decode(&e); err != nil {
+			return index, err
+		}
+		if !utf8.Valid(e.Path) {
+			index.hidden++
+			continue
+		}
+		index.entries = append(index.entries, e)
+	}
+	cache.recent[1], cache.recent[0] = cache.recent[0], index
+	return index, nil
+}
+
+type Matches struct {
+	Names []string
+	Next  int
+}
+
+func (s *Store) Browse(q Delivery, offset int) (Matches, error) {
+	page := Matches{Names: []string{}}
+	if offset < 0 {
+		return page, errors.New("无效页码")
+	}
+	index, err := s.indexed(q)
+	if err != nil {
+		return page, err
+	}
+	for n := offset; n < len(index.entries); n++ {
+		name := string(index.entries[n].Path)
+		if !strings.Contains(name, q.Path) {
+			continue
+		}
+		if len(page.Names) == 100 {
+			page.Next = n
+			break
+		}
+		page.Names = append(page.Names, name)
+	}
+	return page, nil
+}
+
+type FileItem struct {
+	Path, Kind, Change string
+	Bytes, Modified    int64
+}
+type FilePage struct {
+	Items        []FileItem
+	Next, Hidden int
+}
+
+func entryDifference(current, base Entry) string {
+	switch {
+	case current.Mode&unix.S_IFMT != base.Mode&unix.S_IFMT:
+		return "type"
+	case current.Size != base.Size || current.SHA256 != base.SHA256 || !bytes.Equal(current.Link, base.Link):
+		return "content"
+	case current.Mode != base.Mode || current.UID != base.UID || current.GID != base.GID || current.MtimeNS != base.MtimeNS:
+		return "metadata"
+	}
+	return ""
+}
+
+// Explore lists one directory, searches all paths, or merges two sorted
+// manifests to show changes from base to q. Deleted paths are display-only.
+func (s *Store) Explore(q Delivery, base *Delivery, dir string, offset int) (FilePage, error) {
+	page := FilePage{Items: []FileItem{}}
+	if offset < 0 || dir != "" && (!validRelative(dir) || q.Path != "" || base != nil) {
+		return page, errors.New("无效目录或页码")
+	}
+	current, err := s.indexed(q)
+	if err != nil {
+		return page, err
+	}
+	var old indexedManifest
+	if base != nil {
+		if base.Job != q.Job || base.Version == q.Version {
+			return page, errors.New("请选择同一任务的不同版本")
+		}
+		old, err = s.indexed(*base)
+		if err != nil {
+			return page, err
+		}
+	}
+	page.Hidden = current.hidden + old.hidden
+	a, b := current.entries, old.entries
+	seen := 0
+	for len(a)+len(b) > 0 {
+		var e Entry
+		change := ""
+		switch {
+		case len(a) == 0 || len(b) > 0 && bytes.Compare(a[0].Path, b[0].Path) > 0:
+			e, b, change = b[0], b[1:], "deleted"
+		case len(b) == 0 || bytes.Compare(a[0].Path, b[0].Path) < 0:
+			e, a = a[0], a[1:]
+			if base != nil {
+				change = "added"
+			}
+		default:
+			e, change = a[0], entryDifference(a[0], b[0])
+			a, b = a[1:], b[1:]
+			if change == "" {
+				continue
+			}
+		}
+		path := string(e.Path)
+		if base == nil && q.Path == "" {
+			parent := ""
+			if n := strings.LastIndexByte(path, '/'); n >= 0 {
+				parent = path[:n]
+			}
+			if parent != dir {
+				continue
+			}
+		} else if !strings.Contains(path, q.Path) {
+			continue
+		}
+		if seen < offset {
+			seen++
+			continue
+		}
+		if len(page.Items) == 100 {
+			page.Next = seen
+			break
+		}
+		kind := "file"
+		switch e.Mode & unix.S_IFMT {
+		case unix.S_IFDIR:
+			kind = "dir"
+		case unix.S_IFLNK:
+			kind = "link"
+		}
+		page.Items = append(page.Items, FileItem{Path: path, Kind: kind, Change: change, Bytes: e.Size, Modified: e.MtimeNS / 1e6})
+		seen++
+	}
+	return page, nil
+}

@@ -1,0 +1,13 @@
+{
+  "linux": {"Kind":"local","Root":"/srv/exports/files"},
+  "dump": {"Kind":"export","Root":"/srv/exports/completed"},
+  "app": {"Kind":"ssh","Host":"app.example","Port":22,"User":"backup","Identity":"/etc/alink/app.key","KnownHosts":"/etc/alink/known_hosts"},
+  "win": {"Kind":"windows","Root":"/srv/exports/windows"},
+  "office": {"Kind":"smb","Root":"/mnt/office","Share":"//OFFICE01/Reports"},
+  "orders": {"Kind":"mysql","Host":"mysql.example","Port":3306,"User":"backup","Credentials":"/etc/alink/mysql.cnf","CA":"/etc/alink/ca.pem"},
+  "reports": {"Kind":"postgresql","Host":"pg.example","Port":5432,"User":"backup","Credentials":"/etc/alink/pgpass","CA":"/etc/alink/ca.pem"},
+  "vault": {"Kind":"local-target","Root":"/srv/alink/replica"},
+  "nas": {"Kind":"nas","Root":"/mnt/nas/replica","Mount":"/mnt/nas","Share":"nas.example:/exports/backups"},
+  "remote": {"Kind":"sftp","Host":"backup.example","Port":22,"User":"archive","Root":"/archives/office","Identity":"/etc/alink/replica.key","KnownHosts":"/etc/alink/known_hosts"},
+  "bucket": {"Kind":"s3","Endpoint":"https://s3.example","Region":"us-east-1","Bucket":"office","Root":"replica/main","Credentials":"/etc/alink/s3.json","CA":"/etc/alink/ca.pem"}
+}

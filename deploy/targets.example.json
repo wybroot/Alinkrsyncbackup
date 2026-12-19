@@ -1,0 +1,6 @@
+{
+  "vault": {"Driver":"local","Root":"/srv/alink/replica"},
+  "office": {"Driver":"nas","Root":"/mnt/office/replica","Mount":"/mnt/office","Share":"nas.example:/exports/backups"},
+  "remote": {"Driver":"sftp","Host":"backup.example","Port":22,"User":"archive","Root":"/archives/office","Identity":"/etc/alink/replica.key","KnownHosts":"/etc/alink/known_hosts"},
+  "bucket": {"Driver":"s3","Endpoint":"https://s3.example","Region":"us-east-1","Bucket":"office","Root":"replica/main","Credentials":"/etc/alink/s3.json","CA":"/etc/alink/ca.pem"}
+}

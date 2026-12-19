@@ -1,0 +1,500 @@
+"use strict";
+const $=s=>document.querySelector(s);
+const esc=x=>String(x??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
+const pages={home:"备份概览",operations:"运维中心",reports:"统计报表",connections:"业务配置",hosts:"来源主机",jobs:"备份任务",runs:"运行记录",events:"日志查询",versions:"备份版本",inspections:"完整性巡检",drills:"恢复演练",copies:"副本管理",pool:"存储池",notices:"告警通知",audit:"操作审计",accounts:"账号与会话",settings:"系统配置"};
+const noticeKinds={backup:"备份失败",drill:"恢复演练",control:"控制库备份",capacity:"容量",maintenance:"保留维护",source:"来源异常",inspection:"主池巡检",integrity:"完整性",test:"渠道测试"};
+const noticeKind=k=>esc(noticeKinds[k]||(k.startsWith("drill-")?"副本演练 · "+k.slice(6):k.startsWith("copy-")?"副本 #"+k.slice(5):k));
+function noticePage(){
+ const incidentTable=table("当前告警",["任务","类型","发生时间","处理人"],data.incidents.map(i=>[
+  esc(i.job),noticeKind(i.kind),when(i.opened),i.ack?esc(i.ack)+" 已确认":button("notice-ack","确认告警",i.id)
+ ]),"当前没有未恢复的告警");
+ const channelsTable=table("已配置渠道",["渠道","类型","操作"],Object.entries(data.channels).map(([id,type])=>[
+  esc(id),type==="email"?"邮件":"Webhook",button("notice-test","发送测试",id)
+ ]),"仅启用站内告警。可在服务启动时用 -notifications 指定渠道配置。");
+ const history=table("通知投递",["渠道 / 任务","事件","发生时间","状态 / 已尝试","投递结果","操作"],data.outbox.map(o=>[
+  esc(o.route)+"<small>"+esc(o.job)+"</small>",({raised:"告警",resolved:"恢复",test:"测试"})[o.event]+" · "+noticeKind(o.kind),when(o.created),
+  badge(o.state)+"<small>"+esc(o.attempts)+" 次</small>",esc(o.detail)+(o.state==="queued"&&o.due!=="0"?"<small>下次尝试 "+when(o.due)+"</small>":""),
+  o.state==="failed"&&(o.event!=="raised"||!o.closed)?button("notice-retry","补发通知",o.id):"—"
+ ]),"暂无投递记录");
+ return incidentTable+"<p class='hint'>确认仅记录经办人。故障恢复后自动解除告警。</p>"+channelsTable+history;
+}
+const roles={admin:"管理员",operator:"备份运维",restorer:"恢复员",auditor:"审计员"};
+const labels={queued:"排队中",running:"运行中",canceling:"取消中",canceled:"已取消",failed:"失败",succeeded:"成功",ready:"可用",suspect:"疑似损坏"};
+Object.assign(labels,{previewing:"正在预览",preview:"待确认",reverting:"回退中",reverted:"已回退",interrupted:"已中断",partial:"部分完成",waiting:"等待计划",abandoned:"已放弃"});
+Object.assign(labels,{sending:"投递中",retired:"已停用"});
+const active=r=>["queued","running","canceling"].includes(r.state);
+const badge=s=>s?`<span class="tag ${esc(s)}">${esc(labels[s])}</span>`:"未运行";
+const when=x=>x&&x!=="0"?new Date(/^\d+$/.test(x)?Number(x)*1000:x).toLocaleString("zh-CN",{hour12:false}):"—";
+const size=x=>{
+ if(x==null)return "未知";
+ const n=Math.max(0,Math.min(4,Math.floor(Math.log2(Number(x)||1)/10)));
+ return (Number(x)/1024**n).toFixed(n?1:0)+" "+["B","KiB","MiB","GiB","TiB"][n];
+};
+function capacityTable(capacity){
+ if(!capacity)return "";
+ const gauge=(free,total,format)=>{
+  if(!total)return "未报告";
+  const used=100*(total-free)/total;
+  return "<meter min='0' low='80' high='95' optimum='0' max='100' value='"+used+"'></meter> "+
+   (Math.floor(used*10)/10).toFixed(1)+"%<small>剩余 "+format(free)+" / "+format(total)+"</small>";
+ };
+ return table("容量监测",["位置","空间使用率","inode 使用率","状态"],[["主池",capacity.Pool],["控制目录",capacity.Control]].map(([name,v])=>[
+   name,gauge(v.Free,v.Total,size),gauge(v.FreeInodes,v.Inodes,n=>n.toLocaleString("zh-CN")),
+   esc(v.Message||"正常")
+ ]))+"<p class='hint'>使用率达到 80% 时预警，达到 95% 时暂停新备份。同一文件系统的可用量不能相加。</p>";
+}
+const button=(op,title,id="",style="")=>`<button class="${style}" data-do="${op}" data-id="${esc(id)}">${title}</button>`;
+const table=(title,heads,rows,empty="暂无记录")=>`<article class="panel"><div class="title"><h2>${esc(title)}</h2></div>${rows.length?
+ `<div class="scroll"><table><thead><tr>${heads.map(h=>`<th>${h}</th>`).join("")}</tr></thead>
+ <tbody>${rows.map(row=>`<tr>${row.map(v=>`<td>${v}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`:
+ `<div class="empty">${empty}</div>`}</article>`;
+let data,page="home",timer,notice,logID="",generation=0;
+let historyQuery="",historyCursors=[""],focusList="";
+let eventQuery="",eventCursors=[""];
+function historyPath(){
+ if(page==="reports")return "dashboard?reports=1"+(reportQuery?"&"+reportQuery:"");
+ if(page==="inspections")return "dashboard?inspections=1"+(inspectionJob?"&job="+encodeURIComponent(inspectionJob):"");
+ if(page==="drills")return "dashboard?drills=1";
+ if(page==="connections")return "dashboard?connections=1";
+ if(page==="settings")return "dashboard?settings=1";
+ if(page==="accounts")return "dashboard?accounts=1";
+ if(page==="operations")return "dashboard?operations=1";
+ if(page==="events"){
+  const params=new URLSearchParams(eventQuery);
+  params.set("events","1");params.set("before",eventCursors.at(-1));
+  return "dashboard?"+params;
+ }
+ if(page!=="versions")return "dashboard";
+ const params=new URLSearchParams(historyQuery);
+ params.set("history","1");params.set("before",historyCursors.at(-1));
+ return "dashboard?"+params;
+}
+function versionFilters(){
+ const area=$("#filters");
+ const logs=page==="events";
+ area.hidden=page!=="versions"&&!logs;
+ if(area.hidden){area.replaceChildren();return}
+ if(area.firstChild&&area.dataset.mode===page)return;
+ area.dataset.mode=page;
+ const opts=data.jobs.map(j=>'<option value="'+esc(j.id)+'">'+esc(j.name)+'</option>').join("");
+ const statuses=logs?["succeeded","failed","running","queued","canceling","canceled"].map(s=>[s,labels[s]]):
+  [["ready","可恢复"],["suspect","疑似损坏"],["locked","已锁定"],["expiring","计划清理"]];
+ area.innerHTML=`<form id="historyForm" class="filters">
+  <label>任务<select name="job"><option value="">全部任务</option>${opts}</select></label>
+  <label>${logs?"运行状态":"状态"}<select name="status"><option value="">全部状态</option>${statuses.map(([s,title])=>'<option value="'+s+'">'+title+'</option>').join("")}</select></label>
+  <label>${logs?"事件":"数据"}日期从<input type="date" name="start"></label><label>至（含当天）<input type="date" name="end"></label>
+  <label>关键字<input name="q" maxlength="64" placeholder="${logs?"事件、运行 ID 或触发者":"任务名、版本 ID 或批次"}"></label>
+  <div><button class="primary">查询</button> <button type="button" data-do="clearFilters">重置</button></div>
+ </form>`;
+ const form=$("#historyForm");
+ for(const [k,v] of new URLSearchParams(logs?eventQuery:historyQuery))if(form.elements.namedItem(k))form.elements.namedItem(k).value=v;
+ form.onsubmit=e=>{
+  e.preventDefault();
+  const params=new URLSearchParams(new FormData(form));
+  const start=params.get("start"),end=params.get("end");
+  if(start&&end&&start>end)return toast("开始日期不能晚于结束日期");
+  if(start)params.set("from",Date.parse(start+"T00:00:00")/1000);
+  if(end){const next=new Date(end+"T00:00:00");next.setDate(next.getDate()+1);params.set("until",next.getTime()/1000)}
+  if(logs){eventQuery=params.toString();eventCursors=[""]}
+  else{historyQuery=params.toString();historyCursors=[""]}
+  refreshHistory();
+ };
+}
+async function refreshHistory(){
+ $("#body").innerHTML='<p class="hint" role="status">正在查询…</p>';
+ await refresh();
+}
+const dialog=$("dialog");
+dialog.onclose=()=>{logID="";if(!dialog.open&&$("#accountForm,#settingsForm,#connectionForm,#restoreForm,#applyRestore"))$("#detail").replaceChildren()};
+function signedOut(){
+ eventQuery="";eventCursors=[""];
+ historyQuery="";historyCursors=[""];focusList="";$("#filters").replaceChildren();
+ generation++;clearTimeout(timer);inspectionJob="";reportQuery="";data=null;page="home";dialog.close();
+ $("#body").replaceChildren();$("#detail").replaceChildren();$("#app").hidden=true;$("#signin").hidden=false;
+}
+function toast(msg){
+ $("#toast").textContent=msg;$("#toast").hidden=false;clearTimeout(notice);
+ notice=setTimeout(()=>$("#toast").hidden=true,3800);
+}
+async function api(path,method="GET",body){
+ const headers={"Content-Type":"application/json","X-CSRF-Token":data?.me.CSRF||""};
+ if(method==="POST"&&path.endsWith("/runs")){
+  headers["Idempotency-Key"]=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
+ }
+ const res=await fetch("/api/v1/"+path,{headers,method,body:JSON.stringify(body),signal:AbortSignal.timeout(path.startsWith("restores/")?21600000:30000)});
+ if(!res.ok){
+  if(res.status===401)signedOut();
+  throw Error((await res.text()).trim()||"请求失败");
+ }
+ return path==="restores/download"?res.blob():res.json();
+}
+function progress(r){
+ const value=/^[^%\n]*? (\d{1,3})%(?:\s|$)/.exec(r.phase);
+ const pct=value?Math.min(100,Number(value[1])):null;
+ return esc(r.phase)+(active(r)?`<progress aria-label="当前阶段" max="100" ${pct===null?"":'value="'+pct+'"'}></progress>`+(pct===100?"<small>当前阶段完成，等待最终结果</small>":""):"");
+}
+function render(){
+ const {me,hosts=[],jobs,runs=[],versions,available=[]}=data;
+ const admin=me.Role==="admin",write=admin||me.Role==="operator";
+ const restore=me.Role==="restorer"||(admin&&data.destinations?.length>0);
+ const {copies=[],replicas=[],targets=[]}=data;
+ const nav=Object.keys(pages).filter(k=>(admin||!["notices","settings","connections"].includes(k))&&(write||!["hosts","operations","events"].includes(k))&&(me.Role!=="restorer"||!["runs","copies","drills","inspections","reports"].includes(k)));
+ if(!nav.includes(page))page="home";
+ $("nav").innerHTML=nav.map(k=>button("page",pages[k],k,k===page?"active":"")).join("");
+ $("#account").textContent=me.Name+" · "+roles[me.Role];
+ $("header h1").textContent=pages[page];
+ const addHost=admin&&available.length?button("host","＋ 登记主机","","primary"):"";
+ const addJob=write&&hosts.length?button("job","＋ 新建任务","","primary"):"";
+ $("#actions").innerHTML=page==="hosts"?addHost:page==="jobs"||page==="home"?addJob||addHost:"";
+ if(page==="reports")$("#actions").innerHTML=button("report-reset","重置为近 7 天")+(data.report?button("report-csv","导出 CSV")+button("report-json","导出 JSON"):"");
+ if(page==="accounts"&&admin)$("#actions").innerHTML=button("account-create","＋ 新增账号","","primary");
+ if(page==="settings"&&admin&&data.settings)$("#actions").innerHTML=button("settings-edit","编辑运行配置","","primary");
+ versionFilters();
+ const counts=[["备份任务",jobs.length,"jobs"],...(me.Role==="restorer"?[]:[["排队和运行中",runs.filter(active).length,"active"]]),["暂无可用版本",jobs.filter(j=>j.archived!=="1"&&!j.latest).length,"unprotected"],["存储池可用",size(data.free),"pool"]];
+ const stats=`<div class="stats">${counts.map(([k,v,id])=>`<button data-do="focus" data-id="${id}"><small>${k} ↗</small><strong>${v}</strong></button>`).join("")}</div>`;
+ const alarms=data.alarms||[];
+ const alerts=alarms.filter(a=>a.kind!=="capacity"||!data.capacity).map(a=>esc(a.name)+" · "+esc(a.message))
+  .concat(jobs.filter(j=>j.lastState==="failed"&&!alarms.some(a=>a.job===j.id)).map(j=>esc(j.name)+" 最近一次备份失败"))
+  .concat(versions.filter(v=>v.status==="suspect"&&!alarms.some(a=>a.job===v.job&&a.kind==="integrity")).map(v=>esc(v.name)+" 版本 "+esc(v.id)+" 疑似损坏"));
+ if(admin&&data.outbox?.some(o=>o.state==="failed"&&(o.event!=="raised"||!o.closed)))alerts.push("有通知投递失败，请在「告警通知」中查看或补发");
+ if(data.capacity){
+  for(const [name,v] of [["主池",data.capacity.Pool],["控制目录",data.capacity.Control]])if(v.Message)alerts.push(name+" · "+esc(v.Message));
+ }else if(data.free==null)alerts.push("无法读取存储池容量");
+ for(const r of replicas){
+  if(copies.some(c=>c.job===r.job&&c.target===r.target&&c.state==="failed"))alerts.push(esc(r.name)+" → "+esc(r.target)+" 有副本失败，请在副本管理中重试");
+  if(r.oldest&&Date.now()/1000-Number(r.oldest)>86400)alerts.push(esc(r.name)+" → "+esc(r.target)+" 积压已超过 24 小时");
+ }
+ const warnings=alerts.map(a=>`<p class="alert">${a}</p>`).join("");
+ const jobTable=()=>table("任务与计划",["任务 / 来源","计划","下次执行","最近可用版本","最近运行",...(write?["操作"]:[])],jobs.filter(j=>matchesJobFilter(j,focusList)).map(j=>[
+  esc(j.name)+"<small>"+esc(hosts.find(h=>h.id===j.host)?.name||j.host)+"</small>"+
+   (hosts.find(h=>h.id===j.host)?.type==="Windows · 静态文件批次"?"<small>签发凭证用任务 ID · "+esc(j.id)+"</small>":""),
+  (j.archived==="1"?"已归档":j.due==="0"?"已停用":esc(j.cron))+"<small>"+esc(j.zone)+"</small>",when(j.due),when(j.latest)+"<small>最近主池演练通过 "+when(j.lastDrill)+"</small><small>"+button("history","查看版本",j.id)+"</small>",badge(j.lastState),
+  ...(write?[planButtons(j,admin)]:[])
+ ]),focusList?"没有符合条件的任务":"尚未创建任务。请先登记来源。");
+ const runTable=rows=>table("运行记录",["任务 / 触发者","排队时间","耗时","状态","阶段与结果",...(write?["操作"]:[])],rows.map(r=>[
+  esc(r.name)+"<small>"+esc(r.actor)+"</small>",when(r.created),r.started?Math.max(0,Math.floor((Number(r.ended)||Date.now()/1000)-Number(r.started)))+" 秒":"—",badge(r.state),progress(r),
+  ...(write?[button("log","日志",r.id)+(active(r)&&r.phase!=="发布"&&r.state!=="canceling"?button("cancel","取消",r.id):r.state==="failed"&&!jobs.some(j=>j.id===r.job&&j.archived==="1")?button("run","重试",r.job):"")]:[])
+ ]));
+ let html;
+ switch(page){
+ case "reports":html=data.report?reportsPage(data):'<p role="status">生成统计报表…</p>';break;
+ case "inspections":html=data.inspectionPlans?inspectionsPage(data):'<p role="status">读取巡检记录…</p>';break;
+ case "drills":html=data.drills?drillsPage(data):'<p role="status">读取演练记录…</p>';break;
+ case "connections":html=data.profiles?connectionsPage():'<p role="status">读取业务配置…</p>';break;
+ case "settings":html=data.settings?settingsPage(data.settings):'<p role="status">读取运行配置…</p>';break;
+ case "accounts":html=data.sessions?accountPage(data):'<p role="status">正在读取会话…</p>';break;
+ case "operations":html=data.operations?operationsPage(data):'<p role="status">读取监控数据…</p>';break;
+ case "events":html=eventPage(data,eventCursors.length);break;
+ case "home":html=stats+warnings+(runs.length?runTable(runs.slice(0,8)):"")+jobTable();break;
+ case "jobs":html=jobFilters(jobs,focusList)+jobTable();break;
+ case "notices":html=noticePage();break;
+ case "hosts":html=table("已登记来源",["名称","来源标识","类型","最近检查","检查时间",...(admin?["操作"]:[])],hosts.map(h=>[esc(h.name),esc(h.id),esc(h.type),esc(h.probe||"未检查"),when(h.checked),...(admin?[button("probe","测试连接",h.id)]:[])]),"暂无已登记来源");break;
+ case "runs":html=(focusList?button("page","进行中 · 显示全部记录","runs"):"")+runTable(focusList==="active"?runs.filter(active):runs);break;
+ case "versions":html=table("备份版本 · 第 "+historyCursors.length+" 页",["任务 / 版本 ID","数据时间 / 批次","状态 / 最近校验","条目 / 大小","保护状态",...(restore?["恢复"]:[]),...(write?["操作"]:[])],versions.map(v=>[
+  esc(v.name)+"<small>"+esc(v.id)+"</small>",when(v.dataTime)+"<small>"+esc(v.batch||"文件采集")+"</small>",
+  badge(v.status)+"<small>"+(v.requested==="1"?"等待校验":when(v.checked))+"</small>",
+  esc(v.entries)+"<small>"+size(v.bytes)+"</small>",
+  v.locked==="1"?"已锁定":v.expires!=="0"?"计划清理<small>"+when(v.expires)+"</small>":"按策略保留",
+  ...(restore?[v.status==="ready"?button("restore","浏览 / 恢复",v.id):"—"]:[]),
+  ...(write?[(v.requested==="1"?"":button("verify","读回校验",v.id))+(v.locked==="1"?(admin?button("unlock","解锁",v.id):""):button("lock",v.expires!=="0"?"撤回并锁定":"锁定",v.id))]:[])
+ ]),"没有符合条件的版本，请调整查询条件")+'<div class="pager">'+(historyCursors.length>1?button("prevVersions","上一页"):"")+"<span>本页 "+versions.length+" 条</span>"+(data.nextVersion?button("nextVersions","下一页"):"")+"</div>"+(restore?deliveryTable():"");break;
+ case "copies":
+  html=table("复制任务",["来源 → 目标","触发方式","本地最近可用","副本最近通过","待同步 / 保护容量",...(admin?["操作"]:[])],replicas.map(r=>[
+   esc(r.name)+" → "+esc(r.target),(r.enabled==="0"?"已暂停":r.cron?esc(r.cron)+"<small>"+esc(r.zone)+"</small>":"主版本发布后")+(r.recheck==="1"?"<small>每 "+esc(r.days||30)+" 天复核</small>":""),
+   when(jobs.find(j=>j.id===r.job)?.latest),when(r.latest),esc(r.pending)+" 份 · "+size(r.bytes),
+   ...(admin?[r.enabled==="1"?button("pause","暂停",r.id):button("resume","恢复",r.id)]:[])
+  ]),"先在「存储池」测试目标，再从「备份任务」创建副本。")+
+  table("同一版本的复制记录",["任务 / 目标","数据时间 / 源版本","状态","阶段 / 尝试次数","上次读回通过",...(write?["操作"]:[])],copies.map(c=>[
+   esc(c.name)+"<small>"+esc(c.target)+"</small>",when(c.dataTime)+"<small>"+esc(c.origin)+"</small>",badge(c.state),
+   progress(c)+"<small>"+esc(c.attempts)+" 次</small>",when(c.checked),
+   ...(write?[(c.state==="succeeded"?button("recheck","复核副本",c.id):["waiting","failed"].includes(c.state)?button("retry",c.state==="failed"?(Number(c.checked)?"重试复核":"重试原版本"):"立即复制",c.id):"")+(admin&&["waiting","queued","failed"].includes(c.state)?button("abandon","放弃",c.id):"")]:[])
+  ]));break;
+ case "pool":html=table("本机存储池",["仓库标识","可用空间","发布检查"],[[esc(data.repo),size(data.free),"签名清单 · 全量读回校验"]])+capacityTable(data.capacity)+
+  (admin?targetTable(targets):"");break;
+ case "audit":html=table("最近操作",["时间","账号","操作","对象标识"],data.audit.map(a=>[when(a.at),esc(a.actor),esc(a.action),esc(a.target)]));break;
+ }
+ if($("#body").innerHTML!==html)$("#body").innerHTML=html;
+ if(page==="reports"&&data.report)bindReportForm();
+ if(page==="inspections"&&$("#inspectionJob"))$("#inspectionJob").onchange=e=>{inspectionJob=e.target.value;refresh()};
+}
+// Keep the event list stable while checking the session and any open run.
+async function checkEventSession(current){
+ try{
+  const me=await api("me");
+  if(current!==generation)return;
+  if(me.CSRF!==data.me.CSRF){signedOut();return}
+  if(dialog.open&&logID)await logs(logID);
+ }catch(e){
+  if(current===generation)toast(e.message);
+ }finally{
+  if(current===generation)timer=setTimeout(()=>checkEventSession(current),5000);
+ }
+}
+async function refresh(){
+ clearTimeout(timer);
+ const current=++generation;
+ try{
+  const next=await api(historyPath());
+  if(current!==generation)return;
+  if(data&&data.me.CSRF!==next.me.CSRF){
+   signedOut();toast("登录账号或会话已变化，请重新登录");return;
+  }
+  data=next;
+  render();
+  $("#signin").hidden=true;$("#app").hidden=false;
+  $("#sync").className="";
+  $("#sync").textContent="更新于 "+new Date().toLocaleTimeString("zh-CN")+" · 时间按浏览器所在时区显示"+(page==="events"?" · 点击查询刷新日志":"");
+  if(dialog.open&&logID)await logs(logID);
+ }catch(e){
+  if(current!==generation)return;
+  $("#sync").className="bad";
+  $("#sync").textContent=(page==="events"||page==="reports"?"查询失败，请重新查询。":"刷新失败，正在重连。")+e.message;
+  $("#error").textContent=e.message;
+ }finally{
+  if(current===generation){
+   const busy=data?.runs?.some(active)||data?.copies?.some(active)||data?.deliveries?.some(active)||data?.drills?.some(active)||data?.inspections?.some(active);
+   if(page==="events"||page==="reports")timer=setTimeout(()=>checkEventSession(current),5000);
+   else timer=setTimeout(refresh,busy&&page!=="operations"?1000:5000);
+  }
+ }
+}
+function show(title,html){
+ $("dialog h2").textContent=title;$("#detail").innerHTML=html;$("#dialogError").textContent="";
+ dialog.showModal();
+}
+async function logs(id){
+ const rows=await api("runs/"+id+"/events");
+ if(id===logID&&dialog.open)$("#detail").innerHTML=table(id,["时间","运行事件"],rows.map(r=>[when(r.at),esc(r.message)]));
+}
+async function retention(id){
+ const path="jobs/"+id+"/retention";
+ const initial=await api(path,"POST",{});
+ const admin=data.me.Role==="admin";
+ const fields=retainFields;
+ const inputs=Object.entries(fields).map(([key,title])=>`<label>${title}<input type="number" name="${key}" min="0" max="9999" required value="${initial.Policy[key]}"></label>`).join("");
+ show("版本保留 · "+data.jobs.find(j=>j.id===id).name,`<form id="policy">
+ <p class="hint">按 ${esc(initial.Policy.Zone)} 取各规则的并集。候选版本至少保留 24 小时，可在版本页撤回并锁定。</p>
+ <div class="rules">${inputs}</div><label>自动清理<select name="mode"><option value="off">停用</option><option value="on" ${initial.Policy.Enabled?"selected":""}>启用</option></select></label>
+ <button>预览变更</button></form><div id="preview"></div>`);
+ const form=$("#policy");
+ const preview=$("#preview");
+ const display=view=>{
+  const count=view.Versions.filter(d=>d.Candidate).length;
+  preview.innerHTML=`<p class="hint">${count} 个候选，逻辑大小 ${size(view.LogicalBytes)}。硬链接共享空间，实际释放量未知。</p>`+
+   table("按数据时间排列",["版本","保留或清理原因"],view.Versions.map(d=>[when(d.Time)+"<small>"+esc(d.ID)+"</small>",esc(d.Reason)]))+
+   (admin?`<button class="primary" id="apply">${view.Policy.Enabled?"保存并启用清理":"保存并停用清理"}</button>`:"");
+  if(admin)$("#apply").onclick=async e=>{
+   e.target.disabled=true;
+   try{
+    await api(path,"POST",{Policy:view.Policy,Token:view.Token});
+    dialog.close();await refresh();toast("已保存保留策略");
+   }catch(err){$("#dialogError").textContent=err.message}
+  };
+ };
+ let revision=0;
+ form.oninput=()=>{revision++;preview.replaceChildren()};
+ form.onsubmit=async e=>{
+  e.preventDefault();
+  const request=++revision;
+  const Policy={Enabled:form.elements.mode.value==="on"};
+  for(const k in fields)Policy[k]=Number(form.elements[k].value);
+  $("#dialogError").textContent="";
+  try{
+   const view=await api(path,"POST",{Policy});
+   if(request===revision&&dialog.open&&form.isConnected)display(view);
+  }catch(err){$("#dialogError").textContent=err.message}
+ };
+ display(initial);
+}
+function targetTable(targets){
+ return table("副本目标",["名称 / 池标识","类型","剩余 / 总容量","连接与位置","操作"],targets.map(t=>[
+  esc(t.label||t.id)+(t.label?"<small>"+esc(t.id)+"</small>":"")+"<small>"+esc(t.pool||"尚未登记")+"</small>",
+  esc(({local:"本地盘",nas:"NAS",sftp:"SFTP",s3:"S3 兼容"})[t.type]),
+  t.free==null?"未报告":size(t.free)+" / "+size(t.total),
+  esc(t.status)+"<small>"+when(t.checked)+"</small>",
+  t.status==="正在探测"?"请稍候":t.pool?button("target","测试目标",t.id):button("registerPool","登记并测试",t.id,"primary")
+ ]),"请在服务端通过 -targets 配置可登记的目标")+
+ '<p class="hint">测试通过后 15 分钟内可创建副本。容量为探测时的数值。同设备副本无法防止整盘损坏。</p>';
+}
+function registerPool(id){
+ const t=data.targets.find(t=>t.id===id);
+ if(!t?.token)return toast("目标已变化，请刷新");
+ show("登记副本目标 · "+id,`<form id="poolEditor">
+  <p class="review">${esc(t.type)} · ${esc(id)}<small>确认服务端已为该目标分配专用空目录或全新前缀。</small></p>
+  <p>将试写、读回并清理测试对象，成功后写入永久池标识。已有存储池请在服务端填写原池 ID。</p>
+  <label>显示名称<input name="Name" required maxlength="40" value="${esc(t.label||id)}"></label>
+  <label>输入目标标识 ${esc(id)} 确认<input name="Target" autocomplete="off" required></label>
+  <button class="primary">确认登记并测试</button></form>`);
+ const form=$("#poolEditor");
+ form.onsubmit=async e=>{
+  e.preventDefault();
+  const payload=Object.fromEntries(new FormData(form));
+  if(payload.Target!==id){$("#dialogError").textContent="目标标识不一致";return}
+  const submit=form.querySelector("button");submit.disabled=true;
+  try{
+   const result=await api("targets/"+id+"/register","POST",{...payload,Token:t.token});
+   if(form.isConnected)dialog.close();
+   toast(result.message);
+  }catch(err){if(form.isConnected)$("#dialogError").textContent=err.message}
+  finally{submit.disabled=false;await refresh()}
+ };
+}
+const targetOption=t=>'<option value="'+esc(t.id)+'">'+esc(t.label||t.id)+' · '+esc(t.type)+' · '+esc(t.status)+(t.free!=null?' · 剩余 '+size(t.free):'')+'</option>';
+function replicaEditor(id){
+ const targets=data.targets.filter(t=>t.selectable==="true");
+ if(!targets.length){page="pool";render();toast("请先在存储池中测试复制目标");return}
+ show("创建副本 · "+data.jobs.find(j=>j.id===id).name,`<form id="replica">
+  <p class="hint">先复制最近可用版本，之后逐份复制新发布的版本。每份副本都将全量读回，可能产生远端流量费用。</p>
+  <label>复制目标<select name="Target">${targets.map(targetOption).join("")}</select></label>
+  <label>复制计划（沿用主任务时区）<input name="Cron" placeholder="留空则在发布后复制，或填写五段 Cron"></label>
+  <label>发布后复核<select name="Recheck"><option value="no">仅手动复核</option><option value="yes">每 30 天全量读回每份副本</option></select></label>
+  <button class="primary">创建复制任务</button></form>`);
+ $("#replica").onsubmit=async e=>{
+  e.preventDefault();
+  const submit=e.target.querySelector("button");submit.disabled=true;
+  const body=Object.fromEntries(new FormData(e.target));body.Recheck=body.Recheck==="yes";
+  body.Token=targets.find(t=>t.id===body.Target).pool;
+  try{await api("jobs/"+id+"/replicas","POST",body);dialog.close();page="copies";await refresh()}
+  catch(err){$("#dialogError").textContent=err.message}finally{submit.disabled=false}
+ };
+}
+function editor(job,id){
+ const item=data.jobs.find(j=>j.id===id);
+ const choices=job?data.hosts:data.available.map(id=>({name:id,id}));
+ const host=choices.map(h=>`<option value="${esc(h.id)}" ${h.id===item?.host?"selected":""}>${esc(h.name)}</option>`).join("");
+ const config=job?`<label>常用计划<select id="preset"><option value="">自定义</option><option value="0 2 * * *">每天 02:00</option><option value="0 */6 * * *">每 6 小时</option><option value="0 2 * * 1">每周一 02:00</option></select></label>
+ <label>执行计划（分 时 日 月 周）<input name="Cron" required value="${esc(item?.cron||"0 2 * * *")}"></label>
+ <label>计划时区<input name="Zone" required value="${esc(item?.zone||"Asia/Shanghai")}"></label>
+ ${item?`<label>自动执行<select name="Enabled"><option value="no">停用</option><option value="yes" ${item.due==="0"?"":"selected"}>启用</option></select></label>`:""}
+ <div class="hint">目标为本机存储池。停用计划后，在途任务继续执行。</div>`:"";
+ show(job?"编辑计划":"登记主机",`<form id="editor">
+ <div id="settings"><label>名称<input name="Name" maxlength="40" required value="${esc(item?.name)}"></label>
+ <label>来源<select name="Host" required ${item?"disabled":""}>${host}</select></label>${config}
+ </div><div id="review" hidden></div>
+ <button type="button" id="back" hidden>返回修改</button>
+ <button type="submit" class="primary">${job?"下一步 · 核对计划":"保存"}</button></form>`);
+ const form=$("#editor"),btn=form.querySelector("button.primary"),back=$("#back"),settings=$("#settings"),review=$("#review");
+ let confirmed=null;
+ if(job){
+  const preset=$("#preset"),cron=form.elements.Cron;
+  function syncPreset(){preset.value=Array.from(preset.options).some(o=>o.value===cron.value)?cron.value:""}
+  syncPreset();cron.oninput=syncPreset;
+  preset.onchange=()=>{if(preset.value)cron.value=preset.value;else cron.focus()};
+  back.onclick=()=>{confirmed=null;settings.hidden=false;back.hidden=review.hidden=true;btn.textContent="下一步 · 核对计划";$("#dialogError").textContent=""};
+ }
+ form.onsubmit=async e=>{
+  e.preventDefault();
+  const payload=Object.fromEntries(new FormData(e.target));
+  if(item){payload.Host=item.host;payload.Enabled=payload.Enabled==="yes"}
+  btn.disabled=true;back.disabled=true;
+  try{
+   if(job&&!confirmed){
+    const info=await api("jobs/preview","POST",payload);
+    if(!form.isConnected||!dialog.open)return;
+    const host=choices.find(h=>h.id===payload.Host);
+    review.innerHTML=`<section class="review"><h2>${esc(payload.Name)}</h2><p>${esc(host.name)} · ${esc(host.type)}</p>
+     <p>来源上次检查 · ${esc(info.probe||"未检查")} ${when(info.checked)}</p>
+     <p>主池剩余 ${size(info.capacity.Pool.Free)}<small>${esc(info.repo)}</small></p>
+     <h3>启用后预计执行时间 · ${esc(payload.Zone)}</h3>
+     <ol>${info.times.map(t=>"<li>"+esc(t)+"</li>").join("")}</ol>
+     ${[info.capacity.Pool,info.capacity.Control].map(v=>v.Message?'<p class="alert">'+esc(v.Message)+'</p>':"").join("")}
+     <p>${payload.Enabled?"保存后按计划运行":"保存后计划停用，可手动执行"}</p></section>`;
+    confirmed=payload;settings.hidden=true;review.hidden=back.hidden=false;
+    btn.textContent="确认保存";$("#dialogError").textContent="";return;
+   }
+   await api(job?"jobs"+(id?"/"+id:""):"hosts",id?"PUT":"POST",confirmed||payload);
+   if(form.isConnected&&dialog.open){dialog.close();focusList="";page=job?"jobs":"hosts";await refresh();toast("已保存")}
+  }catch(err){if(form.isConnected)$("#dialogError").textContent=err.message}finally{btn.disabled=false;back.disabled=false}
+ };
+}
+document.addEventListener("click",async e=>{
+ const btn=e.target.closest("[data-do]");
+ if(!btn)return;
+ const {do:op,id}=btn.dataset;
+ btn.disabled=true;
+ try{
+  if(op==="page"||op==="focus"||op==="history"||op==="eventJob"){
+   focusList=op==="focus"&&["active","unprotected"].includes(id)?id:"";
+   page=op==="history"?"versions":focusList==="active"?"runs":focusList==="unprotected"?"jobs":id;
+   if(op==="history"){historyQuery=new URLSearchParams({job:id}).toString();historyCursors=[""];$("#filters").replaceChildren()}
+   if(op==="eventJob"){page="events";eventQuery=new URLSearchParams({job:id}).toString();eventCursors=[""];$("#filters").replaceChildren()}
+   if(page==="versions"||page==="events"){versionFilters();await refreshHistory()}
+   else{render();await refresh()}
+   return;
+  }
+  if(page==="events"&&["clearFilters","prevEvents","nextEvents"].includes(op)){
+   if(op==="clearFilters"){eventQuery="";eventCursors=[""];$("#filters").replaceChildren();versionFilters()}
+   if(op==="prevEvents"&&eventCursors.length>1)eventCursors.pop();
+   if(op==="nextEvents"&&data.nextEvent)eventCursors.push(data.nextEvent);
+   await refreshHistory();return;
+  }
+  if(op==="clearFilters"||op==="prevVersions"||op==="nextVersions"){
+   if(op==="clearFilters"){historyQuery="";historyCursors=[""];$("#filters").replaceChildren();versionFilters()}
+   if(op==="prevVersions"&&historyCursors.length>1)historyCursors.pop();
+   if(op==="nextVersions"&&data.nextVersion)historyCursors.push(data.nextVersion);
+   await refreshHistory();return;
+  }
+  if(op.startsWith("notice-")){
+   if(op!=="notice-ack"&&!confirm("确认向已配置的外部渠道发送"+(op==="notice-test"?"测试消息":"这条通知")+"？"))return;
+   await api("notices/"+id+"/"+op.slice(7),"POST",{});await refresh();toast(op==="notice-ack"?"已确认告警":"通知已加入队列");return;
+  }
+  if(op==="close"){dialog.close();return}
+  if(op==="logout"){await api("sessions/current","DELETE");signedOut();return}
+  if(op.startsWith("account-")){await accountCommand(op.slice(8),id);return}
+  if(op==="connection"){connectionEditor(id);return}
+  if(op==="settings-edit"||op==="settings-revert"){settingsEditor(id);return}
+  if(op==="report-reset"){reportQuery="";await refresh();return}
+  if(op==="report-csv"||op==="report-json"){downloadReport(op.slice(7),data.report);return}
+  if(op.startsWith("inspection-")){await inspectionCommand(op,id);return}
+  if(op.startsWith("drill-")){await drillCommand(op,id);return}
+  if(op==="job-filter"){focusList=id;render();return}
+  if(op==="job"&&!id){jobWizard();return}
+  if(op==="lifecycle"){await managePlan(id);return}
+  if(op==="job-notifications"){jobNotifications(id);return}
+  if(op==="host"||op==="job"){editor(op==="job",id);return}
+  if(op==="retention"){await retention(id);return}
+  if(op==="restore"){restoreEditor(id);return}
+  if(op==="details"||op==="rollback"){
+   const r=data.deliveries.find(x=>x.id===id);
+   if(op==="details")show("恢复详情 · "+r.target,r.result?reportHTML(JSON.parse(r.result)):esc(r.phase));
+   else confirmDelivery(id,r.target,true,true,"<p>仅回退本次覆盖的文件。新增文件会保留，已变更的文件将阻止回退。</p>");
+   return;
+  }
+  if(op==="replicate"){replicaEditor(id);return}
+  if(op==="registerPool"){registerPool(id);return}
+  if(op==="target"){try{const result=await api("targets/"+id+"/probe","POST",{});toast(result.message)}finally{await refresh()}return}
+  if(op==="recheck"){await api("copies/"+id+"/verify","POST",{});await refresh();return}
+  if(["pause","resume","retry","abandon"].includes(op)){
+   const body={};
+   if(op==="abandon"){
+    body.Origin=data.copies.find(c=>c.id===id).origin;
+    if(!confirm("放弃复制 "+body.Origin+" 并解除此次清理保护？"))return;
+   }
+   if(op==="pause"&&!confirm("暂停后不再接收新版本。已有待办继续受保护，正在运行的复制会继续。"))return;
+   await api((["pause","resume"].includes(op)?"replicas/":"copies/")+id+"/"+op,"POST",body);
+   await refresh();return;
+  }
+  if(["verify","lock","unlock"].includes(op)){
+   if(op==="unlock"&&!confirm("解除保护后，该版本将重新参与保留策略计算。确认解锁？"))return;
+   await api("versions/"+id+"/"+op,"POST",{});
+   await refresh();toast(op==="verify"?"已申请读回校验":"已更新保护状态");return;
+  }
+  if(op==="log"){logID=id;show("运行日志","读取中…");await logs(id);return}
+  if(op==="cancel"&&!confirm("确认取消本次运行？已发布的版本会保留。"))return;
+  const path={run:"jobs/"+id+"/runs",cancel:"runs/"+id+"/cancel",probe:"hosts/"+id+"/probe"}[op];
+  const result=await api(path,"POST",{});
+  if(op==="run"){page="runs";focusList=""}
+  toast(result.message||(op==="run"?"已提交，重复触发将合并":"已请求取消"));
+  await refresh();
+ }catch(err){toast(err.message)}finally{btn.disabled=false}
+});
+$("#login").onsubmit=async e=>{
+ e.preventDefault();
+ const btn=$("#login button");
+ btn.disabled=true;$("#error").textContent="";
+ try{
+  await api("sessions","POST",Object.fromEntries(new FormData(e.target)));
+  e.target.reset();await refresh();
+ }catch(err){$("#error").textContent=err.message}finally{btn.disabled=false}
+};
+refresh();

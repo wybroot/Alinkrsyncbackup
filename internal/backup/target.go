@@ -1,0 +1,336 @@
+package backup
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"golang.org/x/sys/unix"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// Target contains server-side references only. Never serialize it into HTTP responses.
+type Target struct {
+	Driver, ID, Root, Mount, Share            string
+	Host, User, Identity, KnownHosts          string
+	Port                                      int
+	Endpoint, Region, Bucket, Credentials, CA string
+}
+
+func (t Target) Fingerprint() string { b, _ := json.Marshal(t); return digest(b) }
+func LoadTargets(path string) (map[string]Target, error) {
+	data, err := readRegular(path)
+	if err != nil {
+		return nil, err
+	}
+	var ts map[string]Target
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err = dec.Decode(&ts); err != nil || dec.Decode(new(any)) != io.EOF || len(ts) == 0 {
+		return nil, errors.New("目标池配置无效")
+	}
+	ids := map[string]bool{}
+	for name, t := range ts {
+		if !jobPattern.MatchString(name) || t.ID != "" && (!idPattern.MatchString(t.ID) || ids[t.ID]) {
+			return nil, errors.New("目标池名称或标识无效、重复")
+		}
+		ids[t.ID] = true
+		if err := t.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	return ts, nil
+}
+func (t Target) Validate() error {
+	switch t.Driver {
+	case "local", "nas":
+		if t.Root == "/" || !filepath.IsAbs(t.Root) || filepath.Clean(t.Root) != t.Root {
+			return errors.New("需要独立的目标绝对路径")
+		}
+		if t.Driver == "nas" && (!filepath.IsAbs(t.Mount) || t.Share == "" || !(t.Root == t.Mount || strings.HasPrefix(t.Root, t.Mount+"/"))) {
+			return errors.New("请指定 NAS 的挂载点和共享标识")
+		}
+	case "sftp", "s3":
+		if err := t.validateRemote(); err != nil {
+			return err
+		}
+	default:
+		return errors.New("无效的目标池类型")
+	}
+	return nil
+}
+func (t Target) CheckPaths(paths ...string) error {
+	if t.Driver != "local" && t.Driver != "nas" {
+		return nil
+	}
+	for _, path := range paths {
+		if path != "" && overlap(filepath.Clean(path), t.Root) {
+			return errors.New("目标池不能与来源、主池或控制目录重叠")
+		}
+	}
+	return nil
+}
+func (s *Store) CheckTarget(t Target) error {
+	if t.ID == s.Repo {
+		return errors.New("禁止复制到原仓库")
+	}
+	return t.CheckPaths(s.Pool, s.state)
+}
+
+type objects interface {
+	get(string, int64) ([]byte, error)
+	put(string, []byte) error
+	dropProbe(string) error
+	close()
+}
+
+const marker = "alink-archive.id"
+
+func (t Target) open(ctx context.Context) (objects, error) {
+	if t.Driver == "s3" || t.Driver == "sftp" {
+		return t.remote(ctx)
+	}
+	if t.Driver != "nas" && t.Driver != "local" {
+		return nil, errors.New("未知驱动")
+	}
+	if t.Driver == "nas" {
+		data, err := os.ReadFile("/proc/self/mountinfo")
+		if err != nil {
+			return nil, err
+		}
+		if !matchesMount(string(data), t.Mount, t.Share, "") {
+			return nil, errors.New("NAS 未挂载或共享不匹配")
+		}
+	}
+	real, err := filepath.EvalSymlinks(t.Root)
+	if err != nil || real != t.Root {
+		return nil, errors.New("目标根缺失或包含符号链接")
+	}
+	dir, err := os.Open(t.Root)
+	if err != nil {
+		return nil, err
+	}
+	f := &fileObjects{dir: dir, ctx: ctx, target: t}
+	if err = f.check(); err != nil {
+		dir.Close()
+		return nil, err
+	}
+	return f, nil
+}
+func matchesMount(data, mount, share, mountID string) bool {
+	found := false
+	for _, line := range strings.Split(data, "\n") {
+		a, b, ok := strings.Cut(line, " - ")
+		pre, post := strings.Fields(a), strings.Fields(b)
+		if !ok || len(pre) < 5 || len(post) < 2 || pre[4] != mount {
+			continue
+		}
+		if found || post[1] != share || mountID != "" && pre[0] != mountID {
+			return false
+		}
+		switch post[0] {
+		case "nfs", "nfs4", "cifs", "smb3":
+			found = true
+		default:
+			return false
+		}
+	}
+	return found
+}
+
+type fileObjects struct {
+	dir    *os.File
+	ctx    context.Context
+	target Target
+}
+
+func (f *fileObjects) close() { f.dir.Close() }
+func (f *fileObjects) check() error {
+	if err := f.ctx.Err(); err != nil {
+		return err
+	}
+	st, err := f.dir.Stat()
+	if err != nil {
+		return err
+	}
+	cur, err := os.Lstat(f.target.Root)
+	if err != nil || !st.IsDir() || !os.SameFile(st, cur) {
+		return errors.New("目标池已切换")
+	}
+	if f.target.Driver == "nas" {
+		var stat unix.Statx_t
+		if err := unix.Statx(int(f.dir.Fd()), "", unix.AT_EMPTY_PATH, unix.STATX_MNT_ID, &stat); err != nil || stat.Mask&unix.STATX_MNT_ID == 0 {
+			return errors.New("NAS 无法核对挂载 ID")
+		}
+		data, e := os.ReadFile("/proc/self/mountinfo")
+		if e != nil || !matchesMount(string(data), f.target.Mount, f.target.Share, strconv.FormatUint(stat.Mnt_id, 10)) {
+			return errors.New("NAS 挂载已变更")
+		}
+	}
+	return nil
+}
+func (f *fileObjects) get(key string, limit int64) ([]byte, error) {
+	if err := f.check(); err != nil {
+		return nil, err
+	}
+	fd, err := unix.Openat(int(f.dir.Fd()), key, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	in := os.NewFile(uintptr(fd), key)
+	defer in.Close()
+	st, err := in.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() || st.Size() > limit {
+		return nil, errors.New("目标对象类型或大小异常")
+	}
+	return readBounded(in, limit)
+}
+func readBounded(in io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(in, limit+1))
+	if int64(len(data)) > limit {
+		return nil, errors.New("目标对象超过预期大小")
+	}
+	return data, err
+}
+func (f *fileObjects) put(key string, data []byte) error {
+	if err := f.check(); err != nil {
+		return err
+	}
+	dir := int(f.dir.Fd())
+	tmp := ".tmp-" + newID()
+	fd, err := unix.Openat(dir, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return err
+	}
+	defer unix.Unlinkat(dir, tmp, 0)
+	out := os.NewFile(uintptr(fd), tmp)
+	_, err = out.Write(data)
+	if err = errors.Join(err, out.Sync(), out.Close()); err != nil {
+		return err
+	}
+	if err = f.check(); err != nil {
+		return err
+	}
+	if err = unix.Renameat2(dir, tmp, dir, key, unix.RENAME_NOREPLACE); err != nil {
+		return err
+	}
+	return f.dir.Sync()
+}
+func (f *fileObjects) dropProbe(k string) error {
+	if !strings.HasPrefix(k, "probe-") {
+		return errors.New("拒绝删除非探测对象")
+	}
+	return unix.Unlinkat(int(f.dir.Fd()), k, 0)
+}
+func checkID(o objects, id string) error {
+	if !idPattern.MatchString(id) {
+		return errors.New("请先初始化并登记池标识")
+	}
+	data, err := o.get(marker, 64)
+	if err != nil || string(data) != id {
+		return errors.New("目标池标识不符或不可访问")
+	}
+	return nil
+}
+
+type ProbeResult struct {
+	ID, Driver, Placement string
+	Free                  *uint64
+	Total                 *uint64
+}
+
+func (t Target) Probe(ctx context.Context, init bool, primary string) (ProbeResult, error) {
+	return t.probe(ctx, init, primary, "", false)
+}
+
+// Register resumes only the exact repository ID reserved before writing.
+func (t Target) Register(ctx context.Context, primary, reserved string) (ProbeResult, error) {
+	if !idPattern.MatchString(reserved) || t.ID != "" {
+		return ProbeResult{}, errors.New("目标池登记标识无效")
+	}
+	return t.probe(ctx, true, primary, reserved, false)
+}
+
+// Preview tests a new pool without publishing a repository marker.
+func (t Target) Preview(ctx context.Context, primary string) (ProbeResult, error) {
+	return t.probe(ctx, true, primary, "", true)
+}
+
+func (t Target) probe(ctx context.Context, init bool, primary, reserved string, preview bool) (ProbeResult, error) {
+	report := ProbeResult{Driver: t.Driver, ID: t.ID, Placement: "独立存储，物理位置待核对"}
+	o, err := t.open(ctx)
+	if err != nil {
+		return report, err
+	}
+	defer o.close()
+	if init && reserved != "" && checkID(o, reserved) == nil {
+		init = false
+		report.ID = reserved
+	}
+	if init {
+		if t.ID != "" {
+			return report, errors.New("新池初始化时请留空 ID")
+		}
+		if f, ok := o.(*fileObjects); ok {
+			list, err := f.dir.ReadDir(1)
+			if len(list) != 0 || err != io.EOF {
+				return report, errors.New("请使用已有的空目录")
+			}
+		}
+		if _, err := o.get(marker, 64); !errors.Is(err, os.ErrNotExist) {
+			return report, errors.New("目标已有标识或无法确认目标空闲")
+		}
+		report.ID = reserved
+		if report.ID == "" && !preview {
+			report.ID = newID()
+		}
+	} else if err = checkID(o, report.ID); err != nil {
+		return report, err
+	}
+	k := "probe-" + newID()
+	if err = o.put(k, []byte(k)); err != nil {
+		return report, err
+	}
+	var conflict error
+	if t.Driver == "s3" {
+		conflict = o.put(k, []byte("overwrite"))
+	}
+	data, readErr := o.get(k, 128)
+	if err = o.dropProbe(k); err != nil {
+		return report, fmt.Errorf("无法回收探测对象: %w", err)
+	}
+	if t.Driver == "s3" && !errors.Is(conflict, os.ErrExist) {
+		return report, errors.New("S3 未确认条件写入冲突")
+	}
+	if readErr != nil || string(data) != k {
+		return report, errors.New("探测读回失败")
+	}
+	if init && !preview {
+		putErr := o.put(marker, []byte(report.ID))
+		if err = checkID(o, report.ID); err != nil {
+			return report, fmt.Errorf("初始化目标池失败: %w", errors.Join(putErr, err))
+		}
+	}
+	if f, ok := o.(*fileObjects); ok {
+		var stat unix.Statfs_t
+		if unix.Fstatfs(int(f.dir.Fd()), &stat) == nil {
+			free := stat.Bavail * uint64(stat.Bsize)
+			report.Free = &free
+			total := stat.Blocks * uint64(stat.Bsize)
+			report.Total = &total
+		}
+		var src, dst unix.Stat_t
+		if unix.Stat(primary, &src) == nil && unix.Fstat(int(f.dir.Fd()), &dst) == nil && src.Dev == dst.Dev {
+			report.Placement = "同设备本地副本"
+		}
+	}
+	return report, nil
+}

@@ -1,0 +1,8 @@
+{
+  "sandbox": {
+    "Isolated": true,
+    "Root": "/srv/alink/recovered",
+    "Work": "/srv/alink/restore-work",
+    "Allow": ["restore"]
+  }
+}

@@ -1,0 +1,230 @@
+package backup
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func enable(t *testing.T, s *Store, at time.Time) Preview {
+	t.Helper()
+	p := Policy{Recent: 1, Zone: "Asia/Shanghai", Enabled: true}
+	view, err := Plan(s.db, "documents", p, at)
+	must(t, err)
+	must(t, s.db.Transaction(func() error { return Apply(s.db, "documents", p, view.Token, at) }))
+	return view
+}
+
+func TestCalendarAndStalePreview(t *testing.T) {
+	s, _ := setup(t)
+	for _, date := range []string{"2024-12-01", "2025-12-01", "2025-12-27", "2025-12-28", "2025-12-30", "2025-12-31", "2026-01-01", "2026-01-02"} {
+		v := Version{Job: "documents", ID: newID(), Repo: s.Repo, Started: date + "T03:00:00Z"}
+		must(t, s.begin(v, "fixture"))
+		must(t, s.finish(v))
+	}
+	at := time.Date(2026, 1, 2, 4, 0, 0, 0, time.UTC)
+	p := Policy{Recent: 1, Days: 2, Weeks: 2, Months: 2, Years: 3, Zone: "Asia/Shanghai", Enabled: true}
+	view, err := Plan(s.db, "documents", p, at)
+	must(t, err)
+	var candidates []string
+	for _, v := range view.Versions {
+		if v.Candidate {
+			candidates = append(candidates, v.Time[:10])
+		}
+	}
+	if strings.Join(candidates, ",") != "2025-12-30,2025-12-27,2025-12-01" {
+		t.Fatal(view)
+	}
+	must(t, s.db.Exec("UPDATE protection SET locked=1 WHERE id=?", view.Versions[3].ID))
+	if err = Apply(s.db, "documents", p, view.Token, at); !errors.Is(err, ErrPolicy) {
+		t.Fatal("accepted obsolete preview", err)
+	}
+}
+
+func TestRetainRestoreLockAndFreeze(t *testing.T) {
+	s, src := setup(t)
+	old := save(t, s, src)
+	locked := save(t, s, src)
+	candidate := save(t, s, src)
+	latest := save(t, s, src)
+	_, err := s.Restore(t.Context(), old.ID, "", filepath.Join(t.TempDir(), "full"), false)
+	must(t, err)
+	must(t, s.db.Exec("UPDATE protection SET locked=1 WHERE id=?", locked.ID))
+	at := time.Now()
+	view := enable(t, s, at)
+	if view.LogicalBytes != candidate.Bytes {
+		t.Fatal(view)
+	}
+	must(t, s.Maintain(t.Context(), at.Add(23*time.Hour)))
+	_, _, err = s.Verify(t.Context(), candidate.ID)
+	must(t, err)
+	must(t, os.Remove(filepath.Join(src, "keep")))
+	if _, err := s.Backup(t.Context(), "documents", Source{Local: src}); err == nil {
+		t.Fatal("empty source accepted")
+	}
+	must(t, s.Maintain(t.Context(), at.Add(25*time.Hour)))
+	_, _, err = s.Verify(t.Context(), candidate.ID)
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(src, "keep"), []byte("different"), 0600))
+	save(t, s, src)
+	must(t, s.Maintain(t.Context(), at.Add(26*time.Hour)))
+	must(t, s.Maintain(t.Context(), at.Add(51*time.Hour)))
+	for _, id := range []string{old.ID, locked.ID} {
+		_, _, err = s.Verify(t.Context(), id)
+		must(t, err)
+	}
+	for _, id := range []string{candidate.ID, latest.ID} {
+		if _, err = os.Lstat(s.version(id)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("expired version still present", err)
+		}
+		yes, err := s.removed(id)
+		must(t, err)
+		if !yes {
+			t.Fatal("no tombstone")
+		}
+	}
+}
+
+func TestExpiryRechecksHealth(t *testing.T) {
+	s, src := setup(t)
+	first := save(t, s, src)
+	must(t, os.WriteFile(filepath.Join(src, "keep"), []byte("new"), 0600))
+	last := save(t, s, src)
+	at := time.Now()
+	enable(t, s, at)
+	must(t, os.WriteFile(filepath.Join(s.version(last.ID), "tree", "keep"), []byte("bad"), 0600))
+	must(t, s.Maintain(t.Context(), at.Add(25*time.Hour)))
+	_, _, err := s.Verify(t.Context(), first.ID)
+	must(t, err)
+	items, err := s.List("documents")
+	must(t, err)
+	if items[0].State != "suspect" {
+		t.Fatal(items)
+	}
+}
+
+func TestExportBatch(t *testing.T) {
+	s, src := setup(t)
+	source := Source{Local: src, Export: true}
+	write := func(batch string, age time.Duration, sum string) {
+		m := map[string]any{"ID": batch, "Database": "postgresql", "Tool": "pg_dump 16", "Exported": time.Now().Add(-age).UTC().Format(time.RFC3339Nano),
+			"Files": []any{map[string]any{"Name": "keep", "Bytes": 4, "SHA256": sum}}}
+		b, err := json.Marshal(m)
+		must(t, err)
+		must(t, os.WriteFile(filepath.Join(src, "ready.json"), b, 0600))
+	}
+	try := func(want error) Version {
+		t.Helper()
+		v, err := s.Backup(t.Context(), "dumps", source)
+		if !errors.Is(err, want) {
+			t.Fatalf("want %v, got %v", want, err)
+		}
+		return v
+	}
+	sum := digest([]byte("keep"))
+	try(ErrIncomplete)
+	write("batch1", 27*time.Hour, sum)
+	try(ErrExpired)
+	write("batch1", time.Hour, "00")
+	try(ErrMismatch)
+	write("batch1", time.Hour, sum)
+	v := try(nil)
+	try(ErrDuplicate)
+	write("batch1", time.Minute, sum)
+	try(ErrDuplicate)
+	rows, err := s.db.Query("SELECT data_time FROM protection")
+	must(t, err)
+	if len(rows) != 1 || rows[0][0] != v.Export.Exported {
+		t.Fatal(rows)
+	}
+	rows, err = s.db.Query("SELECT message FROM alarms")
+	must(t, err)
+	if len(rows) != 1 || rows[0][0] != ErrDuplicate.Error() {
+		t.Fatal(rows)
+	}
+	dest := filepath.Join(t.TempDir(), "restored")
+	_, err = s.Restore(t.Context(), v.ID, "", dest, false)
+	must(t, err)
+	b, err := os.ReadFile(filepath.Join(dest, "keep"))
+	must(t, err)
+	if digest(b) != sum {
+		t.Fatal("restored batch mismatch")
+	}
+	write("batch2", time.Minute, sum)
+	try(nil)
+	rows, err = s.db.Query("SELECT message FROM alarms")
+	must(t, err)
+	if len(rows) != 0 {
+		t.Fatal(rows)
+	}
+}
+
+func TestControlRecoveryAndTombstones(t *testing.T) {
+	s, src := setup(t)
+	dir := t.TempDir()
+	key := filepath.Join(dir, "key")
+	random := make([]byte, 32)
+	rand.Read(random)
+	must(t, os.WriteFile(key, random, 0600))
+	copyPath := filepath.Join(dir, "control.alink")
+	old := save(t, s, src)
+	keep := save(t, s, src)
+	must(t, s.SaveControl(copyPath, key, ""))
+	archive, err := os.ReadFile(copyPath)
+	must(t, err)
+	if bytes.Contains(archive, []byte(s.Repo)) || bytes.Contains(archive, []byte("SQLite format")) {
+		t.Fatal("unencrypted data")
+	}
+	at := time.Now()
+	enable(t, s, at)
+	// Interrupt finalization after the signed tombstone and directory removal.
+	must(t, s.db.Exec("CREATE TRIGGER crash BEFORE DELETE ON snapshots BEGIN SELECT RAISE(ABORT,'crash'); END"))
+	if err := s.Maintain(t.Context(), at.Add(25*time.Hour)); err == nil {
+		t.Fatal("expected interruption")
+	}
+	must(t, s.db.Exec("DROP TRIGGER crash"))
+	must(t, s.Reconcile(t.Context()))
+	must(t, s.Reconcile(t.Context()))
+	newest := save(t, s, src)
+	trust := filepath.Join(s.state, "config.json")
+	s.Close()
+	for _, tc := range []struct {
+		file, key string
+		added     int
+	}{{copyPath, key, 1}, {trust, "", 2}} {
+		dest := filepath.Join(t.TempDir(), "recovered")
+		report, err := Recover(t.Context(), dest, "", tc.file, tc.key)
+		must(t, err)
+		if report.Added != tc.added || report.Excluded != 1 || report.Verified != 2 || len(report.Quarantined) != 0 {
+			t.Fatal(report)
+		}
+		recovered, err := Open(dest)
+		must(t, err)
+		if _, _, err := recovered.Verify(t.Context(), old.ID); err == nil {
+			t.Fatal("deleted version resurrected")
+		}
+		for _, v := range []Version{keep, newest} {
+			_, err = recovered.Restore(t.Context(), v.ID, "", filepath.Join(t.TempDir(), "out"), false)
+			must(t, err)
+		}
+		if _, err = os.Stat(filepath.Join(dest, "signing.key")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("seed copied")
+		}
+		recovered.Close()
+	}
+	archive[len(archive)-1] ^= 1
+	must(t, os.WriteFile(copyPath, archive, 0600))
+	dest := filepath.Join(dir, "invalid")
+	if _, err := Recover(t.Context(), dest, "", copyPath, key); err == nil {
+		t.Fatal("tampered backup accepted")
+	}
+	if _, err = os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("invalid output published")
+	}
+}

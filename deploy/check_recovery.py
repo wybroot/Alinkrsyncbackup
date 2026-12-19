@@ -1,0 +1,94 @@
+"""Exercise recovery against two disposable local stores and a new node."""
+import json
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import tempfile
+
+package = Path(__file__).resolve().parent
+binary = package / "alinkbackup"
+if not binary.exists():
+    binary = package.parent / "bin" / "alinkbackup"
+
+
+def run(*args, reject=False):
+    proc = subprocess.run([binary, *args], capture_output=True, timeout=180)
+    if bool(proc.returncode) != reject:
+        raise RuntimeError(f"{args[0]} unexpected result {proc.returncode} {proc.stderr.decode()}")
+    return json.loads(proc.stdout) if proc.stdout else None
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+with tempfile.TemporaryDirectory(prefix="alink-recovery-") as tmp:
+    root = Path(tmp).resolve()
+    node, pool, source, vault = (root / p for p in ("state", "pool", "source", "vault"))
+    source.mkdir()
+    vault.mkdir()
+    run("init", "-state", node, "-pool", pool)
+    targets = root / "targets.json"
+    spec = {"vault": {"Root": str(vault), "Driver": "local"}}
+    targets.write_text(json.dumps(spec))
+    location = ["-targets", targets, "-target", "vault"]
+    spec["vault"]["ID"] = run("pool-init", "-state", node, *location)["ID"]
+    targets.write_text(json.dumps(spec))
+    key, saved = root / "control.key", root / "control.alink"
+    key.write_bytes(secrets.token_bytes(32))
+    key.chmod(0o600)
+    trusted, signing = root / "trust.json", root / "offline.key"
+    shutil.copy(node / "config.json", trusted)
+    shutil.copy(node / "signing.key", signing)
+    backup = ["-job", "docs", "-source", source]
+    ids = []
+    for text in ("earlier", "latest"):
+        (source / "合同").write_text(text)
+        item = run("backup", "-state", node, *backup)
+        ids.append(item["ID"])
+        run("replicate", "-state", node, "-id", item["ID"], *location)
+        if text == "earlier":
+            run("save-control", "-state", node, "-to", saved, "-control-key", key)
+    node.rename(root / "lost")
+    pool = pool.rename(root / "relocated")
+    control = ["-from", saved, "-control-key", key]
+    new = root / "new"
+    recover = ["recover", "-state", new, "-pool", pool, *control]
+    run(*recover, "-signing-key", key, reject=True)
+    report = run(*recover, "-check", "-signing-key", signing)
+    require(report["State"] == "checked" and report["Verified"] == 2 and report["Added"] == 1
+            and report["SigningKeyMatched"] and not new.exists(), "unexpected preview")
+    readonly = root / "readonly"
+    run("recover", "-state", readonly, "-pool", pool, "-trust", trusted)
+    require(not (readonly / "signing.key").exists(), "unexpected key installation")
+    run("restore", "-state", readonly, "-id", ids[0], "-to", root / "old")
+    require((root / "old" / "合同").read_text() == "earlier", "wrong recovered version")
+    report = run(*recover, "-signing-key", signing)
+    require(report["State"] == "recovered" and not report["Quarantined"], "rebuild failed")
+    run(*recover, reject=True)
+    (source / "合同").write_text("after takeover")
+    latest = run("backup", "-state", new, *backup)
+    run("verify", "-state", new, "-id", latest["ID"])
+    source.rename(root / "lost-source")
+    pool.rename(root / "lost-pool")
+    new.rename(root / "lost-new")
+    readonly.rename(root / "lost-readonly")
+    trust = ["-trust", trusted]
+    listing = run("archive-list", *location, *trust)
+    require([p["ID"] for p in listing["Versions"]] == ids[::-1]
+            and all(p["State"] == "signed" for p in listing["Versions"]), "wrong inventory")
+    checked = run("archive-list", *location, *control, "-full")
+    require(len(checked["Versions"]) == 2 and all(p["State"] == "verified" for p in checked["Versions"]),
+            "full verification failed")
+    run("archive-restore", *location, *control, "-id", checked["Versions"][0]["ID"], "-to", root / "output")
+    require((root / "output" / "合同").read_text() == "latest", "offline restore mismatch")
+    part = next(vault.glob(ids[0] + "-*.bin"))
+    part.write_bytes(b"broken!")
+    bad = run("archive-list", *location, *trust, "-full", reject=True)
+    require(bad["Quarantined"] == ids[:1] and [p["ID"] for p in bad["Versions"]] == ids[1:],
+            "corrupt version not separated")
+    run("archive-restore", *location, *trust, "-id", ids[0], "-to", root / "invalid", reject=True)
+    require(not (root / "invalid").exists(), "published damaged output")
+    print("新节点预检、迁移接管、补登版本、断源查找、独立恢复和损坏拦截通过。")

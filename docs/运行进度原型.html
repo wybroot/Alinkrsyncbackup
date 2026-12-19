@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>异地复制 · AlinkRsyncBackup 交互原型</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f9;color:#162b40;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}main,header div{width:min(960px,92%);margin:auto}header{background:#122f42;color:white}header div,.row,nav{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header div{padding:17px 0}header span{color:#b9d6df;font-size:13px}main{padding:32px 0}h1{font-size:27px;margin:0}h2{font-size:18px;margin:0}p{margin:6px 0;color:#536a79}section{padding:24px;border:1px solid #dae3e9;border-radius:14px;background:white;margin:18px 0}small{color:#597080;font-size:13px}.summary{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:24px 0 12px}.summary section{margin:0}.summary b{display:block;font-size:18px;margin:6px 0}.status{font-weight:650;background:#e5f2ff;color:#245fa1;padding:4px 12px;border-radius:20px;font-size:13px}.ok{background:#dff6ee;color:#006c50}.bad{background:#ffebe6;color:#a02c1a}.warn{background:#fff2cd;color:#835304}button,select{font:inherit;padding:8px 14px;border-radius:7px;border:1px solid #bccbd6;color:#193951;background:white;cursor:pointer}button.primary{background:#08695e;color:white;border-color:#08695e}button:hover{box-shadow:0 0 0 3px #41978b30}nav{justify-content:flex-start}#steps{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:24px 0}#steps div{border-top:4px solid #dfe7ed;padding-top:9px;color:#617789}#steps .done{border-color:#128772;color:#076c5e}#steps .active{border-color:#256aaa;color:#154d85;font-weight:600}#steps .error{border-color:#c44231;color:#a02c1a}progress{accent-color:#137970;width:100%;height:14px;display:block;margin:12px 0}#detail{padding:14px 16px;margin:20px 0;border-radius:8px;overflow-wrap:anywhere}#detail:empty{display:none}#progressLabel{font-weight:700}#out{margin-top:16px;overflow-wrap:anywhere}#out span{display:inline-block;margin-right:10px}#retry[hidden]{display:none}footer{font-size:13px;color:#617789}@media(max-width:650px){.summary{grid-template-columns:1fr}section{padding:16px}#steps{font-size:12px}button,select{font-size:14px}main{padding-top:18px}}
+</style>
+<header><div><strong>AlinkRsyncBackup</strong><span>交互原型　·　全部为模拟数据</span></div></header>
+<main>
+<h1>业务文件的异地备份</h1>
+<p>主任务从 web-01 采集文件。异地任务只读取已发布的本地版本。</p>
+<div class="summary">
+<section><div class="row"><small>主任务　/　本地磁盘</small><span class="status ok">备份成功</span></div><b>上传目录 · #052</b><small>12 月 17 日 02:00　·　8 GiB　·　12,480 项</small></section>
+<section><div class="row"><small>异地任务　/　S3 兼容存储</small><span id="badge" class="status">待复制</span></div><b id="available"></b><small id="fresh"></small></section>
+</div>
+<section>
+<div class="row"><h2>复制版本 #052</h2><small id="attempt"></small></div>
+<div id="steps"></div>
+<div class="row"><span id="progressLabel"></span><strong id="pct"></strong></div>
+<progress id="bar" aria-label="阶段进度" max="100"></progress>
+<small id="metric"></small>
+<div id="detail" role="status"></div>
+<nav><button class="primary" id="retry" hidden>重试版本 #052</button><button id="play">演示成功流程</button><button id="fail">模拟校验失败</button><button id="reset">重置</button></nav>
+</section>
+<section><div class="row"><h2>恢复演练</h2><small id="restoreVersion"></small></div>
+<p>从异地最近可用版本恢复合同目录，核对文件内容和属性。</p>
+<nav><select id="target" aria-label="选择恢复位置"><option>隔离目录</option><option>原服务器 web-01</option><option>指定服务器 dr-02</option></select><button id="restore">模拟恢复</button></nav>
+<div id="out" role="status"></div></section>
+<footer>演示会加速推进各阶段。所有操作仅改变本页显示，不连接服务器或读写备份。</footer>
+</main>
+<script>
+const el=id=>document.getElementById(id)
+let timer,attempt=0,ready=false
+const labels=['源版本检查','复制数据','目标读回校验','发布版本']
+function render(t,fail){
+ const failed=t===22&&fail, success=t===25, idle=t===-1
+ const s=idle?-1:t<2?0:t<12?1:t<23?2:3
+ const p=s===1?(t-1)*10:s===2?(t-12)*10:success?100:null
+ if(success)ready=true
+ el('badge').textContent=idle?'待复制':failed?'校验失败':success?'两地一致':labels[s]
+ el('badge').className='status'+(failed?' bad':success?' ok':'')
+ el('available').textContent='最近可恢复版本 · '+(ready?'#052':'#051')
+ el('fresh').textContent=ready?'12 月 17 日 02:00　·　已全量核对':'12 月 16 日 02:00　·　落后 1 个版本'
+ el('restoreVersion').textContent='异地版本 '+(ready?'#052':'#051')
+ el('attempt').textContent=idle?'等待启动':'第 '+attempt+' 次尝试'
+ el('steps').replaceChildren(...labels.map((label,i)=>{
+  const node=document.createElement('div')
+  node.className=i<s||success?'done':i===s?(failed?'error':'active'):''
+  node.textContent=(i+1)+'　'+label
+  return node
+ }))
+ el('progressLabel').textContent=idle?'准备就绪':failed?'发现 1 项差异':success?'异地版本已发布':labels[s]
+ el('pct').textContent=p===null?'':p+'%'
+ if(p===null&&!idle)el('bar').removeAttribute('value')
+ else el('bar').value=p||0
+ el('bar').style.accentColor=failed?'#bd3b30':'#137970'
+ el('metric').textContent=idle?'源版本已固定，等待复制':s===0?'正在核对清单签名和存储空间':s===1?(8*p/100).toFixed(1)+' / 8 GiB　·　64 MiB/s　·　预计剩余 '+Math.ceil(128*(100-p)/100)+' 秒':s===2?(12480*p/100).toLocaleString('en-US')+' / 12,480 项已检查':success?'12,480 项一致　·　8 GiB 已验证':'校验通过，正在回读提交记录'
+ el('detail').className=failed?'bad':success?'ok':''
+ el('detail').textContent=failed?'合同/采购单.pdf 的 SHA-256 与源版本不符。异地版本 #052 未发布，已告警。重试仍将读取本地 #052。':success?'文件、目录、权限、属主和修改时间均与本地 #052 一致。现在可以从异地恢复。':''
+ el('retry').hidden=!failed
+}
+function simulate(fail,retry=false){
+ clearInterval(timer)
+ if(!retry){attempt=0;ready=false}
+ attempt++
+ el('out').textContent=''
+ let t=0
+ render(t,fail)
+ timer=setInterval(()=>{t++;render(t,fail);if(t===(fail?22:25))clearInterval(timer)},240)
+}
+el('play').onclick=()=>simulate(false)
+el('fail').onclick=()=>simulate(true)
+el('retry').onclick=()=>simulate(false,true)
+el('reset').onclick=()=>{clearInterval(timer);ready=false;attempt=0;el('out').textContent='';render(-1,false)}
+el('target').onchange=()=>el('out').textContent=''
+el('restore').onclick=()=>{
+ const partial=el('target').selectedIndex===2
+ const badge=document.createElement('span')
+ badge.className='status '+(partial?'warn':'ok')
+ badge.textContent=partial?'部分完成':'恢复成功'
+ el('out').replaceChildren(badge,document.createTextNode((ready?'#052':'#051')+' · '+(partial?'内容校验通过。采购单.pdf 的属主 UID 1001 在目标机无映射，保留为 UID 2001。':'合同目录的内容、权限、属主与修改时间已核对。')))
+}
+render(-1,false)
+</script>
+</html>

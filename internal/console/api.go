@@ -1,0 +1,549 @@
+package console
+
+import (
+	"alinkbackup/internal/backup"
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log"
+	"maps"
+	"mime"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+)
+
+//go:embed web/*
+var web embed.FS
+
+func send(w http.ResponseWriter, data any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(data)
+}
+func fail(w http.ResponseWriter, status int, msg string) { http.Error(w, msg, status) }
+func internal(w http.ResponseWriter, err error) {
+	log.Print(err)
+	fail(w, 500, "控制库操作失败")
+}
+func decode(w http.ResponseWriter, r *http.Request, dst any) bool {
+	return decodeLimit(w, r, dst, 8192)
+}
+func decodeLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) bool {
+	typ, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	dec.DisallowUnknownFields()
+	if typ != "application/json" || dec.Decode(dst) != nil || dec.Decode(new(any)) != io.EOF {
+		fail(w, 400, "请求格式无效")
+		return false
+	}
+	return true
+}
+
+type action struct {
+	InspectionDays         *int
+	Setup                  *jobSetup
+	Drill                  *drillPlan
+	Target, Origin         string
+	Recheck                bool
+	Policy                 *backup.Policy
+	Token                  string
+	Name, Host, Cron, Zone string
+	Enabled                bool
+}
+type problem string
+
+func (p problem) Error() string { return string(p) }
+
+func (c *Console) Handler() http.Handler {
+	mux := http.NewServeMux()
+	files, _ := fs.Sub(web, "web")
+	mux.Handle("GET /", http.FileServerFS(files))
+	mux.HandleFunc("POST /api/v1/sessions", c.login)
+	mux.HandleFunc("POST /api/v1/accounts/{op}", c.accountAction)
+	mux.HandleFunc("POST /api/v1/connections/{op}", c.connectionAction)
+	mux.HandleFunc("POST /api/v1/settings/{op}", c.settingsAction)
+	mux.HandleFunc("POST /api/v1/restores/{op}", c.delivery)
+	for _, pattern := range []string{
+		"GET /api/v1/jobs/{id}/lifecycle", "POST /api/v1/jobs/{id}/lifecycle/{op}",
+		"POST /api/v1/jobs/{id}/inspections/{op}", "POST /api/v1/replicas/{id}/inspections/{op}",
+		"POST /api/v1/jobs/{id}/drills/{op}",
+		"POST /api/v1/replicas/{id}/drills/{op}",
+		"POST /api/v1/notices/{id}/{op}",
+		"POST /api/v1/targets/{id}/register",
+		"POST /api/v1/jobs/preview", "PUT /api/v1/jobs/{id}/notifications",
+		"POST /api/v1/targets/{id}/probe", "POST /api/v1/jobs/{id}/replicas", "POST /api/v1/copies/{id}/{op}", "POST /api/v1/replicas/{id}/{op}",
+		"POST /api/v1/jobs/{id}/retention", "POST /api/v1/versions/{id}/{op}",
+		"GET /api/v1/me", "GET /api/v1/dashboard", "GET /api/v1/runs/{id}/events",
+		"DELETE /api/v1/sessions/current", "POST /api/v1/hosts", "POST /api/v1/hosts/{id}/probe",
+		"POST /api/v1/jobs", "PUT /api/v1/jobs/{id}", "POST /api/v1/jobs/{id}/runs", "POST /api/v1/runs/{id}/cancel",
+	} {
+		mux.HandleFunc(pattern, c.api)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
+		if site := r.Header.Get("Sec-Fetch-Site"); site == "cross-site" && strings.HasPrefix(r.URL.Path, "/api/") {
+			fail(w, 403, "拒绝跨站请求")
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func (c *Console) api(w http.ResponseWriter, r *http.Request) {
+	var in action
+	if r.Method == "POST" || r.Method == "PUT" {
+		if !decode(w, r, &in) {
+			return
+		}
+	}
+	c.mu.Lock()
+	s, ok := c.current(r)
+	if !ok {
+		c.mu.Unlock()
+		fail(w, 401, "请登录")
+		return
+	}
+	if r.Method != "GET" && r.Method != "HEAD" && r.Header.Get("X-CSRF-Token") != s.CSRF {
+		c.mu.Unlock()
+		fail(w, 403, "请求校验失败")
+		return
+	}
+	id := r.PathValue("id")
+	var out any = map[string]bool{"ok": true}
+	var err error
+	switch r.Pattern {
+	case "POST /api/v1/targets/{id}/probe", "POST /api/v1/targets/{id}/register":
+		c.mu.Unlock()
+		c.probeTarget(w, r, s, id, in)
+		return
+	case "GET /api/v1/jobs/{id}/lifecycle":
+		out, err = c.lifecycleView(s, id)
+	case "GET /api/v1/me":
+		out = s
+	case "DELETE /api/v1/sessions/current":
+		ck, _ := r.Cookie(cookieName)
+		delete(c.sessions, ck.Value)
+		http.SetCookie(w, cookie(r, "", -1))
+		err = audit(c.db, s.Name, "退出", "")
+	case "GET /api/v1/dashboard":
+		out, err = c.dashboard(s, r.URL.Query())
+	case "POST /api/v1/jobs/preview":
+		out, err = c.previewPlan(s, in, time.Now())
+	case "GET /api/v1/runs/{id}/events":
+		if !s.canRun() {
+			err = problem("无日志权限")
+			break
+		}
+		out, err = c.records("at message", "SELECT e.at,e.message FROM events e JOIN queue q ON q.id=e.run JOIN plans p ON p.id=q.job WHERE e.run=? AND (?='*' OR p.host=?) ORDER BY seq DESC LIMIT 300", id, s.Scope, s.Scope)
+	case "POST /api/v1/hosts/{id}/probe":
+		if s.Role != "admin" {
+			err = problem("仅管理员可检查来源")
+			break
+		}
+		c.mu.Unlock()
+		c.probe(w, r, s, id)
+		return
+	default:
+		var after func()
+		err = c.db.Transaction(func() error {
+			var e error
+			switch r.Pattern {
+			case "POST /api/v1/jobs/{id}/inspections/{op}", "POST /api/v1/replicas/{id}/inspections/{op}":
+				out, e = c.inspectionAction(s, id, r.PathValue("op"), in.InspectionDays, strings.HasPrefix(r.Pattern, "POST /api/v1/replicas/"))
+				after = c.notify
+			case "POST /api/v1/jobs/{id}/drills/{op}", "POST /api/v1/replicas/{id}/drills/{op}":
+				out, e = c.drillAction(s, id, r.PathValue("op"), in.Drill, strings.HasPrefix(r.Pattern, "POST /api/v1/replicas/"))
+				after = c.notify
+			case "POST /api/v1/notices/{id}/{op}":
+				e = c.noticeAction(s, id, r.PathValue("op"))
+			case "POST /api/v1/jobs/{id}/replicas":
+				out, e = c.newReplica(s, id, in)
+			case "POST /api/v1/copies/{id}/{op}":
+				e = c.copyAction(s, id, r.PathValue("op"), in)
+			case "POST /api/v1/replicas/{id}/{op}":
+				e = c.replicaAction(s, id, r.PathValue("op"))
+			case "POST /api/v1/jobs/{id}/lifecycle/{op}":
+				out, e = c.lifecycleAction(s, id, r.PathValue("op"), in)
+				after = c.notify
+			case "PUT /api/v1/jobs/{id}/notifications":
+				e = c.updateJobRoutes(s, id, in.Setup)
+				if e == nil {
+					e = c.recordPlan(s.Name, id, "更新任务通知")
+				}
+			case "POST /api/v1/jobs/{id}/retention":
+				out, after, e = c.retention(s, id, in)
+				if e == nil && in.Token != "" {
+					e = c.recordPlan(s.Name, id, "更新保留策略")
+				}
+			case "POST /api/v1/versions/{id}/{op}":
+				out, after, e = c.protect(s, id, r.PathValue("op"))
+			default:
+				out, after, e = c.change(s, r.Pattern, id, r.Header.Get("Idempotency-Key"), in)
+			}
+			return e
+		})
+		if err == nil && after != nil {
+			after()
+		}
+	}
+	c.mu.Unlock()
+	var bad problem
+	switch {
+	case err == nil:
+		send(w, out)
+	case errors.As(err, &bad):
+		fail(w, 403, bad.Error())
+	case errors.Is(err, errReportFilter), errors.Is(err, errPlan), errors.Is(err, errFilter), errors.Is(err, errLogFilter), errors.Is(err, errDrillPlan):
+		fail(w, 400, err.Error())
+	case errors.Is(err, backup.ErrPolicy):
+		fail(w, 409, err.Error())
+	case strings.Contains(err.Error(), "UNIQUE constraint"):
+		fail(w, 409, "名称或来源已登记")
+	default:
+		internal(w, err)
+	}
+}
+
+func (c *Console) probe(w http.ResponseWriter, r *http.Request, s session, id string) {
+	c.mu.Lock()
+	rows, err := c.db.Query("SELECT fingerprint FROM hosts WHERE id=?", id)
+	c.mu.Unlock()
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	if len(rows) == 0 {
+		fail(w, 404, "未登记来源")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	src, err := c.source(id, rows[0][0])
+	if err == nil {
+		err = c.store.Probe(ctx, src)
+	}
+	msg := "连接正常"
+	if err != nil {
+		msg = reason(err)
+	}
+	c.mu.Lock()
+	err = c.db.Transaction(func() error {
+		if err := c.db.Exec("UPDATE hosts SET probe=?,checked=unixepoch() WHERE id=?", msg, id); err != nil {
+			return err
+		}
+		return audit(c.db, s.Name, "检查来源 "+msg, id)
+	})
+	c.mu.Unlock()
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	send(w, map[string]string{"message": msg})
+}
+
+func (c *Console) change(s session, pattern, id, req string, in action) (any, func(), error) {
+	deny := func(msg string) (any, func(), error) { return nil, nil, problem(msg) }
+	if !s.canRun() {
+		return deny("无操作权限")
+	}
+	if pattern == "PUT /api/v1/jobs/{id}" || pattern == "POST /api/v1/jobs/{id}/runs" {
+		if err := c.requireActive(id); err != nil {
+			return nil, nil, err
+		}
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	valid := in.Name != "" && len(in.Name) <= 128 && !strings.ContainsAny(in.Name, "\r\n\x00")
+	var after func()
+	var actionName string
+	var err error
+	switch pattern {
+	case "POST /api/v1/hosts":
+		src, ok := c.sources[in.Host]
+		if s.Role != "admin" || !ok || !valid {
+			return deny("需要管理员权限、有效名称和已配置来源")
+		}
+		id = in.Host
+		err = c.db.Exec("INSERT INTO hosts(id,name,fingerprint) VALUES(?,?,?)", id, in.Name, fingerprint(src))
+		actionName = "登记主机"
+	case "POST /api/v1/jobs", "PUT /api/v1/jobs/{id}":
+		if !valid {
+			return deny("请填写有效任务名")
+		}
+		p, e := parsePlan(in.Cron, in.Zone)
+		if e != nil {
+			return nil, nil, e
+		}
+		next, e := p.next(time.Now())
+		if e != nil {
+			return nil, nil, e
+		}
+		if in.Setup != nil {
+			if id != "" {
+				return deny("请单独修改保留策略、副本和通知")
+			}
+			if _, e = c.previewPlan(s, in, time.Now()); e != nil {
+				return nil, nil, e
+			}
+		} else if in.Policy != nil {
+			return deny("请通过任务向导或保留策略页面设置保留规则")
+		}
+		if id == "" {
+			rows, e := c.db.Query("SELECT 1 FROM hosts WHERE id=?", in.Host)
+			if e != nil {
+				return nil, nil, e
+			}
+			if !s.allowed(in.Host) || len(rows) == 0 {
+				return deny("无权使用该来源")
+			}
+			id = token()
+			// Earlier clients can send Enabled=true even when creating a disabled plan.
+			if in.Setup == nil || !in.Enabled {
+				next = 0
+			}
+			err = c.db.Exec("INSERT INTO plans VALUES(?,?,?,?,?,?)", id, in.Name, in.Host, in.Cron, in.Zone, stamp(next))
+			replica := action{Target: in.Target, Token: in.Token, Recheck: in.Recheck}
+			if err == nil && in.Setup != nil {
+				replica.Cron = in.Setup.CopyCron
+				err = c.saveJobOptions(s, id, in)
+			}
+			if err == nil && in.Target != "" {
+				_, err = c.newReplica(s, id, replica)
+			}
+			actionName = "新建任务"
+			if next != 0 {
+				actionName = "新建并启用计划 " + in.Cron + " " + in.Zone
+				after = c.notify
+			}
+		} else {
+			if in.Target != "" {
+				return deny("请通过副本管理修改复制计划")
+			}
+			rows, e := c.db.Query("SELECT host FROM plans WHERE id=?", id)
+			if e != nil {
+				return nil, nil, e
+			}
+			if len(rows) == 0 || !s.allowed(rows[0][0]) || in.Host != rows[0][0] {
+				return deny("无权操作或任务来源已变化")
+			}
+			if !in.Enabled {
+				next = 0
+			}
+			err = c.db.Exec("UPDATE plans SET name=?,cron=?,zone=?,due=? WHERE id=?", in.Name, in.Cron, in.Zone, stamp(next), id)
+			actionName = "修改计划 " + in.Cron + " " + in.Zone
+			if !in.Enabled {
+				actionName = "停用计划"
+			}
+		}
+	case "POST /api/v1/jobs/{id}/runs":
+		rows, e := c.db.Query("SELECT host FROM plans WHERE id=?", id)
+		if e != nil {
+			return nil, nil, e
+		}
+		if len(rows) == 0 || !s.allowed(rows[0][0]) {
+			return deny("无权操作该任务")
+		}
+		if !key.MatchString(req) {
+			return deny("需要有效的 Idempotency-Key")
+		}
+		run, e := c.enqueue(id, s.Name, req)
+		return map[string]string{"id": run}, c.notify, e
+	case "POST /api/v1/runs/{id}/cancel":
+		rows, e := c.db.Query("SELECT q.state,q.phase,p.host FROM queue q JOIN plans p ON p.id=q.job WHERE q.id=?", id)
+		if e != nil {
+			return nil, nil, e
+		}
+		if len(rows) == 0 || !s.allowed(rows[0][2]) {
+			return deny("无权操作该运行")
+		}
+		switch rows[0][0] {
+		case "queued":
+			err = c.finish(id, "canceled", "排队时取消")
+		case "running":
+			if rows[0][1] == "发布" || c.cancel == nil {
+				return deny("已进入发布，无法取消")
+			}
+			err = c.db.Exec("UPDATE queue SET state='canceling',phase='正在取消' WHERE id=?", id)
+			after = c.cancel
+		default:
+			return deny("当前状态无法取消")
+		}
+		actionName = "请求取消"
+	default:
+		return deny("操作不支持")
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if pattern == "POST /api/v1/jobs" || pattern == "PUT /api/v1/jobs/{id}" {
+		if err = c.recordPlan(s.Name, id, actionName); err != nil {
+			return nil, nil, err
+		}
+	}
+	return map[string]string{"id": id}, after, audit(c.db, s.Name, actionName, id)
+}
+
+type record map[string]string
+
+func (c *Console) records(columns, query string, args ...string) ([]record, error) {
+	names := strings.Fields(columns)
+	rows, err := c.db.Query(query, args...)
+	records := make([]record, 0, len(rows))
+	for _, row := range rows {
+		m := record{}
+		for i, name := range names {
+			m[name] = row[i]
+		}
+		records = append(records, m)
+	}
+	return records, err
+}
+
+func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
+	if (q.Get("operations") == "1" || q.Get("events") == "1") && !s.canRun() {
+		return nil, problem("无运维监控或日志权限")
+	}
+	result := map[string]any{"me": s, "repo": c.store.Repo}
+	if q.Get("connections") == "1" {
+		if s.Role != "admin" {
+			return nil, problem("需要管理员权限")
+		}
+		kinds := map[string]string{}
+		for name, p := range c.profiles {
+			kinds[name] = p.Kind
+		}
+		result["profiles"] = kinds
+		result["connections"] = maps.Clone(c.connections)
+	}
+	capacity := c.store.Capacity()
+	result["capacity"] = capacity
+	if capacity.Pool.Status != "unknown" {
+		result["free"] = capacity.Pool.Free
+	}
+	var err error
+	get := func(field, names, sql string, args ...string) {
+		if err == nil {
+			result[field], err = c.records(names, sql, args...)
+		}
+	}
+	filter := " WHERE (?='*' OR p.host=?)"
+	if s.canRun() {
+		get("hosts", "id name probe checked fingerprint", "SELECT id,name,probe,checked,fingerprint FROM hosts WHERE (?='*' OR id=?) ORDER BY name", s.Scope, s.Scope)
+		if err != nil {
+			return nil, err
+		}
+		registered := map[string]bool{}
+		for _, h := range result["hosts"].([]record) {
+			src, ok := c.sources[h["id"]]
+			registered[h["id"]] = true
+			h["type"] = "本机目录"
+			if src.Host != "" {
+				h["type"] = "SSH"
+			}
+			if src.Export {
+				h["type"] += " · 导出批次"
+			}
+			if src.Database != nil {
+				h["type"] = src.Database.Engine + " · 在线逻辑导出"
+			}
+			if src.VM != "" {
+				h["type"] = "KVM · 关机导出包"
+			}
+			if src.Windows != "" {
+				h["type"] = "Windows · 静态文件批次"
+				if src.SMB != "" {
+					h["type"] = "Windows · 只读 SMB"
+				}
+			}
+			if !ok || fingerprint(src) != h["fingerprint"] {
+				h["probe"] = "来源配置变更"
+			}
+			delete(h, "fingerprint")
+		}
+		available := []string{}
+		if s.Role == "admin" {
+			for id := range c.sources {
+				if !registered[id] {
+					available = append(available, id)
+				}
+			}
+		}
+		sort.Strings(available)
+		result["available"] = available
+	}
+	get("jobs", "id name host cron zone due latest lastState lastDrill archived",
+		`SELECT p.id,p.name,p.host,p.cron,p.zone,p.due,
+  (SELECT data_time FROM runs JOIN snapshots USING(id) JOIN protection USING(id) WHERE job=p.id AND status='ready' AND id NOT IN (SELECT id FROM removals) ORDER BY runs.rowid DESC LIMIT 1),
+  (SELECT state FROM queue WHERE job=p.id ORDER BY rowid DESC LIMIT 1),
+  (SELECT max(ended) FROM drills WHERE job=p.id AND state='succeeded'),EXISTS(SELECT 1 FROM plan_archives WHERE job=p.id)
+  FROM plans p`+filter+" ORDER BY p.rowid DESC", s.Scope, s.Scope)
+	if s.Role != "restorer" {
+		get("runs", "id job name actor created started ended state phase",
+			"SELECT q.id,q.job,p.name,q.actor,q.created,q.started,q.ended,q.state,q.phase FROM queue q JOIN plans p ON p.id=q.job"+filter+" ORDER BY q.ended IS NULL DESC,q.rowid DESC LIMIT 200", s.Scope, s.Scope)
+	}
+	if err == nil {
+		result["versions"], result["nextVersion"], err = c.versions(s, q)
+	}
+	get("alarms", "job name kind message at", `SELECT a.job,coalesce(p.name,a.job),a.kind,a.message,a.at FROM (
+	 SELECT * FROM alarms UNION ALL
+	 SELECT job,'integrity',count(*)||' 个版本疑似损坏，已冻结清理',max(checked)
+	 FROM snapshots JOIN protection USING(id) JOIN runs USING(id) WHERE status='suspect' GROUP BY job
+	 ) a LEFT JOIN plans p ON p.id=a.job`+filter+" ORDER BY a.at DESC", s.Scope, s.Scope)
+	all := "0"
+	if s.Role == "admin" {
+		types := map[string]string{}
+		for id, r := range c.channels {
+			types[id] = r.Type
+		}
+		result["channels"] = types
+		get("jobRoutes", "job route", "SELECT job,route FROM job_routes ORDER BY job,route")
+		get("incidents", "id job kind opened ack", "SELECT i.id,coalesce(p.name,i.job),i.kind,i.opened,i.ack FROM incidents i LEFT JOIN plans p ON p.id=i.job WHERE i.closed IS NULL ORDER BY i.id DESC LIMIT 200")
+		get("outbox", "id route event job kind created state attempts due detail closed", `SELECT o.id,o.route,o.event,coalesce(p.name,i.job,'@system'),coalesce(i.kind,'test'),o.created,o.state,o.attempts,o.due,o.detail,i.closed
+		FROM outbox o LEFT JOIN incidents i ON i.id=o.incident LEFT JOIN plans p ON p.id=i.job
+		ORDER BY o.state='failed' DESC,o.rowid DESC LIMIT 200`)
+	}
+	if s.Role == "admin" || s.Role == "auditor" {
+		all = "1"
+	}
+	get("audit", "at actor action target", `SELECT at,actor,action,target FROM (
+	  SELECT at,actor,action,target FROM activity UNION ALL
+	  SELECT unixepoch(at),'@worker','已按保留策略清理',version FROM audit WHERE action='expire'
+	 ) WHERE ?='1' OR actor=? ORDER BY at DESC LIMIT 100`, all, s.Name)
+	if err == nil && s.Role != "restorer" {
+		err = c.copyView(s, result)
+	}
+	if err == nil {
+		err = c.deliveryView(s, result)
+	}
+	if err == nil && q.Get("reports") == "1" {
+		result["report"], err = c.report(s, q, time.Now())
+	}
+	if err == nil && q.Get("operations") == "1" {
+		err = c.operations(s, result, now())
+	}
+	if err == nil && q.Get("events") == "1" {
+		err = c.searchEvents(s, result, q)
+	}
+	if err == nil && q.Get("accounts") == "1" {
+		err = c.accountView(s, result)
+	}
+	if err == nil && q.Get("inspections") == "1" {
+		err = c.inspectionView(s, result, q.Get("job"))
+	}
+	if err == nil && q.Get("drills") == "1" {
+		err = c.drillView(s, result)
+	}
+	if err == nil && q.Get("settings") == "1" {
+		if s.Role != "admin" {
+			return nil, problem("仅管理员可读取系统配置")
+		}
+		result["settings"], err = c.settingsHistory()
+	}
+	return result, err
+}

@@ -1,0 +1,216 @@
+package console
+
+import (
+	"errors"
+	"math"
+	"net/url"
+	"strconv"
+	"time"
+)
+
+var errReportFilter = errors.New("请选择授权任务和有效日期，统计范围最多 366 天，截止日期不能晚于今天")
+var reportZone = time.FixedZone("UTC+8", 8*3600)
+
+type reportStats struct {
+	Success, Failed, Canceled, Interrupted int64
+	Bytes, UnknownSize, Covered            int64
+	Primary, Replica                       drillCounts
+}
+type drillCounts struct{ Success, Partial, Failed, Interrupted int64 }
+type reportRow struct {
+	ID, Label string
+	reportStats
+}
+type backupReport struct {
+	Start, End, Zone, Job string
+	At                    int64
+	Total                 reportStats
+	Daily, Jobs           []reportRow
+	Forecast              *capacityForecast `json:",omitempty"`
+}
+
+func (m *reportStats) add(kind, state string, count, size, unknown, covered int64) {
+	if kind == "backup" {
+		switch state {
+		case "succeeded":
+			m.Success += count
+			m.Bytes += size
+			m.UnknownSize += unknown
+			m.Covered += covered
+		case "failed":
+			m.Failed += count
+		case "canceled":
+			m.Canceled += count
+		case "interrupted":
+			m.Interrupted += count
+		}
+		return
+	}
+	d := &m.Primary
+	if kind == "replica" {
+		d = &m.Replica
+	}
+	switch state {
+	case "succeeded":
+		d.Success += count
+	case "partial":
+		d.Partial += count
+	case "failed":
+		d.Failed += count
+	case "interrupted":
+		d.Interrupted += count
+	}
+}
+
+// Keep the three event streams independent. Multiple verified targets for
+// one successful publication still count as one covered version.
+const reportQuery = `WITH selected AS (
+ SELECT id FROM plans WHERE (?1='*' OR host=?1) AND (?2='' OR id=?2)
+), events AS (
+ SELECT q.job,q.ended,'backup' kind,q.state,z.bytes,
+ CASE WHEN q.state='succeeded' THEN EXISTS(
+ SELECT 1 FROM copies c JOIN replicas r ON r.id=c.replica
+ WHERE c.origin=q.id AND r.job=q.job AND c.state='succeeded' AND c.checked>0) ELSE 0 END covered
+ FROM queue q JOIN selected p ON p.id=q.job LEFT JOIN report_sizes z ON z.id=q.id
+ WHERE q.ended>=?3 AND q.ended<?4
+ UNION ALL
+ SELECT d.job,d.ended,'primary',d.state,0,0 FROM drills d JOIN selected p ON p.id=d.job
+ WHERE d.ended>=?3 AND d.ended<?4
+ UNION ALL
+ SELECT r.job,d.ended,'replica',d.state,0,0 FROM replica_drills d JOIN replicas r ON r.id=d.replica JOIN selected p ON p.id=r.job
+ WHERE d.ended>=?3 AND d.ended<?4
+)
+SELECT job,date(ended,'unixepoch','+8 hours'),kind,state,count(*),coalesce(sum(bytes),0),sum(bytes IS NULL),sum(covered)
+FROM events GROUP BY 1,2,3,4`
+
+func (c *Console) report(s session, q url.Values, at time.Time) (backupReport, error) {
+	result := backupReport{At: at.Unix(), Zone: "UTC+08:00", Job: q.Get("reportJob"), Jobs: []reportRow{}}
+	if !s.canRun() && s.Role != "auditor" {
+		return result, problem("无统计报表权限")
+	}
+	today := at.In(reportZone).Format(time.DateOnly)
+	start, end := q.Get("reportStart"), q.Get("reportEnd")
+	if start == "" && end == "" {
+		start = at.In(reportZone).AddDate(0, 0, -6).Format(time.DateOnly)
+		end = today
+	}
+	from, e1 := time.ParseInLocation(time.DateOnly, start, reportZone)
+	through, e2 := time.ParseInLocation(time.DateOnly, end, reportZone)
+	if e1 != nil || e2 != nil || from.After(through) || through.Sub(from) > 365*24*time.Hour || end > today || from.Year() < 1970 || result.Job != "" && !key.MatchString(result.Job) {
+		return result, errReportFilter
+	}
+	result.Start, result.End = start, end
+	dates := map[string]int{}
+	for day := from; !day.After(through); day = day.AddDate(0, 0, 1) {
+		label := day.Format(time.DateOnly)
+		dates[label] = len(result.Daily)
+		result.Daily = append(result.Daily, reportRow{ID: label, Label: label})
+	}
+	jobs, err := c.db.Query("SELECT id,name FROM plans WHERE (?1='*' OR host=?1) AND (?2='' OR id=?2) ORDER BY name,id", s.Scope, result.Job)
+	if err != nil {
+		return result, err
+	}
+	if result.Job != "" && len(jobs) == 0 {
+		return result, errReportFilter
+	}
+	ids := map[string]int{}
+	for _, j := range jobs {
+		ids[j[0]] = len(result.Jobs)
+		result.Jobs = append(result.Jobs, reportRow{ID: j[0], Label: j[1]})
+	}
+	until := min(through.AddDate(0, 0, 1).Unix(), at.Unix()+1)
+	rows, err := c.db.Query(reportQuery, s.Scope, result.Job, stamp(from.Unix()), stamp(until))
+	if err != nil {
+		return result, err
+	}
+	for _, r := range rows {
+		job, ok := ids[r[0]]
+		day, valid := dates[r[1]]
+		if !ok || !valid {
+			return result, errors.New("统计记录范围不一致")
+		}
+		var n [4]int64
+		for i := range n {
+			n[i], err = strconv.ParseInt(r[4+i], 10, 64)
+			if err != nil {
+				return result, err
+			}
+		}
+		for _, m := range []*reportStats{&result.Total, &result.Jobs[job].reportStats, &result.Daily[day].reportStats} {
+			m.add(r[2], r[3], n[0], n[1], n[2], n[3])
+		}
+	}
+	if s.Scope == "*" && result.Job == "" {
+		samples, e := c.db.Query("SELECT at,pool_total,pool_free FROM volume_history WHERE at>=? AND at<=? ORDER BY at", stamp(result.At-7*86400), stamp(result.At))
+		if e != nil {
+			return result, e
+		}
+		f := poolForecast(samples, result.At)
+		result.Forecast = &f
+	}
+	return result, nil
+}
+
+type capacityForecast struct {
+	Samples     int
+	First, Last int64
+	Total, Free uint64
+	DailyGrowth float64
+	Days        *int
+	Status      string
+}
+
+// Fit used bytes against elapsed days for the latest contiguous span on
+// a volume of constant size. Never extrapolate through gaps or a resize.
+func poolForecast(rows [][]string, now int64) capacityForecast {
+	var f capacityForecast
+	var sumX, sumY, sumXX, sumXY, baseline float64
+	for _, r := range rows {
+		at, e1 := strconv.ParseInt(r[0], 10, 64)
+		total, e2 := strconv.ParseUint(r[1], 10, 64)
+		free, e3 := strconv.ParseUint(r[2], 10, 64)
+		valid := e1 == nil && e2 == nil && e3 == nil && total > 0 && free <= total
+		if !valid || total != f.Total || at <= f.Last || at-f.Last > 3*3600 {
+			f = capacityForecast{First: at}
+			sumX, sumY, sumXX, sumXY = 0, 0, 0, 0
+		}
+		if !valid {
+			continue
+		}
+		f.Last, f.Total, f.Free = at, total, free
+		if f.Samples == 0 {
+			baseline = float64(total - free)
+		}
+		f.Samples++
+		x, y := float64(at-f.First)/86400, float64(total-free)-baseline
+		sumX += x
+		sumY += y
+		sumXX += x * x
+		sumXY += x * y
+	}
+	switch {
+	case f.Samples == 0 || now-f.Last > 2*3600:
+		f.Status = "无近期有效采样"
+	case f.Free <= f.Total/20:
+		f.Status = "最近采样已达到 95%"
+		f.Days = new(int)
+	case f.Samples < 20 || f.Last-f.First < 86400:
+		f.Status = "连续采样不足"
+	default:
+		n := float64(f.Samples)
+		f.DailyGrowth = math.Round((n*sumXY - sumX*sumY) / (n*sumXX - sumX*sumX))
+		if f.DailyGrowth < 1 {
+			f.Status = "未观察到持续增长"
+			return f
+		}
+		days := math.Ceil(float64(f.Free-f.Total/20) / f.DailyGrowth)
+		if days > 365 {
+			f.Status = "预计超过一年"
+			return f
+		}
+		f.Status = "按近期趋势估算"
+		value := int(days)
+		f.Days = &value
+	}
+	return f
+}

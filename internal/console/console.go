@@ -1,0 +1,288 @@
+package console
+
+import (
+	"alinkbackup/internal/backup"
+	"alinkbackup/internal/catalog"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sync"
+	"time"
+)
+
+type Console struct {
+	profiles        map[string]profile
+	connections     map[string]connectionInput
+	profilePath     string
+	connecting      bool
+	settings        settingsVersion
+	transfers       transferGate
+	nextTrim        int64
+	opened          int64
+	sampledHour     int64
+	sampleError     bool
+	channels        map[string]channel
+	destinations    map[string]backup.Destination
+	targets         map[string]backup.Target
+	probes          map[string]backup.ProbeResult
+	probeTimes      map[string]int64
+	probing         map[string]bool
+	poolLabels      map[string]string
+	control         controlSettings
+	nextMaintenance time.Time
+	store           *backup.Store
+	db              *catalog.DB
+	sources         map[string]backup.Source
+	mu              sync.Mutex // Serializes control transactions, never held during rsync or HTTP writes.
+	sessions        map[string]session
+	attempts        map[string]attempt
+	hashing         chan struct{}
+	wake            chan struct{}
+	cancel          context.CancelFunc
+}
+
+var key = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+
+func token() string { var b [16]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
+
+func openDB(state string) (*catalog.DB, error) {
+	db, err := catalog.Open(filepath.Join(state, "catalog.db"), false)
+	if err != nil {
+		return nil, err
+	}
+	err = db.Transaction(func() error {
+		for _, q := range []string{
+			"CREATE TABLE IF NOT EXISTS accounts(name TEXT PRIMARY KEY,role TEXT,scope TEXT,salt TEXT,hash TEXT,revision TEXT)",
+			"CREATE TABLE IF NOT EXISTS web_connections(id TEXT PRIMARY KEY,body TEXT NOT NULL,fingerprint TEXT NOT NULL)",
+			"CREATE TABLE IF NOT EXISTS web_pools(name TEXT PRIMARY KEY, pool TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, label TEXT NOT NULL, ready INTEGER DEFAULT 0)",
+			"CREATE TABLE IF NOT EXISTS hosts(id TEXT PRIMARY KEY,name TEXT UNIQUE,fingerprint TEXT,probe TEXT DEFAULT '',checked INTEGER DEFAULT 0)",
+			"CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY,name TEXT UNIQUE,host TEXT REFERENCES hosts(id),cron TEXT,zone TEXT,due INTEGER)",
+			"CREATE TABLE IF NOT EXISTS inspection_plans(job TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,replica TEXT NOT NULL,days INTEGER NOT NULL,PRIMARY KEY(job,replica))",
+			"CREATE TABLE IF NOT EXISTS inspections(id TEXT PRIMARY KEY,job TEXT NOT NULL,origin TEXT NOT NULL,replica TEXT NOT NULL,target TEXT NOT NULL,digest TEXT NOT NULL,bytes INTEGER NOT NULL,reason TEXT NOT NULL,started INTEGER NOT NULL,ended INTEGER,state TEXT NOT NULL DEFAULT 'running',phase TEXT NOT NULL DEFAULT '核对版本身份',done INTEGER NOT NULL DEFAULT 0)",
+			"CREATE INDEX IF NOT EXISTS inspection_blocked ON inspections(origin,ended) WHERE replica='' AND state='blocked'",
+			"CREATE INDEX IF NOT EXISTS inspection_history ON inspections(job,started)",
+			"CREATE TABLE IF NOT EXISTS plan_archives(job TEXT PRIMARY KEY REFERENCES plans(id),at INTEGER NOT NULL)",
+			"CREATE TABLE IF NOT EXISTS plan_changes(seq INTEGER PRIMARY KEY,job TEXT NOT NULL,actor TEXT NOT NULL,at INTEGER NOT NULL,action TEXT NOT NULL,body TEXT NOT NULL)",
+			"CREATE INDEX IF NOT EXISTS changes_by_job ON plan_changes(job,seq)",
+			"CREATE TRIGGER IF NOT EXISTS archived_run BEFORE INSERT ON runs WHEN NEW.state='running' AND EXISTS(SELECT 1 FROM plan_archives WHERE job=NEW.job) BEGIN SELECT RAISE(ABORT,'任务已归档'); END",
+			"CREATE TABLE IF NOT EXISTS drill_plans(job TEXT PRIMARY KEY REFERENCES plans(id),days INTEGER NOT NULL,samples INTEGER NOT NULL,mib INTEGER NOT NULL,due INTEGER NOT NULL)",
+			"CREATE TABLE IF NOT EXISTS drills(id TEXT PRIMARY KEY,job TEXT NOT NULL REFERENCES plans(id),actor TEXT NOT NULL,created INTEGER NOT NULL,samples INTEGER NOT NULL,mib INTEGER NOT NULL,state TEXT NOT NULL,phase TEXT NOT NULL,version TEXT,started INTEGER,ended INTEGER,elapsed INTEGER,report TEXT)",
+			"CREATE UNIQUE INDEX IF NOT EXISTS drill_active ON drills(job) WHERE state IN ('queued','running')",
+			"CREATE INDEX IF NOT EXISTS drill_history ON drills(job,state,ended)",
+			"CREATE TABLE IF NOT EXISTS replica_drill_plans(replica TEXT PRIMARY KEY REFERENCES replicas(id),days INTEGER NOT NULL,samples INTEGER NOT NULL,mib INTEGER NOT NULL,due INTEGER NOT NULL)",
+			"CREATE TABLE IF NOT EXISTS replica_drills(id TEXT PRIMARY KEY,replica TEXT NOT NULL REFERENCES replicas(id),actor TEXT NOT NULL,created INTEGER NOT NULL,samples INTEGER NOT NULL,mib INTEGER NOT NULL,state TEXT NOT NULL,phase TEXT NOT NULL,version TEXT,started INTEGER,ended INTEGER,elapsed INTEGER,report TEXT)",
+			"CREATE UNIQUE INDEX IF NOT EXISTS replica_drill_active ON replica_drills(replica) WHERE state IN ('queued','running')",
+			"CREATE INDEX IF NOT EXISTS replica_drill_history ON replica_drills(replica,state,ended)",
+			"CREATE TABLE IF NOT EXISTS queue(id TEXT PRIMARY KEY,job TEXT REFERENCES plans(id),actor TEXT,created INTEGER,started INTEGER,ended INTEGER,state TEXT,phase TEXT)",
+			"CREATE TABLE IF NOT EXISTS report_sizes(id TEXT PRIMARY KEY,bytes INTEGER NOT NULL)",
+			"CREATE TRIGGER IF NOT EXISTS capture_report_size AFTER INSERT ON snapshots BEGIN INSERT OR IGNORE INTO report_sizes(id,bytes) VALUES(NEW.id,NEW.bytes); END",
+			"INSERT OR IGNORE INTO report_sizes(id,bytes) SELECT id,bytes FROM snapshots",
+			"CREATE INDEX IF NOT EXISTS report_copies ON copies(origin,state,checked)",
+			"CREATE TABLE IF NOT EXISTS backup_retries(run TEXT PRIMARY KEY REFERENCES queue(id),origin TEXT NOT NULL,attempt INTEGER NOT NULL,due INTEGER NOT NULL)",
+			"CREATE UNIQUE INDEX IF NOT EXISTS one_active ON queue(job) WHERE state IN ('queued','running','canceling')",
+			"CREATE TABLE IF NOT EXISTS requests(actor TEXT,job TEXT,key TEXT,run TEXT REFERENCES queue(id),PRIMARY KEY(actor,job,key))",
+			"CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,run TEXT REFERENCES queue(id),at INTEGER,message TEXT)",
+			"CREATE INDEX IF NOT EXISTS event_run ON events(run,seq)",
+			"CREATE INDEX IF NOT EXISTS queue_ended ON queue(ended)",
+			"CREATE INDEX IF NOT EXISTS queue_job ON queue(job)",
+			"CREATE TABLE IF NOT EXISTS volume_history(hour INTEGER PRIMARY KEY,at INTEGER NOT NULL,pool_total TEXT,pool_free TEXT,control_total TEXT,control_free TEXT)",
+			"CREATE TABLE IF NOT EXISTS activity(seq INTEGER PRIMARY KEY,at INTEGER,actor TEXT,action TEXT,target TEXT)",
+			"CREATE TABLE IF NOT EXISTS runtime_settings(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,actor TEXT NOT NULL,body TEXT NOT NULL,origin INTEGER NOT NULL)",
+		} {
+			if err := db.Exec(q); err != nil {
+				return err
+			}
+		}
+		return noticeSchema(db)
+	})
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func audit(db *catalog.DB, actor, action, target string) error {
+	return db.Exec("INSERT INTO activity(at,actor,action,target) VALUES(unixepoch(),?,?,?)", actor, action, target)
+}
+
+func loadSources(path string) (map[string]backup.Source, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var sources map[string]backup.Source
+	dec := json.NewDecoder(f)
+	dec.DisallowUnknownFields()
+	if dec.Decode(&sources) != nil || dec.Decode(new(any)) != io.EOF || len(sources) == 0 {
+		return nil, errors.New("来源配置应为非空 JSON 对象")
+	}
+	for id, s := range sources {
+		if err := s.ValidateVM(); err != nil {
+			return nil, err
+		}
+		if err := s.ValidateWindows(); err != nil {
+			return nil, err
+		}
+		if !key.MatchString(id) {
+			return nil, errors.New("来源标识无效")
+		}
+		if s.Database != nil {
+			if err := s.Database.Validate(); err != nil {
+				return nil, err
+			}
+			if s.Local != "" || s.Host != "" || s.User != "" || s.KnownHosts != "" || s.Identity != "" || s.Port != 0 || s.Export {
+				return nil, backup.ErrDBConfig
+			}
+		} else if s.Local != "" {
+			if !filepath.IsAbs(s.Local) || s.Host != "" || s.User != "" || s.Identity != "" || s.KnownHosts != "" {
+				return nil, fmt.Errorf("本地来源 %s 配置无效", id)
+			}
+		} else if s.Host == "" || s.User == "" || s.Identity == "" || s.KnownHosts == "" || s.Port < 1 || s.Port > 65535 {
+			return nil, fmt.Errorf("SSH 来源 %s 配置不完整", id)
+		}
+	}
+	return sources, nil
+}
+
+func DatabaseSource(path, id string) (backup.Source, error) {
+	sources, err := loadSources(path)
+	if err != nil {
+		return backup.Source{}, err
+	}
+	src := sources[id]
+	if src.Database == nil {
+		return backup.Source{}, errors.New("请指定已配置的在线数据库来源")
+	}
+	return src, nil
+}
+
+func fingerprint(src backup.Source) string {
+	data, _ := json.Marshal(src)
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func (c *Console) source(id, fprint string) (backup.Source, error) {
+	c.mu.Lock()
+	src, ok := c.sources[id]
+	c.mu.Unlock()
+	if !ok || fingerprint(src) != fprint {
+		return src, errors.New("来源已移除或变更，请登记新来源")
+	}
+	if src.Local != "" {
+		real, err := filepath.EvalSymlinks(src.Local)
+		if err != nil || real != filepath.Clean(src.Local) {
+			return src, errors.New("本地源目录不可用或含符号链接")
+		}
+	}
+	return src, nil
+}
+
+// CheckConfig does not reconcile the queue, create accounts or start a listener.
+func CheckConfig(store *backup.Store, path, targets, destinations, dir, key string) error {
+	return CheckServeConfig(store, "", path, targets, destinations, dir, key, "")
+}
+func CheckServeConfig(store *backup.Store, state, path, targets, destinations, dir, key, profiles string) error {
+	sources, err := loadSources(path)
+	if err != nil {
+		return err
+	}
+	c := &Console{store: store, sources: sources}
+	if state != "" {
+		c.db, err = catalog.Open(filepath.Join(state, "catalog.db"), false)
+		if err != nil {
+			return err
+		}
+		defer c.db.Close()
+	}
+	if err = c.ConfigureControl(dir, key, path); err != nil {
+		return err
+	}
+	if err = c.ConfigureStorage(targets, profiles); err != nil {
+		return err
+	}
+	for id, src := range sources {
+		if _, err = c.source(id, fingerprint(src)); err != nil {
+			return err
+		}
+		if err = store.ValidateSource(src); err != nil {
+			return err
+		}
+	}
+	return c.ConfigureDestinations(destinations)
+}
+
+func Open(ctx context.Context, state, path string, store *backup.Store) (*Console, error) {
+	sources, err := loadSources(path)
+	if err != nil {
+		return nil, err
+	}
+	if err = store.Reconcile(ctx); err != nil {
+		return nil, err
+	}
+	db, err := openDB(state)
+	if err != nil {
+		return nil, err
+	}
+	c := &Console{db: db, store: store, sources: sources, sessions: map[string]session{}, attempts: map[string]attempt{}, hashing: make(chan struct{}, 2), wake: make(chan struct{}, 1)}
+	// Recover after an interrupted worker, including a crash between publication and UI update.
+	err = db.Transaction(func() error {
+		var e error
+		if c.settings, e = c.loadSettings(); e != nil {
+			return e
+		}
+		if e = c.db.Exec("UPDATE inspections SET state='interrupted',phase='服务中断，未确认结果',ended=unixepoch() WHERE state='running'"); e != nil {
+			return e
+		}
+		if e = c.recoverDrills(); e != nil {
+			return e
+		}
+		if err := db.Exec("UPDATE deliveries SET state='interrupted',phase='服务中断，核对目标后处理' WHERE state IN ('running','previewing','downloading','reverting','preview')"); err != nil {
+			return err
+		}
+		if err := db.Exec("UPDATE copies SET state='queued',phase='重启后重新核对' WHERE state='running'"); err != nil {
+			return err
+		}
+		rows, err := db.Query("SELECT q.id,q.state,coalesce(r.state,'') FROM queue q LEFT JOIN runs r USING(id) WHERE q.state IN ('running','canceling')")
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			state, msg := "failed", "服务中断，未发布版本"
+			if r[2] == "succeeded" {
+				state, msg = "succeeded", "重启核对完成，版本已发布"
+			} else if r[1] == "canceling" {
+				state, msg = "canceled", "已取消"
+			}
+			if err := c.finish(r[0], state, msg); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	c.opened = now()
+	return c, nil
+}
+
+func (c *Console) Close() { c.db.Close() }
+func (c *Console) notify() {
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+func stamp(n int64) string { return fmt.Sprint(n) }
+func now() int64           { return time.Now().Unix() }

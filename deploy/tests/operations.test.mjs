@@ -1,0 +1,355 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import vm from "node:vm";
+
+function consoleUI(){
+ const nodes=new Map();
+ function element(selector){
+  if(!nodes.has(selector))nodes.set(selector,{dataset:{},replaceChildren(){this.innerHTML=""},elements:{namedItem(){return {}}}});
+  return nodes.get(selector);
+ }
+ const ctx=vm.createContext({URLSearchParams,Blob,document:{querySelector:element,addEventListener(){}},fetch:()=>new Promise(()=>{}),clearTimeout(){},AbortSignal});
+ const run=s=>vm.runInContext(s,ctx);
+ for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","lifecycle","inspections","reports","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
+ run(`data={me:{Role:"admin",Name:"owner"},runs:[],versions:[],jobs:[{id:"first",name:"<demo>",host:"files",due:"0"}],replicas:[],alarms:[],
+ operations:{at:2000000,completed:[],failedCopies:[],runs:[{state:"succeeded",count:"3"},{state:"failed",count:"1"},{state:"canceled",count:"2"}],
+ trend:[{at:"1999999",poolTotal:"100",poolFree:"5",controlTotal:"0",controlFree:"0"}],config:{version:"preview"},controlBackup:[]}}`);
+ return {run,html:()=>element("#body").innerHTML,nav:()=>element("nav").innerHTML};
+}
+test("drill scheduling, reports and role boundaries",()=>{
+ const {run,html,nav}=consoleUI();
+ run('page="drills";data.drillPlans=[{job:"first",days:"0",mib:"256",samples:"5"}];data.drills=[{id:"a1",job:"first",name:"<demo>",actor:"admin",state:"succeeded",report:JSON.stringify({Selected:3,Restored:3,Bytes:10}),ended:"11",elapsed:"65"}];render()');
+ assert.equal(run("historyPath()"),"dashboard?drills=1");
+ assert.match(html(),/设置计划/);
+ assert.match(html(),/查看报告/);
+ assert.match(html(),/3 \/ 3 个文件/);
+ assert.match(html(),/65 ms/);
+ assert.match(html(),/&lt;demo&gt;/);
+ run('data.me.Role="operator";render()');
+ assert.doesNotMatch(html(),/设置计划/);
+ assert.match(html(),/立即演练/);
+ run('data.me.Role="auditor";render()');
+ assert.doesNotMatch(html(),/立即演练/);
+ assert.match(html(),/查看报告/);
+ run('data.me.Role="restorer";render()');
+ assert.doesNotMatch(nav(),/恢复演练/);
+});
+test("drill report download preserves the version and numeric verification results",async()=>{
+ const {run}=consoleUI();
+ run(`let downloaded,filename,revoked;
+  const URL={createObjectURL(blob){downloaded=blob;return "blob:drill"},revokeObjectURL(url){revoked=url}};
+  function setTimeout(fn){fn()}
+  dialog.showModal=()=>{};
+  document.createElement=()=>({click(){filename=this.download}});
+  const report={Digest:"abc",Selected:3,Restored:3,Bytes:12,Warnings:0,VerifyMS:110,RestoreMS:45};
+  showDrillReport({id:"d17",name:"<example>",version:"snapshot17",state:"succeeded",report:JSON.stringify(report)});
+  $("#saveDrill").onclick();`);
+ assert.equal(run("filename"),"drill-d17.json");
+ assert.equal(run("revoked"),"blob:drill");
+ assert.equal(run("downloaded.type"),"application/json");
+ const saved=JSON.parse(await run("downloaded.text()"));
+ assert.equal(saved.scope,"primary-file-sample");
+ assert.equal(saved.version,"snapshot17");
+ assert.equal(saved.report.Restored,3);
+ assert.equal(saved.report.RestoreMS,45);
+ assert.equal(saved.algorithm,"SHA-256");
+});
+test("replica drills use their own routes, status and report",async()=>{
+ const {run,html}=consoleUI();
+ run(`page="drills";
+  data.jobs[0].lastDrill="1735000000";
+  data.drillPlans=[{job:"first",days:"0"},{job:"first",replica:"rep1",target:"vault",days:"7",mib:"256",samples:"5"}];
+  data.drills=[{id:"r1",replica:"rep1",target:"vault",name:"demo",state:"succeeded",report:"{}",ended:"1"}];
+  render();`);
+ assert.match(html(),/副本 · vault/);
+ assert.match(html(),/drill-run" data-id="replicas\/rep1"/);
+ assert.match(html(),/drill-plan" data-id="jobs\/first"/);
+ run(`let route,downloaded;api=async path=>{route=path};refresh=async()=>{};toast=()=>{};
+  function confirm(){return true}
+  const URL={createObjectURL(blob){downloaded=blob;return "blob:test"},revokeObjectURL(){}};
+  function setTimeout(fn){fn()}
+  dialog.showModal=()=>{};
+  document.createElement=()=>({click(){}});`);
+ await run('drillCommand("drill-run","replicas/rep1")');
+ assert.equal(run("route"),"replicas/rep1/drills/run");
+ await run('drillCommand("drill-report","r1")');
+ run('$("#saveDrill").onclick()');
+ const saved=JSON.parse(await run("downloaded.text()"));
+ assert.equal(saved.scope,"replica-file-sample");
+ assert.equal(saved.target,"vault");
+});
+test("runtime settings show differences, rollback and admin-only controls",()=>{
+ const {run,html,nav}=consoleUI();
+ run('page="settings";const values={Concurrency:2,RsyncKiB:0,CopyKiB:2048,BackupHours:6,CopyHours:12,EventDays:0};data.settings=[{ID:3,Origin:1,Values:values,Actor:"boss"},{ID:2,Values:{...values,Concurrency:1,EventDays:30},Actor:"staff"},{ID:1,Values:values,Actor:"@system"}];render()');
+ assert.equal(run("historyPath()"),"dashboard?settings=1");
+ assert.match(html(),/各一项/);
+ assert.match(html(),/2048 KiB/);
+ assert.match(html(),/不按天清理/);
+ assert.match(html(),/settings-revert" data-id="2"/);
+ assert.doesNotMatch(html(),/settings-revert" data-id="[13]"/);
+ run('data.me.Role="operator";render()');
+ assert.doesNotMatch(nav(),/系统配置/);
+ assert.doesNotMatch(html(),/预览回退/);
+});
+test("account actions stay separate from personal sessions",()=>{
+ const {run,html}=consoleUI();
+ run('page="accounts";data.accounts=[{name:"owner",role:"admin",scope:"*"},{name:"oncall",role:"operator",scope:"web"},{name:"prior",role:"disabled",scope:""}];data.sessions=[{Name:"owner",Ref:"current",Current:true},{Name:"oncall",Ref:"different"}];render()');
+ assert.equal(run("historyPath()"),"dashboard?accounts=1");
+ assert.match(html(),/account-enable" data-id="prior"/);
+ assert.match(html(),/account-disable" data-id="oncall"/);
+ assert.match(html(),/account-revoke" data-id="different"/);
+ assert.doesNotMatch(html(),/account-disable" data-id="owner"|account-revoke" data-id="current"/);
+ run('data.me.Role="restorer";data.sessions.pop();delete data.accounts;render()');
+ assert.match(html(),/修改密码/);
+ assert.doesNotMatch(html(),/账号管理|新增账号|oncall|结束会话<\/button>/);
+});
+test("health checks, success denominator, unavailable samples, safe display",()=>{
+ const {run,html,nav}=consoleUI();
+ run('page="operations";render()');
+ assert.match(html(),/75\.0%/);
+ assert.match(html(),/需处理/);
+ assert.match(html(),/暂无有效采样/);
+ assert.match(html(),/class="critical"/);
+ assert.match(html(),/系统配置/);
+ assert.match(html(),/&lt;demo&gt;/);
+ run('data.operations.runs=[];data.operations.config=null;data.me.Role="operator";render()');
+ assert.doesNotMatch(html(),/NaN|系统配置/);
+ assert.match(nav(),/运维中心/);
+ run('data.me.Role="auditor";render()');
+ assert.doesNotMatch(nav(),/运维中心|日志查询/);
+});
+test("filters and paging stay independent across event and version pages",()=>{
+ const {run,html}=consoleUI();
+ run('page="events";eventQuery="job=first";eventCursors.push("88");data.nextEvent="38";data.events=[{run:"a",message:"<b>message</b>"}];render()');
+ assert.match(html(),/上一页/);
+ assert.match(html(),/下一页/);
+ assert.match(html(),/&lt;b&gt;message/);
+ assert.equal(run("historyPath()"),"dashboard?job=first&events=1&before=88");
+ run('page="versions";render()');
+ assert.equal(run("historyPath()"),"dashboard?history=1&before=");
+});
+
+test("connection templates, fields and administrator navigation",()=>{
+ const {run,html,nav}=consoleUI();
+ run('page="connections";data.profiles={};render()');
+ assert.match(html(),/-profiles/);
+ run('data.profiles={linux:"local",remote:"s3"};data.connections={doc:{Name:"<demo>",ID:"doc",Profile:"linux",Path:"files"}};render()');
+ assert.equal(run("historyPath()"),"dashboard?connections=1");
+ assert.match(html(),/新增副本目标/);
+ assert.match(html(),/新增来源/);
+ assert.match(html(),/&lt;demo&gt;/);
+ assert.match(run('connectionFields("mysql")'),/DDLPaused/);
+ assert.doesNotMatch(run('connectionFields("postgresql")'),/DDLPaused/);
+ assert.match(run('connectionFields("windows")'),/Windows/);
+ assert.doesNotMatch(run('connectionFields("smb")+connectionFields("ssh")'),/name="Path"/);
+ run('data.me.Role="operator";render()');
+ assert.doesNotMatch(nav(),/业务配置/);
+});
+
+test("editing a tested connection requires another preview",async()=>{
+ const {run}=consoleUI();
+ await run(`(async()=>{
+  dialog.showModal=()=>{dialog.open=true};
+  dialog.close=()=>{dialog.open=false};
+  data.profiles={orders:"mysql"};
+  const form=$("#connectionForm"),btn={};
+  Object.assign(form,{isConnected:true,querySelector:()=>btn,querySelectorAll:()=>[]});
+  globalThis.FormData=class extends Map {constructor(){super([["Database","orders"],["DDLPaused","on"],["ReserveMiB","1024"]])}};
+  globalThis.requests=[];
+  api=async(path,method,payload)=>{requests.push({path,payload});return {message:"ok"}};
+  refresh=async()=>{};toast=()=>{};
+  connectionEditor("orders");
+  const submit=()=>form.onsubmit({preventDefault(){}});
+  await submit();form.oninput();await submit();await submit();
+ })()`);
+ assert.equal(run('requests.map(r=>r.path).join(",")'),"connections/preview,connections/preview,connections/save");
+ assert.equal(run("requests[0].payload.DDLPaused"),true);
+ assert.equal(run("requests[2].payload.ReserveMiB"),1024);
+ assert.equal(run("page"),"jobs");
+});
+
+test("wizard restricts admin options and omits stale choices",()=>{
+ const {run}=consoleUI();
+ assert.equal(run('wizardSteps([],true,[],{}).length'),5);
+ assert.equal(run('wizardSteps([],false,[],{}).length'),3);
+ assert.doesNotMatch(run('wizardSteps([],false,[],{}).flat().join("")'),/副本|自动清理|渠道/);
+ assert.match(run('routeFields({hook:"webhook"},["old"])'),/渠道已移除/);
+ assert.throws(()=>run('selectedRoutes({get:()=>"selected",getAll:()=>[]})'),/至少选择/);
+ run(`const entries=new Map(Object.entries({Name:"  档案  ",Host:"files",Zone:"Asia/Shanghai",Cron:"0 2 * * *",Enabled:"no",RouteMode:"local",CopyCron:"0 5 * * *",Recheck:"yes",Target:"",...retainDefaults}));
+  const payload=wizardPayload(entries,true,[])`);
+ assert.equal(run('payload.Name'),"档案");
+ assert.equal(run('payload.Enabled'),false);
+ assert.equal(run('payload.Policy.Enabled'),false);
+ assert.equal(run('payload.Policy.Recent'),7);
+ assert.equal(run('payload.Setup.Routes.length'),0);
+ assert.equal(run('payload.Setup.CopyCron'),undefined);
+ assert.equal(run('payload.Recheck'),undefined);
+ assert.equal(run('wizardPayload(entries,false,[]).Policy'),undefined);
+});
+test("wizard back, re-preview, confirm and copy schedule",async()=>{
+ const {run}=consoleUI();
+ await run(`(async()=>{
+  data.hosts=[{name:"<docs>",id:"files",type:"SSH"}];
+  data.targets=[{label:"<vault>",id:"vault",pool:"token",selectable:"true",status:"正常"}];
+  data.channels={ops:"email"};
+  dialog.showModal=()=>{dialog.open=true};dialog.close=()=>{dialog.open=false};
+  const form=$("#jobWizard"),btn={},items=Array.from({length:5},()=>({classList:{toggle(){}},querySelectorAll(){return []}}));
+  Object.assign(form,{isConnected:true,querySelectorAll:()=>items,querySelector:s=>s==="button.primary"?btn:{},
+   elements:{Host:{value:"files"},Preset:{},Cron:{},Target:{},RouteMode:{}}});
+  const values={Name:"档案",Host:"files",Zone:"Asia/Shanghai",Cron:"0 2 * * *",Enabled:"yes",Cleanup:"yes",RouteMode:"selected",CopyCron:"0 5 * * *",Recheck:"yes",Target:"vault",...retainDefaults};
+  globalThis.FormData=class extends Map{constructor(){super(Object.entries(values))}getAll(){return ["ops"]}};
+  globalThis.calls=[];
+  api=async(path,method,payload)=>{
+   calls.push({path,payload});
+   return {times:["main"],copyTimes:["copy"],capacity:{Control:{},Pool:{Free:1024}},repo:"local"};
+  };
+  refresh=async()=>{};toast=()=>{};
+  jobWizard();
+  const submit=()=>form.onsubmit({preventDefault(){}});
+  await submit();await submit();await submit();await submit();
+  globalThis.reviewText=items[4].innerHTML;
+  $("#wizardBack").onclick();values.CopyCron="0 6 * * *";await submit();await submit();
+ })()`);
+ assert.match(run('reviewText'),/&lt;vault&gt;/);
+ assert.match(run('reviewText'),/&lt;docs&gt;/);
+ assert.match(run('reviewText'),/copy/);
+ assert.equal(run('calls.map(x=>x.path).join(",")'),"jobs/preview,jobs/preview,jobs");
+ assert.equal(run("calls[0].payload.Setup.CopyCron"),"0 5 * * *");
+ assert.equal(run("calls[2].payload.Setup.CopyCron"),"0 6 * * *");
+ assert.equal(run("calls[2].payload.Token"),"token");
+ assert.equal(run("calls[2].payload.Setup.Routes[0]"),"ops");
+ assert.equal(run("calls[2].payload.Policy.Enabled"),true);
+ assert.equal(run("calls[2].payload.Enabled"),true);
+ assert.equal(run("calls[1].payload===calls[2].payload"),true);
+});
+
+test("archived plans retain recovery and hide new backups",()=>{
+ const {run,html}=consoleUI();
+ run('data.jobs[0].archived="1";page="jobs";render()');
+ assert.match(html(),/已归档/);
+ assert.match(html(),/查看版本/);
+ assert.match(html(),/任务管理/);
+ assert.doesNotMatch(html(),/立即备份|编辑计划|保留策略/);
+ run('data.me.Role="operator";render()');
+ assert.doesNotMatch(html(),/任务管理/);
+ run('data.jobs[0].archived="0";render()');
+ assert.match(html(),/立即备份/);
+ assert.match(html(),/任务管理/);
+});
+test("lifecycle controls depend on role, activity and deletion eligibility",()=>{
+ const {run}=consoleUI();
+ run('const view={Config:{Name:"<name>",Host:"web",Cron:"0 2 * * *",Zone:"UTC",Policy:retainDefaults,Enabled:true},Busy:true};');
+ assert.match(run('managementHTML(view,false)'),/暂停计划/);
+ assert.doesNotMatch(run('managementHTML(view,false)'),/克隆|配置变更|删除/);
+ assert.doesNotMatch(run('managementHTML(view,true)'),/value="archive"/);
+ run('view.Busy=false;view.History=[{actor:"<owner>",action:"启用",body:JSON.stringify(view.Config)}]');
+ assert.match(run('managementHTML(view,true)'),/value="archive"/);
+ assert.match(run('managementHTML(view,true)'),/&lt;owner&gt;/);
+ assert.match(run('managementHTML(view,true)'),/&lt;name&gt;/);
+ run('view.Config.Archived=true');
+ assert.match(run('managementHTML(view,true)'),/解除归档/);
+ assert.doesNotMatch(run('managementHTML(view,true)'),/value="delete"/);
+ run('view.CanDelete=true');
+ assert.match(run('managementHTML(view,true)'),/value="delete"/);
+});
+
+test("job filters separate archives from tasks needing their first backup",()=>{
+ const {run,html}=consoleUI();
+ run('page="jobs";data.jobs.push({id:"arch",name:"已封存样例",archived:"1",due:"0"},{id:"daily",name:"每日计划",due:"42",latest:"42"});focusList="unprotected";render()');
+ assert.match(html(),/暂无可用版本 · 1/);
+ assert.match(html(),/&lt;demo&gt;/);
+ assert.doesNotMatch(html(),/已封存样例|每日计划/);
+ run('focusList="archived";render()');
+ assert.match(html(),/已封存样例/);
+ assert.doesNotMatch(html(),/立即备份/);
+ run('focusList="scheduled";render()');
+ assert.match(html(),/每日计划/);
+ assert.doesNotMatch(html(),/已封存样例/);
+});
+
+test("restore selection requires explicit scope and preserves paths across pages",()=>{
+ const {run}=consoleUI();
+ assert.throws(()=>run("restoreSelection(new Set(),false)"),/勾选/);
+ assert.equal(run("JSON.stringify(restoreSelection(new Set(),true))"),"{}");
+ assert.equal(run('restoreSelection(new Set(["docs/a","other/file","docs/a"]),false).Paths.join(",")'),"docs/a,other/file");
+ assert.throws(()=>run("restoreSelection(new Set(Array.from({length:101},(_,i)=>String(i))),false)"),/100/);
+ assert.match(run('selectionSummary(["<img>"])'),/&lt;img&gt;/);
+});
+test("manifest entries show changes, skip links and prevent deleted-file selection",()=>{
+ const {run}=consoleUI();
+ const rows=run('fileRows([{Path:"docs/<demo>",Kind:"file",Bytes:2,Change:"content",Modified:0},{Path:"docs/f",Kind:"dir",Change:"added",Modified:0}],new Set(["docs/<demo>"]),true)');
+ assert.match(rows,/内容变化/);
+ assert.match(rows,/docs\/&lt;demo&gt;/);
+ assert.match(rows,/checked/);
+ assert.match(rows,/data-open="1"/);
+ assert.match(rows,/data-download="0"/);
+ const gone=run('fileRows([{Path:"gone",Kind:"file",Change:"deleted",Modified:0},{Path:"old",Kind:"link",Modified:0}],new Set(),true)');
+ assert.match(gone,/已删除/);
+ assert.doesNotMatch(gone,/data-pick|data-open|data-download/);
+});
+
+test("inspection roles, filtering, progress and incident controls",()=>{
+ const {run,html,nav}=consoleUI();
+ run(`page="inspections";inspectionJob="first";
+ data.inspectionPlans=[{job:"first",name:"<demo>",days:"30",enabled:"1",total:"2",pending:"1",bytes:"100",failed:"1"}];
+ data.inspectionIssues=[{job:"first",name:"<demo>",origin:"abc",message:"<issue>",enabled:"1"}];
+ data.inspections=[{job:"first",name:"<demo>",origin:"abc",state:"running",done:"50",bytes:"100",phase:"读回"}];render()`);
+ assert.equal(run("historyPath()"),"dashboard?inspections=1&job=first");
+ assert.match(html(),/全量巡检/);
+ assert.match(html(),/调整周期/);
+ assert.match(html(),/50%/);
+ assert.match(html(),/重新校验/);
+ assert.match(html(),/&lt;issue&gt;/);
+ run('data.me.Role="operator";render()');
+ assert.doesNotMatch(html(),/调整周期/);
+ run('data.me.Role="auditor";render()');
+ assert.doesNotMatch(html(),/data-do="inspection-run"|data-do="verify"/);
+ run('data.me.Role="restorer";render()');
+ assert.doesNotMatch(nav(),/完整性巡检/);
+});
+
+test("inspection reports export metadata with final status",async()=>{
+ const {run}=consoleUI();
+ run(`let saved;
+ const URL={createObjectURL(blob){saved=blob;return "blob:report"},revokeObjectURL(){}};
+ function setTimeout(fn){fn()}
+ dialog.showModal=()=>{};
+ document.createElement=()=>({click(){}});
+ inspectionReport({id:"i1",name:"docs",origin:"abc",target:"vault",state:"failed",digest:"digest",started:"10",ended:"20",bytes:"1024"});
+ $("#inspectionDownload").onclick()`);
+ const report=JSON.parse(await run("saved.text()"));
+ assert.equal(report.state,"failed");
+ assert.equal(report.elapsedSeconds,10);
+ assert.equal(report.digest,"digest");
+ assert.equal(report.location,"副本 · vault");
+});
+
+test("reports scope, totals, forecast and manual refresh selection",()=>{
+ const {run,html,nav}=consoleUI();
+ run(`const drill={Success:1,Partial:1,Failed:0,Interrupted:0};
+ const summary={Success:3,Failed:1,Canceled:1,Interrupted:0,UnknownSize:0,Covered:2,Bytes:1000,Primary:drill,Replica:drill};
+ data.report={Start:"2026-01-01",End:"2026-01-01",Zone:"UTC+08:00",At:123,Job:"",Daily:[{Label:"2026-01-01",...summary}],Jobs:[{Label:"<demo>",ID:"first",...summary}],Total:summary,Forecast:{Samples:25,First:1,Last:86401,Free:200,Total:1000,DailyGrowth:50,Days:3,Status:"正常"}};
+ page="reports";render()`);
+ assert.match(html(),/75.0%/);
+ assert.match(html(),/66.7%/);
+ assert.match(html(),/约 3 天/);
+ assert.match(html(),/&lt;demo&gt;/);
+ assert.equal(run("reportRate(0,0)"),"—");
+ assert.equal(run('reportQuery="reportJob=first";historyPath()'),"dashboard?reports=1&reportJob=first");
+ run('data.me.Role="auditor";render()');
+ assert.match(nav(),/统计报表/);
+ run('data.me.Role="restorer";render()');
+ assert.doesNotMatch(nav(),/统计报表/);
+});
+test("CSV encodes names safely and keeps numeric report fields",()=>{
+ const {run}=consoleUI();
+ const csv=run(`(()=>{
+ const d={Success:1,Partial:0,Failed:0,Interrupted:0};
+ const x={...d,Canceled:0,UnknownSize:0,Covered:1,Bytes:500,Primary:d,Replica:d};
+ return reportCSV({Start:"2026-02-01",End:"2026-02-01",Zone:"UTC+08:00",Daily:[],Jobs:[{Label:'=test,"x"',...x}],Total:x});
+ })()`);
+ assert.equal(csv.charCodeAt(0),0xfeff);
+ assert.ok(csv.includes(`"'=test,""x"""`));
+ assert.ok(csv.includes('"500","0","1","100.0%"'));
+});

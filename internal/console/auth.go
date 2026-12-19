@@ -1,0 +1,180 @@
+package console
+
+import (
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"net"
+	"net/http"
+	"time"
+
+	"golang.org/x/crypto/argon2"
+)
+
+type session struct {
+	Name, Role, Scope, CSRF string
+	revision                string
+	ref                     string
+	expiry                  time.Time
+}
+type attempt struct {
+	count int
+	until time.Time
+}
+
+func (s session) canRun() bool           { return s.Role == "admin" || s.Role == "operator" }
+func (s session) allowed(id string) bool { return s.Scope == "*" || s.Scope == id }
+func hash(password, salt string) string {
+	return hex.EncodeToString(argon2.IDKey([]byte(password), []byte(salt), 3, 64*1024, 2, 32))
+}
+
+func Account(state, name, role, scope, password string) error {
+	if !key.MatchString(name) {
+		return errors.New("账号名无效")
+	}
+	switch role {
+	case "admin", "auditor":
+		scope = "*"
+	case "operator", "restorer":
+		if scope != "*" && !key.MatchString(scope) {
+			return errors.New("请指定 -scope 来源标识或 *")
+		}
+	case "disabled":
+	default:
+		return errors.New("角色无效")
+	}
+	salt, digest := token(), ""
+	if role != "disabled" {
+		if len(password) < 12 || len(password) > 256 {
+			return errors.New("密码长度须为 12 到 256 字节")
+		}
+		digest = hash(password, salt)
+	}
+	db, err := openDB(state)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return db.Transaction(func() error {
+		if err := db.Exec("INSERT OR REPLACE INTO accounts VALUES(?,?,?,?,?,?)", name, role, scope, salt, digest, token()); err != nil {
+			return err
+		}
+		return audit(db, "@cli", "设置账号 "+role+" "+scope, name)
+	})
+}
+
+const cookieName = "alink_session"
+const sessionLife = 8 * time.Hour
+
+func cookie(r *http.Request, value string, age int) *http.Cookie {
+	return &http.Cookie{Name: cookieName, Value: value, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode, MaxAge: age}
+}
+
+func (c *Console) login(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Name, Password string }
+	if !decode(w, r, &in) {
+		return
+	}
+	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	select {
+	case c.hashing <- struct{}{}:
+		defer func() { <-c.hashing }()
+	default:
+		fail(w, 429, "请稍后重试")
+		return
+	}
+	c.mu.Lock()
+	t := time.Now()
+	for k, a := range c.attempts {
+		if !t.Before(a.until) {
+			delete(c.attempts, k)
+		}
+	}
+	for k, s := range c.sessions {
+		if !t.Before(s.expiry) {
+			delete(c.sessions, k)
+		}
+	}
+	a := c.attempts[ip]
+	if a.count >= 8 || len(c.sessions) >= 2048 {
+		c.mu.Unlock()
+		fail(w, 429, "请求过多，请稍后重试")
+		return
+	}
+	if a.count == 0 {
+		a.until = t.Add(time.Minute)
+	}
+	a.count++
+	c.attempts[ip] = a
+	if !key.MatchString(in.Name) {
+		in.Name = "@invalid"
+	}
+	rows, err := c.db.Query("SELECT role,scope,salt,hash,revision FROM accounts WHERE name=? AND role!='disabled'", in.Name)
+	c.mu.Unlock()
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	row := []string{"", "", token(), "", ""}
+	if len(rows) > 0 {
+		row = rows[0]
+	}
+	valid := subtle.ConstantTimeCompare([]byte(hash(in.Password, row[2])), []byte(row[3])) == 1
+	c.mu.Lock()
+	if !valid {
+		err = audit(c.db, in.Name, "登录失败", "")
+		c.mu.Unlock()
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		fail(w, 401, "账号或密码错误")
+		return
+	}
+	// A password or role may have changed while the password was being checked.
+	current, err := c.db.Query("SELECT 1 FROM accounts WHERE name=? AND revision=? AND role!='disabled'", in.Name, row[4])
+	if err != nil || len(current) == 0 {
+		c.mu.Unlock()
+		if err != nil {
+			internal(w, err)
+		} else {
+			fail(w, 401, "账号已变更，请重新登录")
+		}
+		return
+	}
+	sid := token()
+	s := session{Name: in.Name, Role: row[0], Scope: row[1], CSRF: token(), revision: row[4], ref: token(), expiry: t.Add(sessionLife)}
+	err = audit(c.db, s.Name, "登录", "")
+	if err == nil {
+		delete(c.attempts, ip)
+		if old, e := r.Cookie(cookieName); e == nil {
+			delete(c.sessions, old.Value)
+		}
+		c.sessions[sid] = s
+	}
+	c.mu.Unlock()
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	http.SetCookie(w, cookie(r, sid, int(sessionLife.Seconds())))
+	send(w, s)
+}
+
+// Called under mu. Recheck the persisted revision on every request, including log refreshes.
+func (c *Console) current(r *http.Request) (session, bool) {
+	ck, err := r.Cookie(cookieName)
+	if err != nil {
+		return session{}, false
+	}
+	s, ok := c.sessions[ck.Value]
+	if !ok {
+		return session{}, false
+	}
+	rows, err := c.db.Query("SELECT 1 FROM accounts WHERE name=? AND revision=?", s.Name, s.revision)
+	if err != nil || len(rows) == 0 || !time.Now().Before(s.expiry) {
+		delete(c.sessions, ck.Value)
+		return session{}, false
+	}
+	return s, true
+}

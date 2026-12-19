@@ -1,0 +1,8 @@
+{
+  "Name": "standby",
+  "Trust": "/etc/alinkbackup/trust.json",
+  "Root": "/srv/alink/recovered",
+  "Work": "/srv/alink/restore-work",
+  "Replace": false,
+  "Owners": false
+}

@@ -1,0 +1,351 @@
+package console
+
+import (
+	"alinkbackup/internal/backup"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+)
+
+func (c *Console) ConfigureDestinations(path string) error {
+	if path == "" {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	dec := json.NewDecoder(f)
+	dec.DisallowUnknownFields()
+	var ds map[string]backup.Destination
+	if dec.Decode(&ds) != nil || dec.Decode(new(any)) != io.EOF || len(ds) == 0 {
+		return errors.New("恢复目标配置无效")
+	}
+	for name, d := range ds {
+		if !key.MatchString(name) || len(d.Allow) == 0 {
+			return errors.New("恢复目标缺少名称或账号授权")
+		}
+		if err = c.store.ValidateDestination(d); err != nil {
+			return err
+		}
+		if d.Isolated && (d.Original != "" || len(d.Replace) > 0) {
+			return errors.New("隔离目标不能作为原机或覆盖目标")
+		}
+		if d.Original != "" {
+			src, ok := c.sources[d.Original]
+			if !ok || src.Database != nil || src.Windows != "" || src.VM != "" || src.Local != d.Root || src.Host != d.Host || src.Host != "" && (src.Port != d.Port || src.KnownHosts != d.KnownHosts) {
+				return errors.New("原机与来源身份不一致")
+			}
+		}
+		if d.Host != "" {
+			for _, s := range c.sources {
+				if s.Identity == d.Identity {
+					return errors.New("恢复必须使用独立 SSH 身份")
+				}
+			}
+		} else {
+			for otherName, other := range ds {
+				if name == otherName || other.Host != "" {
+					continue
+				}
+				for _, path := range []string{other.Root, other.Work} {
+					if err = (backup.Target{Driver: "local", Root: path}).CheckPaths(d.Root, d.Work); err != nil {
+						return errors.New("不同恢复目标的根目录和工作目录必须互相隔离")
+					}
+				}
+			}
+			for _, t := range c.targets {
+				if err = t.CheckPaths(d.Root, d.Work); err != nil {
+					return err
+				}
+			}
+			for id, s := range c.sources {
+				if s.Local == "" {
+					continue
+				}
+				t := backup.Target{Driver: "local", Root: s.Local}
+				if err = t.CheckPaths(d.Work); err != nil {
+					return err
+				}
+				if d.Original == "" || (id != d.Original && s.Local != d.Root) {
+					if err = t.CheckPaths(d.Root); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	c.destinations = ds
+	return nil
+}
+func configDigest(d backup.Destination) string {
+	raw, _ := json.Marshal(d)
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
+}
+
+func (c *Console) deliveryView(s session, out map[string]any) error {
+	if s.Role != "restorer" && s.Role != "admin" {
+		return nil
+	}
+	ds := []record{}
+	for name, d := range c.destinations {
+		if !slices.Contains(d.Allow, s.Name) || d.Original != "" && !s.allowed(d.Original) {
+			continue
+		}
+		kind := "指定服务器"
+		if d.Isolated {
+			kind = "隔离目录"
+		} else if d.Original != "" {
+			kind = "原服务器"
+		}
+		ds = append(ds, record{"id": name, "type": kind, "original": d.Original, "replace": fmt.Sprint(slices.Contains(d.Replace, s.Name)), "owners": fmt.Sprint(d.Owners)})
+	}
+	out["destinations"] = ds
+	rows, err := c.records("id origin target state phase result created policy", `SELECT id,origin,target,state,phase,result,created,json_extract(request,'$.Policy') FROM deliveries WHERE actor=? AND (?='*' OR host=?) AND target<>'' ORDER BY rowid DESC LIMIT 100`, s.Name, s.Scope, s.Scope)
+	out["deliveries"] = rows
+	return err
+}
+
+type deliveryInput struct {
+	Paths                                      json.RawMessage
+	Dir, Compare                               string
+	Version, Target, Policy, Path, Confirm, ID string
+	Offset                                     int
+}
+
+func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backup.Delivery, d backup.Destination, err error) {
+	denied := problem("无恢复权限或计划已失效")
+	if s.Role != "admin" && s.Role != "restorer" {
+		return q, d, denied
+	}
+	if op != "explore" && (in.Dir != "" || in.Compare != "") || op != "preview" && in.Paths != nil || in.Offset < 0 {
+		return q, d, problem("恢复参数无效")
+	}
+	err = c.db.Transaction(func() error {
+		var host string
+		state := "previewing"
+		switch op {
+		case "preview", "download", "browse", "explore":
+			rows, err := c.db.Query(`SELECT p.host,p.id,b.digest,h.fingerprint FROM snapshots b JOIN runs r ON r.id=b.id JOIN plans p ON p.id=r.job JOIN hosts h ON h.id=p.host WHERE b.id=? AND b.status='ready' AND b.id NOT IN (SELECT id FROM removals)`, in.Version)
+			if err != nil {
+				return err
+			}
+			if len(rows) != 1 || !s.allowed(rows[0][0]) {
+				return denied
+			}
+			host = rows[0][0]
+			if in.Policy == "" {
+				in.Policy = "skip"
+			}
+			q = backup.Delivery{ID: token(), Actor: s.Name, Version: in.Version, Job: rows[0][1], Digest: rows[0][2], Target: in.Target, Path: in.Path, Policy: in.Policy, Expires: now() + 600}
+			if op == "preview" {
+				if in.Paths != nil && (json.Unmarshal(in.Paths, &q.Paths) != nil || len(q.Paths) == 0) || !q.ValidSelection() {
+					return problem("请选择 1 到 100 个有效的相对路径")
+				}
+			}
+			d = c.destinations[q.Target]
+			if op == "download" || op == "browse" || op == "explore" {
+				if op == "download" && in.Path == "" || in.Target != "" {
+					return denied
+				}
+				if s.Role == "admin" {
+					allowed := false
+					for _, dest := range c.destinations {
+						if slices.Contains(dest.Allow, s.Name) && (dest.Original == "" || dest.Original == host) {
+							allowed = true
+						}
+					}
+					if !allowed {
+						return denied
+					}
+				}
+				if op == "browse" || op == "explore" {
+					return nil
+				}
+				state = "downloading"
+			} else if d.Original != "" && (host != d.Original || fingerprint(c.sources[host]) != rows[0][3]) {
+				return denied
+			}
+		case "apply", "rollback":
+			rows, err := c.db.Query("SELECT request,state,host,config FROM deliveries WHERE id=? AND actor=?", in.ID, s.Name)
+			if err != nil {
+				return err
+			}
+			if len(rows) != 1 || json.Unmarshal([]byte(rows[0][0]), &q) != nil || !s.allowed(rows[0][2]) {
+				return denied
+			}
+			d = c.destinations[q.Target]
+			if configDigest(d) != rows[0][3] {
+				return denied
+			}
+			if op == "apply" {
+				if rows[0][1] != "preview" || q.Expires <= now() {
+					return denied
+				}
+				active, err := c.db.Query("SELECT 1 FROM snapshots WHERE id=? AND status='ready' AND digest=? AND id NOT IN(SELECT id FROM removals)", q.Version, q.Digest)
+				if err != nil {
+					return err
+				}
+				if len(active) != 1 {
+					return denied
+				}
+				state = "running"
+			} else {
+				if q.Policy != "replace" || !slices.Contains([]string{"succeeded", "partial", "interrupted", "failed"}, rows[0][1]) || q.Before == "" {
+					return denied
+				}
+				q.Expires = now() + 600
+				state = "reverting"
+			}
+			if q.Policy == "replace" && in.Confirm != q.Target {
+				return problem("覆盖或回退需要输入完整目标名称")
+			}
+		default:
+			return denied
+		}
+		if op != "download" && (!slices.Contains(d.Allow, s.Name) || q.Policy == "replace" && !slices.Contains(d.Replace, s.Name) || !slices.Contains([]string{"skip", "replace", "rename"}, q.Policy)) {
+			return denied
+		}
+		q.Operation = op
+		raw, _ := json.Marshal(q)
+		if state == "previewing" || state == "downloading" {
+			if err := c.db.Exec("INSERT INTO deliveries(id,origin,actor,host,target,config,request,state) VALUES(?,?,?,?,?,?,?,?)", q.ID, q.Version, s.Name, host, q.Target, configDigest(d), string(raw), state); err != nil {
+				return err
+			}
+		} else if err := c.db.Exec("UPDATE deliveries SET state=?,phase='',result='',request=? WHERE id=?", state, string(raw), q.ID); err != nil {
+			return err
+		}
+		return audit(c.db, s.Name, "恢复 "+op+" "+q.Target+" "+q.Policy, q.ID+" "+q.Version)
+	})
+	return
+}
+
+func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
+	var in deliveryInput
+	limit := int64(8192)
+	if r.PathValue("op") == "preview" {
+		limit = 128 << 10
+	}
+	if !decodeLimit(w, r, &in, limit) {
+		return
+	}
+	c.mu.Lock()
+	s, ok := c.current(r)
+	if !ok || r.Header.Get("X-CSRF-Token") != s.CSRF {
+		c.mu.Unlock()
+		fail(w, 403, "请重新登录")
+		return
+	}
+	q, d, err := c.beginDelivery(s, in, r.PathValue("op"))
+	var base *backup.Delivery
+	var choices []record
+	if err == nil && r.PathValue("op") == "explore" {
+		const available = ` FROM snapshots b JOIN runs r USING(id) JOIN protection p USING(id) WHERE r.job=? AND b.status='ready' AND b.id NOT IN(SELECT id FROM removals)`
+		if in.Compare != "" {
+			var rows [][]string
+			rows, err = c.db.Query("SELECT b.digest"+available+" AND b.id=?", q.Job, in.Compare)
+			if err == nil {
+				if len(rows) != 1 || in.Compare == q.Version {
+					err = problem("请选择同一任务的另一个可用版本")
+				} else {
+					base = &backup.Delivery{Version: in.Compare, Job: q.Job, Digest: rows[0][0]}
+				}
+			}
+		} else if in.Offset == 0 && in.Dir == "" && in.Path == "" {
+			choices, err = c.records("id time", "SELECT b.id,p.data_time"+available+" AND b.id<>? ORDER BY p.data_time DESC,b.id DESC LIMIT 100", q.Job, q.Version)
+		}
+	}
+	c.mu.Unlock()
+	if err != nil {
+		var bad problem
+		if errors.As(err, &bad) {
+			fail(w, 403, err.Error())
+		} else {
+			internal(w, err)
+		}
+		return
+	}
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(6 * time.Hour))
+	if r.PathValue("op") == "explore" {
+		page, e := c.store.Explore(q, base, in.Dir, in.Offset)
+		if e != nil {
+			fail(w, 409, "无法读取签名清单，请检查目录与版本状态")
+			return
+		}
+		send(w, struct {
+			backup.FilePage
+			Versions []record
+		}{page, choices})
+		return
+	}
+	if r.PathValue("op") == "browse" {
+		names, e := c.store.Browse(q, in.Offset)
+		if e != nil {
+			fail(w, 409, "读取签名清单失败")
+			return
+		}
+		send(w, names)
+		return
+	}
+	report := backup.DeliveryReport{}
+	downloading := q.Operation == "download"
+	sent := false
+	if downloading {
+		f, e := c.store.Download(r.Context(), q)
+		err = e
+		if e == nil {
+			defer f.Close()
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(q.Path)}))
+			sent = true
+			_, err = io.Copy(w, f)
+			report.State = "succeeded"
+		}
+	} else {
+		report, err = c.store.Deliver(r.Context(), d, q, func(msg string) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			_ = c.db.Exec("UPDATE deliveries SET phase=? WHERE id=?", msg, q.ID)
+		})
+	}
+	if err != nil {
+		report.State = "failed"
+		report.Error = err.Error()
+	} else if q.Operation == "rollback" {
+		report.State = "reverted"
+	} else if q.Operation == "preview" {
+		q.Before = report.Before
+		q.Expires = now() + 600
+	}
+	payload, _ := json.Marshal(report)
+	raw, _ := json.Marshal(q)
+	c.mu.Lock()
+	dbErr := c.db.Transaction(func() error {
+		if e := c.db.Exec("UPDATE deliveries SET request=?,state=?,phase=?,result=? WHERE id=?", string(raw), report.State, report.Error, string(payload), q.ID); e != nil {
+			return e
+		}
+		return audit(c.db, s.Name, "恢复 "+q.Operation+" "+report.State, q.ID+" "+q.Version)
+	})
+	c.mu.Unlock()
+	if sent {
+		return
+	}
+	if dbErr != nil {
+		internal(w, dbErr)
+		return
+	}
+	if err != nil {
+		fail(w, 409, report.Error)
+		return
+	}
+	send(w, map[string]any{"id": q.ID, "expires": q.Expires, "report": report})
+}

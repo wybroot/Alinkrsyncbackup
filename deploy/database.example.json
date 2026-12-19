@@ -1,0 +1,27 @@
+{
+  "orders-mysql": {
+    "Database": {
+      "Engine": "mysql",
+      "Host": "mysql.example",
+      "Port": 3306,
+      "Name": "orders",
+      "User": "backup",
+      "Credentials": "/etc/alinkbackup/mysql.cnf",
+      "CA": "/etc/alinkbackup/mysql-ca.pem",
+      "DDLPaused": false,
+      "ReserveMiB": 1024
+    }
+  },
+  "orders-pg": {
+    "Database": {
+      "Engine": "postgresql",
+      "Host": "pg.example",
+      "Port": 5432,
+      "Name": "orders",
+      "User": "backup",
+      "Credentials": "/etc/alinkbackup/pgpass",
+      "CA": "/etc/alinkbackup/pg-ca.pem",
+      "ReserveMiB": 1024
+    }
+  }
+}

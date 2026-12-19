@@ -1,0 +1,23 @@
+[Unit]
+Description=AlinkRsyncBackup console
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/var/lib/alinkbackup /srv/alink
+
+[Service]
+Type=simple
+User=alinkbackup
+Group=alinkbackup
+UMask=0077
+ExecStart=/opt/alinkbackup/alinkbackup serve -state /var/lib/alinkbackup -sources /etc/alinkbackup/sources.json -destinations /etc/alinkbackup/destinations.json
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=120
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/alinkbackup /srv/alink
+
+[Install]
+WantedBy=multi-user.target

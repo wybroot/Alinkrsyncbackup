@@ -1,0 +1,224 @@
+package backup
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func archiveTarget(t *testing.T, s *Store) Target {
+	t.Helper()
+	dest := Target{Driver: "local", Root: t.TempDir()}
+	report, err := dest.Probe(t.Context(), true, s.Pool)
+	must(t, err)
+	dest.ID = report.ID
+	return dest
+}
+
+func TestIndependentArchive(t *testing.T) {
+	s, src := setup(t)
+	target := archiveTarget(t, s)
+	data := bytes.Repeat([]byte("abc"), partSize/3+9)
+	must(t, os.WriteFile(filepath.Join(src, "合同"), data, 0640))
+	must(t, os.Mkdir(filepath.Join(src, "empty"), 0750))
+	must(t, os.Symlink("keep", filepath.Join(src, "link")))
+	must(t, os.WriteFile(filepath.Join(src, "zero"), nil, 0600))
+	v := save(t, s, src)
+	must(t, os.WriteFile(filepath.Join(src, "keep"), []byte("business B"), 0600))
+	save(t, s, src)
+	must(t, os.RemoveAll(src))
+	var stages []string
+	_, err := s.Replicate(t.Context(), target, v.ID, func(p CopyProgress) { stages = append(stages, p.Phase) })
+	must(t, err)
+	if stages[0] != "读取源版本" || stages[len(stages)-1] != "发布" {
+		t.Fatal(stages)
+	}
+	_, err = s.Replicate(t.Context(), target, v.ID, nil)
+	must(t, err)
+	files, err := os.ReadDir(target.Root)
+	must(t, err)
+	if len(files) != 5 {
+		t.Fatal("expected marker, commit, index, two parts", files)
+	}
+	trust := filepath.Join(t.TempDir(), "trusted")
+	dataCfg, err := os.ReadFile(filepath.Join(s.state, "config.json"))
+	must(t, err)
+	must(t, os.WriteFile(trust, dataCfg, 0600))
+	s.Close()
+	must(t, os.Rename(s.Pool, s.Pool+".offline"))
+	must(t, os.Rename(s.state, s.state+".offline"))
+	dest := filepath.Join(t.TempDir(), "restore")
+	report, err := target.ReadArchive(t.Context(), trust, v.ID, dest, false)
+	must(t, err)
+	if report.(RestoreResult).State != "succeeded" {
+		t.Fatal(report)
+	}
+	for name, want := range map[string][]byte{"keep": []byte("keep"), "合同": data, "link": []byte("keep"), "zero": {}} {
+		got, err := os.ReadFile(filepath.Join(dest, name))
+		must(t, err)
+		if !bytes.Equal(got, want) {
+			t.Fatal("bad restore", name)
+		}
+	}
+	entries, err := scan(t.Context(), dest, false)
+	must(t, err)
+	manifestData, err := manifest(entries)
+	must(t, err)
+	if digest(manifestData) != v.Digest {
+		t.Fatal("metadata mismatch")
+	}
+	for _, f := range files {
+		if strings.HasSuffix(f.Name(), ".bin") {
+			must(t, os.WriteFile(filepath.Join(target.Root, f.Name()), []byte("bad"), 0600))
+			break
+		}
+	}
+	broken := filepath.Join(t.TempDir(), "out")
+	if _, err = target.ReadArchive(t.Context(), trust, v.ID, broken, false); err == nil {
+		t.Fatal("corrupt archive accepted")
+	}
+	if _, err = os.Lstat(broken); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("partial restore visible")
+	}
+}
+
+type faulty struct {
+	objects
+	change          func(*archiveIndex)
+	breakData, lost bool
+}
+
+func (f faulty) get(key string, limit int64) ([]byte, error) {
+	data, err := f.objects.get(key, limit)
+	if err == nil && f.change != nil && strings.HasSuffix(key, ".index") {
+		var idx archiveIndex
+		if err = json.Unmarshal(data, &idx); err != nil {
+			return nil, err
+		}
+		f.change(&idx)
+		return json.Marshal(idx)
+	}
+	if err == nil && f.breakData && strings.HasSuffix(key, ".bin") {
+		data[0] ^= 1
+	}
+	return data, err
+}
+func (f faulty) put(key string, b []byte) error {
+	err := f.objects.put(key, b)
+	if f.lost && strings.HasSuffix(key, ".commit") && err == nil {
+		return io.ErrUnexpectedEOF
+	}
+	return err
+}
+func TestRejectMismatchBeforePublication(t *testing.T) {
+	s, src := setup(t)
+	target := archiveTarget(t, s)
+	prev := save(t, s, src)
+	_, err := s.Replicate(t.Context(), target, prev.ID, nil)
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(src, "keep"), []byte("A2"), 0600))
+	v := save(t, s, src)
+	_, entries, err := s.Verify(t.Context(), v.ID)
+	must(t, err)
+	o, err := target.open(t.Context())
+	must(t, err)
+	defer o.close()
+	for reason, change := range map[string]func(*archiveIndex){
+		"缺失":   func(i *archiveIndex) { i.Files = nil },
+		"多余":   func(i *archiveIndex) { i.Files = append(i.Files, i.Files[0]) },
+		"权限":   func(i *archiveIndex) { i.Files[0].Mode ^= 1 },
+		"属主":   func(i *archiveIndex) { i.Files[0].UID++ },
+		"修改时间": func(i *archiveIndex) { i.Files[0].MtimeNS++ },
+		"类型":   func(i *archiveIndex) { i.Files[0].Mode = 0 },
+		"内容":   func(i *archiveIndex) { i.Files[0].SHA256 = "bad" },
+		"分卷":   nil,
+	} {
+		bad := faulty{objects: o, change: change, breakData: change == nil}
+		_, err = s.publishArchive(t.Context(), target, bad, ProbeResult{}, v, entries, nil)
+		if err == nil || !strings.Contains(err.Error(), reason) {
+			t.Fatal(reason, err)
+		}
+		if _, err = o.get(v.ID+".commit", 4096); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("mismatch published")
+		}
+	}
+	_, err = target.ReadArchive(t.Context(), filepath.Join(s.state, "config.json"), prev.ID, "", false)
+	must(t, err)
+	_, err = s.publishArchive(t.Context(), target, faulty{objects: o, lost: true}, ProbeResult{}, v, entries, nil)
+	must(t, err)
+	_, err = s.Replicate(t.Context(), target, v.ID, nil)
+	must(t, err)
+}
+
+func TestNASAndPoolIdentity(t *testing.T) {
+	s, _ := setup(t)
+	target := archiveTarget(t, s)
+	if err := s.CheckTarget(Target{Driver: "local", Root: filepath.Join(s.Pool, "nested")}); err == nil {
+		t.Fatal("nested pool")
+	}
+	target.ID = newID()
+	if _, err := target.Probe(t.Context(), false, s.Pool); err == nil {
+		t.Fatal("wrong marker")
+	}
+	target.Driver = "nas"
+	target.Mount = target.Root
+	target.Share = "host:/test"
+	if _, err := target.Probe(t.Context(), false, s.Pool); err == nil {
+		t.Fatal("silent local fallback")
+	}
+	for _, m := range []string{"nfs4 nas:/data", "cifs //nas/data"} {
+		info := "1 0 0:1 / /srv/volume rw - " + m + " rw"
+		if !matchesMount(info, "/srv/volume", strings.Fields(m)[1], "1") || matchesMount(info, "/srv/volume", "other", "1") || matchesMount(info, "/srv/volume", strings.Fields(m)[1], "2") {
+			t.Fatal(info)
+		}
+	}
+}
+
+func TestOpenSSHTransfer(t *testing.T) {
+	const server = "/usr/lib/openssh/sftp-server"
+	if _, err := os.Stat(server); err != nil {
+		t.Skip("no local SFTP subsystem")
+	}
+	s, src := setup(t)
+	target := Target{Driver: "sftp", Root: t.TempDir(), ID: newID()}
+	local := func(ctx context.Context) objects {
+		return &remoteObjects{ctx: ctx, target: target, args: []string{"-q", "-b", "-", "-D", server}}
+	}
+	o := local(t.Context())
+	must(t, o.put(marker, []byte(target.ID)))
+	if err := o.put(marker, []byte("bad")); err == nil {
+		t.Fatal("overwrote marker")
+	}
+	must(t, checkID(o, target.ID))
+	v := save(t, s, src)
+	_, entries, err := s.Verify(t.Context(), v.ID)
+	must(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	_, err = s.publishArchive(ctx, target, local(ctx), ProbeResult{}, v, entries, func(p CopyProgress) {
+		if p.Phase == "目标读回校验" {
+			cancel()
+		}
+	})
+	cancel()
+	if err == nil {
+		t.Fatal("interrupted upload reported success")
+	}
+	if _, err = o.get(v.ID+".commit", 4096); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	_, err = s.publishArchive(t.Context(), target, o, ProbeResult{}, v, entries, nil)
+	must(t, err)
+	parts, err := filepath.Glob(filepath.Join(target.Root, "*.bin"))
+	must(t, err)
+	if len(parts) != 1 {
+		t.Fatal("retry duplicated a completed part", parts)
+	}
+	_, err = s.publishArchive(t.Context(), target, o, ProbeResult{}, v, entries, nil)
+	must(t, err)
+}

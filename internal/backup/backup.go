@@ -1,0 +1,361 @@
+package backup
+
+import (
+	"alinkbackup/internal/winbatch"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+)
+
+type Item struct{ ID, Job, Started, State, Entries, Bytes, Error string }
+
+func (s *Store) List(job string) ([]Item, error) {
+	rows, err := s.db.Query("SELECT runs.id,job,started,CASE WHEN deleted>0 THEN 'expired' WHEN deleted=0 THEN 'deleting' ELSE coalesce(status,state) END,entries,bytes,error FROM runs LEFT JOIN snapshots USING(id) LEFT JOIN removals USING(id) WHERE (?='' OR job=?) ORDER BY runs.rowid DESC", job, job)
+	items := make([]Item, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, Item{r[0], r[1], r[2], r[3], r[4], r[5], r[6]})
+	}
+	return items, err
+}
+
+func (s *Store) begin(v Version, source string) error {
+	return s.db.Transaction(func() error {
+		if err := s.db.Exec("INSERT OR IGNORE INTO jobs VALUES(?,?)", v.Job, source); err != nil {
+			return err
+		}
+		rows, err := s.db.Query("SELECT source FROM jobs WHERE id=?", v.Job)
+		if err != nil {
+			return err
+		}
+		if len(rows) != 1 || rows[0][0] != source {
+			return errors.New("任务来源已变化，请使用新的任务名")
+		}
+		return s.db.Exec("INSERT INTO runs(id,job,started,state) VALUES(?,?,?,'running')", v.ID, v.Job, v.Started)
+	})
+}
+
+func (s *Store) finish(v Version) error {
+	return s.db.Transaction(func() error {
+		if err := s.register(v); err != nil {
+			return err
+		}
+		if err := s.db.Exec("UPDATE runs SET state='succeeded' WHERE id=?", v.ID); err != nil {
+			return err
+		}
+		return s.db.Exec("INSERT INTO audit(action,version,result) VALUES('backup',?,'succeeded')", v.ID)
+	})
+}
+
+func (s *Store) register(v Version) error {
+	if err := s.db.Exec("INSERT INTO snapshots VALUES(?,?,?,?,'ready')", v.ID, v.Digest, strconv.Itoa(v.Entries), strconv.FormatInt(v.Bytes, 10)); err != nil {
+		return err
+	}
+	dataTime := v.Started
+	if b := v.Export; b != nil {
+		dataTime = b.Exported
+		if err := s.db.Exec("INSERT INTO batches VALUES(?,?,?,?)", v.Job, b.ID, b.Exported, v.ID); err != nil {
+			return err
+		}
+	}
+	if err := s.db.Exec("INSERT INTO protection(id,data_time,checked) VALUES(?,?,unixepoch())", v.ID, dataTime); err != nil {
+		return err
+	}
+	if err := s.db.Exec("INSERT OR IGNORE INTO copies(replica,origin,data_time,digest,bytes,state) SELECT id,?,?,?,?,CASE WHEN cron='' THEN 'queued' ELSE 'waiting' END FROM replicas WHERE job=? AND enabled=1", v.ID, dataTime, v.Digest, strconv.FormatInt(v.Bytes, 10), v.Job); err != nil {
+		return err
+	}
+	return s.db.Exec("DELETE FROM alarms WHERE job=? AND kind IN ('backup','source')", v.Job)
+}
+
+func (s *Store) failed(id, reason string) error {
+	return s.db.Transaction(func() error {
+		if err := s.db.Exec("UPDATE runs SET state='failed',error=? WHERE id=? AND state='running'", reason, id); err != nil {
+			return err
+		}
+		return s.db.Exec("INSERT INTO audit(action,version,result) VALUES('backup',?,'failed')", id)
+	})
+}
+
+// Reconcile only recorded intents. A work directory, even a sealed one, is never a commit.
+func (s *Store) Reconcile(ctx context.Context) error {
+	if err := s.checkPool(); err != nil {
+		return err
+	}
+	if err := s.resumeRemovals(); err != nil {
+		return err
+	}
+	rows, err := s.db.Query("SELECT id,job,started FROM runs WHERE state='running'")
+	if err != nil {
+		return err
+	}
+	var problems []error
+	for _, r := range rows {
+		id := r[0]
+		if !idPattern.MatchString(id) {
+			return errors.New("无效的运行标识")
+		}
+		dir := s.version(id)
+		if _, err = os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+			if err = s.failed(id, "提交前中断"); err != nil {
+				return err
+			}
+			continue
+		} else if err != nil {
+			return err
+		}
+		v, _, err := s.verifyTree(ctx, dir, id)
+		if err != nil {
+			problems = append(problems, fmt.Errorf("待核对版本 %s: %w", id, err))
+			continue
+		}
+		if v.Job != r[1] || v.Started != r[2] {
+			return errors.New("提交记录与运行不一致")
+		}
+		if err = s.finish(v); err != nil {
+			return err
+		}
+	}
+	return errors.Join(problems...)
+}
+
+// Scrub checks even previously suspect versions, without letting one failure hide others.
+func (s *Store) Scrub(ctx context.Context) error {
+	items, err := s.List("")
+	if err != nil {
+		return err
+	}
+	var problems []error
+	for _, item := range items {
+		if item.State != "ready" && item.State != "suspect" {
+			continue
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		s.Progress("核对版本 " + item.ID)
+		if _, _, err := s.Verify(ctx, item.ID); err != nil {
+			problems = append(problems, fmt.Errorf("%s: %w", item.ID, err))
+		}
+	}
+	return errors.Join(problems...)
+}
+
+func (s *Store) Verify(ctx context.Context, id string) (Version, []Entry, error) {
+	return s.VerifyWithProgress(ctx, id, nil)
+}
+func (s *Store) VerifyWithProgress(ctx context.Context, id string, report ProgressFunc) (Version, []Entry, error) {
+	if !idPattern.MatchString(id) {
+		return Version{}, nil, errors.New("无效版本 ID")
+	}
+	if err := s.checkPool(); err != nil {
+		return Version{}, nil, err
+	}
+	rows, err := s.db.Query("SELECT job,started,digest,status FROM runs JOIN snapshots USING(id) WHERE id=? AND id NOT IN (SELECT id FROM removals)", id)
+	if err != nil {
+		return Version{}, nil, err
+	}
+	if len(rows) != 1 {
+		return Version{}, nil, errors.New("版本不存在或未提交")
+	}
+	v, entries, err := s.verifyTreeProgress(ctx, s.version(id), id, report)
+	if err == nil && (rows[0][0] != v.Job || rows[0][1] != v.Started || rows[0][2] != v.Digest) {
+		err = errors.New("版本与索引不一致")
+	}
+	if ctx.Err() != nil {
+		return Version{}, nil, ctx.Err()
+	}
+	if poolErr := s.checkPool(); poolErr != nil {
+		return Version{}, nil, poolErr
+	}
+	status := "ready"
+	if err != nil {
+		status = "suspect"
+	}
+	dbErr := s.db.Transaction(func() error {
+		if err := s.db.Exec("UPDATE snapshots SET status=? WHERE id=?", status, id); err != nil {
+			return err
+		}
+		if err := s.db.Exec("UPDATE protection SET checked=unixepoch(),requested=0 WHERE id=?", id); err != nil {
+			return err
+		}
+		if status == "suspect" {
+			// Other versions can share the same inode. Schedule one pass when
+			// damage is first detected, without repeatedly requeuing suspects.
+			if rows[0][3] == "ready" {
+				if err := s.db.Exec("UPDATE protection SET requested=1 WHERE id IN (SELECT id FROM runs JOIN snapshots USING(id) WHERE job=? AND status='ready')", rows[0][0]); err != nil {
+					return err
+				}
+			}
+			if err := s.db.Exec("UPDATE protection SET expires=0 WHERE id IN (SELECT id FROM runs WHERE job=?)", rows[0][0]); err != nil {
+				return err
+			}
+		}
+		return s.db.Exec("INSERT INTO audit(action,version,result) VALUES('verify',?,?)", id, status)
+	})
+	return v, entries, errors.Join(err, dbErr)
+}
+
+func (s *Store) Backup(ctx context.Context, job string, src Source) (v Version, err error) {
+	return s.BackupWithID(ctx, job, src, newID())
+}
+
+// BackupWithID ties a durable queue entry to its publication intent and snapshot.
+func (s *Store) BackupWithID(ctx context.Context, job string, src Source, id string) (v Version, err error) {
+	if !idPattern.MatchString(id) {
+		return v, errors.New("无效的运行标识")
+	}
+	if !jobPattern.MatchString(job) {
+		return v, errors.New("任务名使用 1 到 64 位字母、数字、点、短横线或下划线")
+	}
+	if _, err = s.signer(); err != nil {
+		return v, err
+	}
+	defer func() {
+		if err != nil && !errors.Is(err, context.Canceled) {
+			err = errors.Join(err, Alarm(s.db, job, "backup", Failure(err)))
+		}
+	}()
+	if err = s.Reconcile(ctx); err != nil {
+		return v, err
+	}
+	source, flags, err := s.source(src)
+	if err != nil {
+		return v, err
+	}
+	identity := source
+	if src.Local == "" && src.Database == nil {
+		identity = fmt.Sprintf("%s@%s:%d/%s", src.User, src.Host, src.Port, src.Identity)
+	}
+	if src.Export {
+		identity = "export:" + identity
+	}
+	if src.Windows != "" {
+		identity = src.windowsIdentity()
+	}
+	if src.VM != "" {
+		identity = "vm:" + src.VM + ":" + source
+	}
+	v = Version{Job: job, ID: id, Repo: s.Repo, Started: time.Now().UTC().Format(time.RFC3339Nano)}
+	if err = s.begin(v, identity); err != nil {
+		return v, err
+	}
+	work := filepath.Join(s.Pool, "work", v.ID)
+	committing := false
+	defer func() {
+		if err != nil && !committing {
+			err = errors.Join(err, s.failed(v.ID, err.Error()))
+		}
+	}()
+	s.Progress("预检")
+	if err = s.Capacity().Check(0, 0); err != nil {
+		return v, err
+	}
+	rows, err := s.db.Query("SELECT runs.id FROM snapshots JOIN runs USING(id) WHERE job=? AND status='ready' ORDER BY runs.rowid DESC LIMIT 1", job)
+	if err != nil {
+		return v, err
+	}
+	var basis string
+	var previous []Entry
+	if len(rows) > 0 {
+		_, previous, err = s.Verify(ctx, rows[0][0])
+		if err != nil {
+			return v, err
+		}
+		basis = filepath.Join(s.version(rows[0][0]), "tree")
+	}
+	if err = os.Mkdir(work, 0700); err != nil {
+		return v, err
+	}
+	tree := filepath.Join(work, "tree")
+	var smb winbatch.Manifest
+	if src.SMB != "" {
+		smb, err = s.pullSMB(ctx, src, job, id, tree, basis, src.mountID)
+		if err != nil {
+			return v, err
+		}
+	} else if src.Database != nil {
+		if err = s.dump(ctx, *src.Database, tree, id); err != nil {
+			return v, err
+		}
+	} else {
+		if err = s.transfer(ctx, source, flags, basis, tree); err != nil {
+			return v, err
+		}
+	}
+	s.Progress("生成清单")
+	if err = s.Capacity().Check(0, 0); err != nil {
+		return v, err
+	}
+	entries, err := scan(ctx, tree, true)
+	if err != nil {
+		return v, err
+	}
+	if len(entries) == 0 {
+		return v, errors.New("源目录为空，未发布版本")
+	}
+	if src.Export || src.Database != nil {
+		v.Export, err = s.checkExport(tree, job, entries, time.Now())
+		if err != nil {
+			return v, err
+		}
+	} else if src.VM != "" {
+		s.Progress("核对虚拟机配置、磁盘及启动文件")
+		v.Export, err = s.checkVM(tree, job, src.VM, entries, time.Now())
+		if err != nil {
+			return v, err
+		}
+	} else if src.Windows != "" {
+		s.Progress("校验 Windows 文件批次")
+		v.Export, err = s.checkWindows(tree, job, src, entries, smb)
+		if err != nil {
+			return v, err
+		}
+	}
+	if !src.Export && src.Database == nil && len(previous) >= 100 {
+		names := make(map[string]bool, len(entries))
+		for _, e := range entries {
+			names[string(e.Path)] = true
+		}
+		missing := 0
+		for _, e := range previous {
+			if !names[string(e.Path)] {
+				missing++
+			}
+		}
+		if missing*10 > len(previous)*3 {
+			return v, fmt.Errorf("缺少 %d/%d 项，暂停发布", missing, len(previous))
+		}
+	}
+	v, err = s.seal(work, v, entries)
+	if err != nil {
+		return v, err
+	}
+	s.Progress("读回校验")
+	if _, _, err = s.verifyTree(ctx, work, v.ID); err != nil {
+		return v, err
+	}
+	if err = s.checkPool(); err != nil {
+		return v, err
+	}
+	if err = ctx.Err(); err != nil {
+		return v, err
+	}
+	s.Progress("发布")
+	if err = s.Capacity().Check(0, 0); err != nil {
+		return v, err
+	}
+	if err = ctx.Err(); err != nil {
+		return v, err
+	}
+	committing = true
+	if err = renameNew(work, s.version(v.ID)); err != nil {
+		return v, err
+	}
+	if _, err = s.record(s.version(v.ID), v.ID); err != nil {
+		return v, err
+	}
+	return v, s.finish(v)
+}

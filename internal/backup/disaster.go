@@ -1,0 +1,442 @@
+package backup
+
+import (
+	"alinkbackup/internal/catalog"
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+type controlCopy struct {
+	Config  Config
+	Catalog []byte
+	Sources []byte
+}
+
+const format = "alink-control-v1\n"
+
+func controlCipher(path string) (cipher.AEAD, error) {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Size() != 32 {
+		return nil, errors.New("请使用独立的 32 字节密钥文件，权限 0600")
+	}
+	key, err := readRegular(path)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+// SaveControl includes the public verification key, never the signing seed.
+func (s *Store) SaveControl(dest, keyPath, sources string) error {
+	if err := s.checkPool(); err != nil {
+		return err
+	}
+	if !filepath.IsAbs(dest) || filepath.Clean(dest) != dest {
+		return errors.New("控制备份需要规范的绝对路径")
+	}
+	dir, err := canonical(filepath.Dir(dest))
+	if err != nil {
+		return err
+	}
+	if dir != filepath.Dir(dest) || overlap(dest, s.state) || overlap(dest, s.Pool) {
+		return errors.New("请选择独立于控制目录和池的备份位置")
+	}
+	aead, err := controlCipher(keyPath)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(s.state, ".control-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	dbFile := filepath.Join(tmp, "catalog.db")
+	if err = s.db.Snapshot(dbFile); err != nil {
+		return err
+	}
+	data, err := readRegular(dbFile)
+	if err != nil {
+		return err
+	}
+	copy := controlCopy{Config: s.Config, Catalog: data}
+	if sources != "" {
+		copy.Sources, err = readRegular(sources)
+		if err != nil {
+			return err
+		}
+		var src map[string]Source
+		if json.Unmarshal(copy.Sources, &src) != nil || len(src) == 0 {
+			return errors.New("无效来源配置")
+		}
+	}
+	raw, err := json.Marshal(copy)
+	if err != nil {
+		return err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	rand.Read(nonce)
+	encrypted := aead.Seal(append([]byte(format), nonce...), nonce, raw, []byte(format))
+	temp := filepath.Join(dir, ".pending-"+newID())
+	defer os.Remove(temp)
+	if err = writeNew(temp, encrypted); err != nil {
+		return err
+	}
+	if err = renameNew(temp, dest); err != nil {
+		return err
+	}
+	return s.db.Exec("INSERT INTO audit(action,version,result) VALUES('save-control',?,'succeeded')", s.Repo)
+}
+
+func readCopy(file, keyPath string) (controlCopy, error) {
+	var c controlCopy
+	data, err := readRegular(file)
+	if err != nil {
+		return c, err
+	}
+	if keyPath == "" {
+		// Explicitly trusted offline config, supplied separately from the pool.
+		err = json.Unmarshal(data, &c.Config)
+		return c, err
+	}
+	aead, err := controlCipher(keyPath)
+	if err != nil {
+		return c, err
+	}
+	offset := len(format) + aead.NonceSize()
+	if len(data) < offset || string(data[:len(format)]) != format {
+		return c, errors.New("控制备份格式无效")
+	}
+	raw, err := aead.Open(nil, data[len(format):offset], data[offset:], []byte(format))
+	if err != nil {
+		return c, errors.New("控制备份解密或认证失败")
+	}
+	if err = json.Unmarshal(raw, &c); err != nil || len(c.Catalog) == 0 {
+		return c, errors.New("控制备份内容不完整")
+	}
+	return c, nil
+}
+
+type Recovery struct {
+	Verified, Added, Excluded int
+	Quarantined               []string
+	Repo, State               string
+	SigningKeyMatched         bool
+}
+
+// Recover publishes a new private control directory only after re-reading the
+// repository. No write to the repository, no inherited scheduling or cleanup.
+func Recover(ctx context.Context, dest, pool, file, keyPath string) (Recovery, error) {
+	return RecoverNode(ctx, dest, pool, file, keyPath, "", false)
+}
+
+// RecoverNode validates in a private sibling directory. Preview never installs
+// a signing key, and only the final no-replace rename publishes a usable node.
+func RecoverNode(ctx context.Context, dest, pool, file, keyPath, signingPath string, preview bool) (Recovery, error) {
+	var report Recovery
+	copy, err := readCopy(file, keyPath)
+	if err != nil {
+		return report, err
+	}
+	report.Repo = copy.Config.Repo
+	var seed []byte
+	if signingPath != "" {
+		st, e := os.Lstat(signingPath)
+		if e != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Size() != ed25519.SeedSize {
+			return report, errors.New("请提供独立保管的 32 字节私有签名密钥文件")
+		}
+		seed, e = readRegular(signingPath)
+		if e != nil || len(seed) != ed25519.SeedSize || !ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey).Equal(ed25519.PublicKey(copy.Config.Public)) {
+			return report, errors.New("签名密钥与可信仓库不匹配")
+		}
+		report.SigningKeyMatched = true
+	}
+	if pool != "" {
+		copy.Config.Pool, err = canonical(pool)
+		if err != nil {
+			return report, err
+		}
+	}
+	dest, err = canonical(dest)
+	if err != nil {
+		return report, err
+	}
+	if overlap(dest, copy.Config.Pool) {
+		return report, errors.New("控制目录不可与池重叠")
+	}
+	if _, err = os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+		return report, errors.New("请使用新的控制目录")
+	}
+	tmp, err := os.MkdirTemp(filepath.Dir(dest), ".recover-")
+	if err != nil {
+		return report, err
+	}
+	defer os.RemoveAll(tmp)
+	config, err := json.Marshal(copy.Config)
+	if err != nil {
+		return report, err
+	}
+	if err = writeNew(filepath.Join(tmp, "config.json"), config); err != nil {
+		return report, err
+	}
+	if len(copy.Sources) > 0 {
+		if err = writeNew(filepath.Join(tmp, "sources.json"), copy.Sources); err != nil {
+			return report, err
+		}
+	}
+	path := filepath.Join(tmp, "catalog.db")
+	if len(copy.Catalog) != 0 {
+		if err = writeNew(path, copy.Catalog); err != nil {
+			return report, err
+		}
+	} else {
+		db, err := catalog.Open(path, true)
+		if err != nil {
+			return report, err
+		}
+		db.Close()
+	}
+	if err = os.Chmod(path, 0600); err != nil {
+		return report, err
+	}
+	s, err := Open(tmp)
+	if err != nil {
+		return report, err
+	}
+	defer s.Close()
+	if err = s.db.Check(); err != nil {
+		return report, err
+	}
+	if err = s.rebuild(ctx, &report); err != nil {
+		return report, err
+	}
+	if err = s.db.Check(); err != nil {
+		return report, err
+	}
+	if err = s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		return report, err
+	}
+	if err = s.checkPool(); err != nil {
+		return report, err
+	}
+	if err = ctx.Err(); err != nil {
+		return report, err
+	}
+	if preview {
+		report.State = "checked"
+		return report, nil
+	}
+	if len(seed) > 0 {
+		if err = writeNew(filepath.Join(tmp, "signing.key"), seed); err != nil {
+			return report, err
+		}
+	}
+	if err = syncDir(tmp); err != nil {
+		return report, err
+	}
+	// Close SQLite before moving its containing directory.
+	s.db.Close()
+	if err = renameNew(tmp, dest); err != nil {
+		return report, err
+	}
+	report.State = "recovered"
+	return report, nil
+}
+
+func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
+	dir := filepath.Join(s.Pool, "snapshots")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	known, err := s.db.Query("SELECT id FROM snapshots")
+	if err != nil {
+		return err
+	}
+	existing := map[string]bool{}
+	for _, row := range known {
+		existing[row[0]] = true
+	}
+	gone := map[string]bool{}
+	markers := filepath.Join(s.Pool, "tombstones")
+	if err = checkDir(markers); err == nil {
+		list, err := os.ReadDir(markers)
+		if err != nil {
+			return err
+		}
+		for _, marker := range list {
+			if strings.HasPrefix(marker.Name(), ".pending-") {
+				continue
+			}
+			valid, err := s.removed(marker.Name())
+			if err != nil || !valid {
+				return errors.New("存在不可验证的删除记录")
+			}
+			gone[marker.Name()] = true
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	deleted, err := s.db.Query("SELECT id FROM removals WHERE deleted>0")
+	if err != nil {
+		return err
+	}
+	for _, row := range deleted {
+		gone[row[0]] = true
+	}
+	report.Excluded = len(gone)
+	var versions []Version
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		id := entry.Name()
+		if gone[id] {
+			continue
+		}
+		if !idPattern.MatchString(id) || !entry.IsDir() {
+			report.Quarantined = append(report.Quarantined, id)
+			continue
+		}
+		v, _, err := s.verifyTree(ctx, s.version(id), id)
+		if err != nil {
+			if !existing[id] {
+				report.Quarantined = append(report.Quarantined, id)
+			}
+			continue
+		}
+		versions = append(versions, v)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	sort.Slice(versions, func(i, j int) bool { return versions[i].Started < versions[j].Started })
+	return s.db.Transaction(func() error {
+		outbox, err := s.db.Query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notice_routes'")
+		if err != nil {
+			return err
+		}
+		if len(outbox) > 0 {
+			if err = s.db.Exec("DELETE FROM notice_routes"); err != nil {
+				return err
+			}
+			if err = s.db.Exec("UPDATE outbox SET state='retired',detail='控制库重建' WHERE state IN ('queued','sending','failed')"); err != nil {
+				return err
+			}
+		}
+		for _, q := range []string{
+			"UPDATE replicas SET enabled=0",
+			"UPDATE copies SET state='failed',phase='控制库重建，请核对目标' WHERE state IN ('queued','running')",
+			"DELETE FROM removals", "DELETE FROM retention", "DELETE FROM alarms",
+			"UPDATE runs SET state='failed',error='控制库重建' WHERE state='running'",
+			"UPDATE protection SET expires=0,locked=1,requested=0",
+			"UPDATE snapshots SET status='suspect'",
+		} {
+			if err := s.db.Exec(q); err != nil {
+				return err
+			}
+		}
+		tables, err := s.db.Query("SELECT name FROM sqlite_master WHERE type='table' AND name='plans'")
+		if err != nil {
+			return err
+		}
+		if len(tables) > 0 {
+			drillTables, e := s.db.Query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='drill_plans'")
+			if e != nil {
+				return e
+			}
+			if len(drillTables) > 0 {
+				if e = s.db.Exec("UPDATE drill_plans SET days=0,due=0"); e != nil {
+					return e
+				}
+				if e = s.db.Exec("UPDATE drills SET state='interrupted',ended=unixepoch(),phase='控制库重建' WHERE state IN ('running','queued')"); e != nil {
+					return e
+				}
+			}
+			replicaPlans, e := s.db.Query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='replica_drill_plans'")
+			if e != nil {
+				return e
+			}
+			if len(replicaPlans) > 0 {
+				if e = s.db.Exec("UPDATE replica_drill_plans SET days=0,due=0"); e != nil {
+					return e
+				}
+				if e = s.db.Exec("UPDATE replica_drills SET state='interrupted',ended=unixepoch(),phase='控制库重建' WHERE state IN ('running','queued')"); e != nil {
+					return e
+				}
+			}
+			for _, q := range []string{
+				"UPDATE plans SET due=0",
+				"UPDATE queue SET state='canceled',ended=unixepoch(),phase='控制库重建' WHERE state IN ('running','queued','canceling')",
+				"UPDATE accounts SET role='disabled',hash='',revision=''",
+			} {
+				if err := s.db.Exec(q); err != nil {
+					return err
+				}
+			}
+		}
+		for id := range gone {
+			delete(existing, id)
+			if err := s.db.Exec("DELETE FROM snapshots WHERE id=?", id); err != nil {
+				return err
+			}
+			if err := s.db.Exec("INSERT INTO removals VALUES(?,unixepoch())", id); err != nil {
+				return err
+			}
+		}
+		for _, v := range versions {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if existing[v.ID] {
+				rows, err := s.db.Query("SELECT 1 FROM snapshots JOIN runs USING(id) WHERE id=? AND digest=? AND job=? AND started=?", v.ID, v.Digest, v.Job, v.Started)
+				if err != nil {
+					return err
+				}
+				if len(rows) != 1 {
+					return fmt.Errorf("控制库与签名冲突 %s", v.ID)
+				}
+				if err := s.db.Exec("UPDATE snapshots SET status='ready' WHERE id=?", v.ID); err != nil {
+					return err
+				}
+				delete(existing, v.ID)
+			} else {
+				if err := s.db.Exec("INSERT OR IGNORE INTO jobs VALUES(?,'recovered:unknown')", v.Job); err != nil {
+					return err
+				}
+				if err := s.db.Exec("INSERT INTO runs(id,job,started,state) VALUES(?,?,?,'succeeded') ON CONFLICT(id) DO UPDATE SET job=excluded.job,started=excluded.started,state='succeeded',error=''", v.ID, v.Job, v.Started); err != nil {
+					return err
+				}
+				if err := s.register(v); err != nil {
+					return err
+				}
+				report.Added++
+			}
+			if err := s.db.Exec("UPDATE protection SET checked=unixepoch(),locked=1 WHERE id=?", v.ID); err != nil {
+				return err
+			}
+			report.Verified++
+		}
+		for id := range existing {
+			report.Quarantined = append(report.Quarantined, id)
+		}
+		sort.Strings(report.Quarantined)
+		return s.db.Exec("INSERT INTO audit(action,version,result) VALUES('rebuild',?,'verified')", s.Repo)
+	})
+}

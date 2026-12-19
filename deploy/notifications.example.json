@@ -1,0 +1,15 @@
+{
+  "operations": {
+    "Type": "email",
+    "Server": "smtp.example.invalid:465",
+    "From": "backup@example.invalid",
+    "To": "ops@example.invalid",
+    "User": "backup@example.invalid",
+    "SecretFile": "/etc/alinkbackup/notify/email.password"
+  },
+  "events": {
+    "Type": "webhook",
+    "URL": "https://alerts.example.invalid/events",
+    "SecretFile": "/etc/alinkbackup/notify/webhook.key"
+  }
+}

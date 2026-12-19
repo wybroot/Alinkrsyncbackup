@@ -1,0 +1,66 @@
+// Offline DOM fixture for the console. No external packages or listener required.
+import fs from "node:fs";
+import vm from "node:vm";
+import assert from "node:assert/strict";
+const nodes=new Map();
+const element=selector=>{
+ if(!nodes.has(selector))nodes.set(selector,{
+  innerHTML:"",hidden:false,isConnected:true,options:[],elements:{Cron:{value:"0 2 * * *"},namedItem(k){return this[k]??={value:""}}},
+  replaceChildren(){this.innerHTML="";this.firstChild=null},
+  showModal(){this.open=true},close(){this.open=false},
+  querySelector(name){return element(selector+" "+name)}
+ });
+ return nodes.get(selector);
+};
+let click;
+const context=vm.createContext({
+ document:{querySelector:element,addEventListener(event,fn){if(event==="click")click=fn}},
+ URLSearchParams,AbortSignal,clearTimeout(){},setTimeout(){},
+ FormData:class{ *[Symbol.iterator](){yield* Object.entries({Name:"合同",Host:"docs",Cron:"0 2 * * *",Zone:"Asia/Shanghai"})} },
+});
+const run=code=>vm.runInContext(code,context);
+for(const file of ["restore.js","app.js"]){
+ const source=fs.readFileSync(new URL("../internal/console/web/"+file,import.meta.url),"utf8");
+ run(source.replace(/\nrefresh\(\);\s*$/,"\n"));
+}
+run(`data={me:{Role:"admin"},hosts:[{id:"docs",name:"docs",type:"本机目录"}],jobs:[{id:"j1",host:"docs",name:"合同",due:"0"}],
+ versions:[{id:"v1",job:"j1",status:"ready",name:"合同",bytes:"10",locked:"0",expires:"0"}],destinations:[{id:"test",type:"隔离目录",replace:"false"}],
+ nextVersion:"210",runs:[{id:"r1",phase:"传输 100% · 10B",state:"running",job:"j1"}]};
+ const calls=[];
+ api=async(path,method,body)=>{
+  calls.push({path,method,body});
+  if(path==="jobs/preview")return {times:["08:00","09:00","10:00"],capacity:{Pool:{Free:100},Control:{}},repo:"demo"};
+  return data;
+ };
+ render()`);
+const body=()=>element("#body").innerHTML;
+const press=(op,id="")=>click({target:{closest(){return {dataset:{do:op,id}}}}});
+assert.match(body(),/等待最终结果/);
+await press("focus","active");
+assert.match(body(),/显示全部记录/);
+await press("history","j1");
+assert.match(run("historyPath()"),/job=j1/);
+assert.match(body(),/下一页/);
+await press("nextVersions");
+assert.match(run("historyPath()"),/before=210/);
+await press("prevVersions");
+assert.match(body(),/第 1 页/);
+await press("clearFilters");
+assert.doesNotMatch(run("historyPath()"),/job=j1/);
+await press("job");
+const form=element("#editor");
+const submit=()=>form.onsubmit({preventDefault(){},target:form});
+await submit();
+assert.match(element("#review").innerHTML,/09:00/);
+assert.equal(run('calls.filter(c=>c.path==="jobs").length'),0);
+element("#back").onclick();
+await submit();
+await submit();
+assert.equal(run('calls.filter(c=>c.path==="jobs").length'),1);
+assert.equal(run('calls.filter(c=>c.path==="jobs/preview").length'),2);
+run('page="versions"; data.me.Role="auditor";render()');
+assert.doesNotMatch(body(),/恢复 \/ 下载/);
+run('data.me.Role="restorer";render()');
+assert.match(body(),/恢复 \/ 下载/);
+assert.doesNotMatch(body(),/读回校验/);
+console.log("首页筛选、历史翻页、计划确认、角色操作与阶段进度的离线渲染检查通过。");

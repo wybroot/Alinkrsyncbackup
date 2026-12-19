@@ -1,0 +1,11 @@
+{
+  "office-files": {
+    "Windows": "OFFICE-PC",
+    "Local": "/srv/alink/inbox/office/current"
+  },
+  "server-share": {
+    "Windows": "FILE01",
+    "SMB": "//FILE01/Docs",
+    "Local": "/mnt/alink-docs"
+  }
+}

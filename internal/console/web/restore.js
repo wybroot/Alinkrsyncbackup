@@ -1,0 +1,160 @@
+"use strict";
+function deliveryTable(){
+ return table("我的恢复记录",["创建时间 / 恢复 ID","目标 / 源版本","状态","进度或结果","操作"],(data.deliveries||[]).map(r=>{
+  const report=JSON.parse(r.result||"{}");
+  const rollback=r.policy==="replace"&&["succeeded","partial","failed","interrupted"].includes(r.state);
+  return [when(r.created)+"<small>"+esc(r.id)+"</small>",esc(r.target)+"<small>"+esc(r.origin)+"</small>",badge(r.state),
+   r.phase?progress(r):esc("已写 "+(report.Written||0)+" 项 · 重名 "+(report.Conflicts||0)+" 项"),
+   button("details","详情",r.id)+(rollback?button("rollback","回退覆盖",r.id):"")];
+ }));
+}
+function reportHTML(r){
+ return `<p>共 ${esc(r.Items)} 项 · ${size(r.Bytes)} · 可用 ${size(r.Free)}</p>
+ <p>重名 ${esc(r.Conflicts)} 项 · 已写 ${esc(r.Written)} 项 · 跳过或属性差异 ${esc(r.Skipped)} 项</p>
+ ${r.Rollback?"<small>回退记录 "+esc(r.Rollback)+"</small>":""}
+ ${(r.Details||[]).length>=100?"<p class=hint>仅显示前 100 条提示，请同时核对冲突总数。</p>":""}
+ <div class="scroll">${(r.Details||[]).map(x=>"<p>"+esc(x)+"</p>").join("")}</div>
+ ${r.Error?"<p class=alert>"+esc(r.Error)+"</p>":""}`;
+}
+const changes={added:"新增",deleted:"已删除",content:"内容变化",metadata:"属性变化",type:"类型变化"};
+function fileRows(items,chosen,flat){
+ return items.map((item,i)=>{
+  const removed=item.Change==="deleted",dir=item.Kind==="dir",link=item.Kind==="link";
+  const path=esc(flat?item.Path:item.Path.split("/").pop());
+  const title=dir&&!removed?`<button type="button" class="file-open" data-open="${i}">${path}</button>`:`<span>${path}</span>`;
+  const checkbox=removed||link?"":`<input type="checkbox" aria-label="选择 ${esc(item.Path)}" data-pick="${i}" ${chosen.has(item.Path)?"checked":""}>`;
+  const meta=[changes[item.Change],dir?"目录":link?"链接 · 在线恢复跳过":size(item.Bytes),new Date(item.Modified).toLocaleString("zh-CN")];
+  return `<div class="file-row"><div>${checkbox}</div><div>${title}<small>${esc(meta.filter(Boolean).join(" · "))}</small></div>
+  ${!removed&&!dir&&!link?'<button type="button" data-download="'+i+'">下载</button>':""}</div>`;
+ }).join("")||'<p class="hint">没有符合条件的条目</p>';
+}
+function restoreSelection(chosen,whole){
+ if(whole)return {};
+ if(!chosen.size)throw Error("请勾选文件或目录，或明确选择整个版本");
+ if(chosen.size>100)throw Error("一次最多选择 100 个路径");
+ return {Paths:[...chosen]};
+}
+function selectionSummary(paths){
+ return paths?'<ol class="selected-paths">'+paths.map(p=>"<li>"+esc(p)+"</li>").join("")+"</ol>":"<strong>整个版本</strong>";
+}
+
+function restoreEditor(id){
+ const version=data.versions.find(v=>v.id===id);
+ const job=data.jobs.find(j=>j.id===version.job);
+ const choices=(data.destinations||[]).filter(t=>!t.original||t.original===job?.host).sort((a,b)=>Number(b.type==="隔离目录")-Number(a.type==="隔离目录"));
+ show("浏览与恢复 · "+version.name,`<form id="restoreForm">
+  <p class="review">${when(version.dataTime)} · ${size(version.bytes)}<small>当前版本 ${esc(version.id)}</small></p>
+  <div class="file-tools"><input id="fileSearch" type="search" aria-label="搜索相对路径" placeholder="在整个版本搜索路径" autocomplete="off">
+   <button type="button" id="findEntry">搜索</button><button type="button" id="fileHome">根目录</button></div>
+  <label>比较基准 · 从基准到当前版本<select id="fileBase"><option value="">浏览当前版本</option></select></label>
+  <div id="fileLocation"></div><div id="fileResults"></div>
+  <div id="filePager" class="pager"></div>
+  <p class="hint" id="fileStatus" role="status"></p>
+  ${choices.length?`<label>恢复范围<select id="fileScope"><option value="selected">勾选的文件和目录</option><option value="all">整个版本</option></select></label>
+  <div id="chosenPaths"></div>
+  <label>恢复目标<select name="Target">${choices.map(t=>'<option value="'+esc(t.id)+'">'+esc(t.type)+' · '+esc(t.id)+'</option>').join("")}</select></label>
+  <label>重名处理<select name="Policy"><option value="skip">跳过</option><option value="rename">另存为新文件</option><option value="replace">覆盖并保留原文件</option></select></label>
+  <button type="submit" class="primary">预览恢复</button>`:"<p class=hint>暂无可写目标，可下载普通文件。</p>"}
+ </form>`);
+ const form=$("#restoreForm"),search=$("#fileSearch"),base=$("#fileBase"),scope=$("#fileScope");
+ const results=$("#fileResults"),status=$("#fileStatus"),pager=$("#filePager"),location=$("#fileLocation");
+ const chosen=new Set();
+ let busy=false,items=[],query={Dir:"",Path:"",Compare:"",Offset:0};
+ const run=async(fn,message)=>{
+  if(busy)return;
+  busy=true;form.inert=true;status.textContent=message;$("#dialogError").textContent="";
+  try{await fn()}catch(e){if(form.isConnected&&dialog.open)$("#dialogError").textContent=e.message}
+  finally{busy=false;form.inert=false;status.textContent=""}
+ };
+ function displayChosen(){
+  if(!scope)return;
+  const all=scope.value==="all";
+  results.querySelectorAll("[data-pick]").forEach(box=>{box.disabled=all;box.checked=chosen.has(items[Number(box.dataset.pick)].Path)});
+  $("#chosenPaths").innerHTML=all?'<p class="alert">将恢复整个版本，包括未显示的内容。</p>':
+   '<p class="hint">已选 '+chosen.size+' / 100 个路径 · 目录包含所有下级内容，跨页保留选择。</p>'+
+   (chosen.size?'<div class="selected-paths">'+[...chosen].map((p,i)=>'<div><button type="button" data-remove="'+i+'">移除</button> '+esc(p)+'</div>').join("")+'</div>':"");
+ }
+ function load(next){
+  return run(async()=>{
+   const result=await api("restores/explore","POST",{Version:id,...next});
+   if(!form.isConnected||!dialog.open)return;
+   query=next;items=result.Items;
+   if(result.Versions)base.innerHTML='<option value="">浏览当前版本</option>'+result.Versions.map(v=>'<option value="'+esc(v.id)+'">'+esc(when(v.time))+' · '+esc(v.id)+'</option>').join("");
+   base.value=query.Compare;search.value=query.Path;
+   const flat=Boolean(query.Compare||query.Path);
+   const parts=query.Dir?query.Dir.split("/"):[];
+   location.innerHTML=flat?'<p class="hint">'+(query.Compare?"仅显示差异。已删除项只能从基准版本恢复。":"搜索结果")+(query.Path?" · "+esc(query.Path):"")+'</p>':
+    '<div class="file-crumbs">'+["根目录",...parts].map((p,n)=>'<button type="button" data-level="'+n+'">'+esc(p)+'</button>').join(" / ")+"</div>";
+   if(result.Hidden)location.innerHTML+='<p class="alert">清单中有 '+result.Hidden+' 个非 UTF-8 路径无法在网页显示。</p>';
+   results.innerHTML=fileRows(items,chosen,flat);
+   if(!scope)results.querySelectorAll("[data-pick]").forEach(box=>box.remove());
+   results.scrollTop=0;
+   pager.innerHTML=(query.Offset?'<button type="button" data-offset="'+(query.Offset-100)+'">上一页</button>':"")+
+    "<span>第 "+(query.Offset/100+1)+" 页 · "+items.length+" 项</span>"+
+    (result.Next?'<button type="button" data-offset="'+result.Next+'">下一页</button>':"");
+   displayChosen();
+  },"正在核对签名清单…").finally(()=>{base.value=query.Compare});
+ }
+ const browse=Dir=>load({Dir,Path:"",Compare:"",Offset:0});
+ const find=()=>load({Dir:"",Path:search.value,Compare:base.value,Offset:0});
+ base.onchange=find;$("#findEntry").onclick=find;$("#fileHome").onclick=()=>browse("");
+ search.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();find()}};
+ results.onchange=e=>{
+  const index=e.target.dataset.pick;
+  if(index===undefined)return;
+  const path=items[Number(index)].Path;
+  if(!e.target.checked)chosen.delete(path);
+  else if(chosen.size<100)chosen.add(path);
+  else $("#dialogError").textContent="一次最多选择 100 个路径";
+  displayChosen();
+ };
+ form.onclick=e=>{
+  const btn=e.target.closest("button");
+  if(!btn||busy)return;
+  const d=btn.dataset;
+  if(d.open!==undefined)browse(items[Number(d.open)].Path);
+  if(d.level!==undefined)browse(query.Dir.split("/").slice(0,Number(d.level)).join("/"));
+  if(d.offset!==undefined)load({...query,Offset:Number(d.offset)});
+  if(d.remove!==undefined){chosen.delete([...chosen][Number(d.remove)]);displayChosen()}
+  if(d.download!==undefined)run(async()=>{
+   const Path=items[Number(d.download)].Path;
+   const b=await api("restores/download","POST",{Version:id,Path});
+   const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=Path.split("/").pop();a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+  },"正在校验并下载文件…");
+ };
+ browse("");
+ if(!choices.length){form.onsubmit=e=>e.preventDefault();return}
+ const target=form.elements.Target,policy=form.elements.Policy;
+ scope.onchange=displayChosen;displayChosen();
+ target.onchange=()=>{policy.value="skip";policy.options[2].disabled=choices.find(t=>t.id===target.value).replace!=="true"};
+ target.onchange();
+ form.onsubmit=e=>{
+  e.preventDefault();
+  run(async()=>{
+   const request={Version:id,Target:target.value,Policy:policy.value,...restoreSelection(chosen,scope.value==="all")};
+   const dest=choices.find(t=>t.id===request.Target);
+   const result=await api("restores/preview","POST",request);
+   if(dialog.open&&form.isConnected)confirmDelivery(result.id,dest.id,request.Policy==="replace",false,`<section class="review"><strong>${esc(version.name)} · ${when(version.dataTime)}</strong><small>版本 ${esc(version.id)}</small>
+   ${selectionSummary(request.Paths)}
+   <p>→ ${esc(dest.type)} · ${esc(dest.id)} · ${({skip:"跳过重名",rename:"重名另存",replace:"覆盖重名"})[request.Policy]}</p></section>
+   <p>${dest.owners==="true"?"尝试还原数字属主":"按目标账号写入"} · 有效至 ${when(result.expires)}</p>${reportHTML(result.report)}`);
+  },"正在校验源版本并检查目标冲突…");
+ };
+}
+function confirmDelivery(id,name,confirmName,rollback,body){
+ show((rollback?"回退覆盖 · ":"确认恢复 · ")+name,`<form id="applyRestore">${body}
+  ${confirmName?'<label>输入目标名称 '+esc(name)+' 确认<input name="Confirm" required autocomplete="off"></label>':""}
+  <button class="primary">${rollback?"确认回退":"开始恢复"}</button></form>`);
+ $("#applyRestore").onsubmit=async e=>{
+  e.preventDefault();
+  const form=e.target;form.querySelector("button").disabled=true;
+  try{
+   const payload={ID:id,Confirm:form.elements.Confirm?.value||""};
+   if(confirmName&&payload.Confirm!==name)throw Error("请输入完整目标名称");
+   dialog.close();toast("请在恢复记录中查看进度");
+   const result=await api("restores/"+(rollback?"rollback":"apply"),"POST",payload);
+   toast(labels[result.report.State]);
+  }catch(err){if(dialog.open)$("#dialogError").textContent=err.message;else toast(err.message)}
+  finally{form.querySelector("button").disabled=false;await refresh()}
+ };
+}

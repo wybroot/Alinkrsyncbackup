@@ -1,0 +1,191 @@
+package backup
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"golang.org/x/sys/unix"
+)
+
+var (
+	ErrCapacity = errors.New("主池或控制目录空间或 inode 使用率达到 95%，已暂停新备份")
+	ErrBudget   = errors.New("预计本次写入会触及主池 95% 上限，已暂停传输")
+	ErrMeasure  = errors.New("无法核对主池、控制目录或传输容量，已暂停新备份")
+)
+
+type Volume struct {
+	Total, Free, Inodes, FreeInodes uint64
+	Status, Message                 string
+}
+
+func CapacityError(err error) error {
+	for _, e := range []error{ErrCapacity, ErrBudget, ErrMeasure} {
+		if errors.Is(err, e) {
+			return e
+		}
+	}
+	return nil
+}
+
+type Capacity struct {
+	Pool, Control Volume
+}
+type Health struct {
+	Repo            string
+	Capacity        Capacity
+	WorkDirectories int
+	Rsync           bool
+	Status          string
+}
+
+// At exactly 95% there is no room for another write. Integer division of
+// the total avoids multiplying very large filesystems by a percentage.
+func volume(st unix.Statfs_t) Volume {
+	if st.Blocks == 0 || st.Bsize <= 0 || st.Blocks > math.MaxUint64/uint64(st.Bsize) || st.Bavail > st.Blocks || st.Files > 0 && st.Ffree > st.Files {
+		return Volume{Status: "unknown", Message: ErrMeasure.Error()}
+	}
+	v := Volume{Total: st.Blocks * uint64(st.Bsize), Free: st.Bavail * uint64(st.Bsize), Inodes: st.Files, FreeInodes: st.Ffree, Status: "ok"}
+	var reasons []string
+	check := func(label string, free, total uint64) {
+		if free <= total/20 {
+			v.Status = "blocked"
+			reasons = append(reasons, label+"使用率达到 95%")
+		} else if free <= total/5 {
+			if v.Status == "ok" {
+				v.Status = "warning"
+			}
+			reasons = append(reasons, label+"使用率达到 80%")
+		}
+	}
+	check("空间", v.Free, v.Total)
+	if v.Inodes > 0 {
+		check("inode ", v.FreeInodes, v.Inodes)
+	}
+	if v.Status == "blocked" {
+		reasons = append(reasons, "暂停新备份")
+	}
+	v.Message = strings.Join(reasons, "，")
+	return v
+}
+
+func (s *Store) Capacity() Capacity {
+	read := func(path string) Volume {
+		var st unix.Statfs_t
+		measure := s.statfs
+		if measure == nil {
+			measure = unix.Statfs
+		}
+		if measure(path, &st) != nil {
+			return volume(unix.Statfs_t{})
+		}
+		return volume(st)
+	}
+	c := Capacity{Control: read(s.state), Pool: volume(unix.Statfs_t{})}
+	if s.checkPool() == nil {
+		c.Pool = read(s.Pool)
+	}
+	return c
+}
+
+func (c Capacity) Check(bytes, inodes uint64) error {
+	for _, v := range []Volume{c.Pool, c.Control} {
+		switch v.Status {
+		case "ok", "warning":
+		case "blocked":
+			return ErrCapacity
+		default:
+			return ErrMeasure
+		}
+	}
+	p := c.Pool
+	if bytes >= p.Free-p.Total/20 || p.Inodes > 0 && inodes >= p.FreeInodes-p.Inodes/20 {
+		return ErrBudget
+	}
+	return nil
+}
+
+func (c Capacity) Warning() string {
+	var msgs []string
+	if c.Pool.Message != "" {
+		msgs = append(msgs, "主池 · "+c.Pool.Message)
+	}
+	if c.Control.Message != "" {
+		msgs = append(msgs, "控制目录 · "+c.Control.Message)
+	}
+	return strings.Join(msgs, " / ")
+}
+
+// HealthCheck only reads the current paths. It does not open/migrate the
+// catalog, acquire the worker lock, repair versions or start a listener.
+func HealthCheck(state string) (Health, error) {
+	s, err := configuredStore(state)
+	if err != nil {
+		return Health{}, err
+	}
+	h := Health{Repo: s.Repo, Capacity: s.Capacity(), Status: "ok"}
+	info, err := os.Lstat(filepath.Join(s.state, "catalog.db"))
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return Health{}, errors.New("控制数据库缺失或不可用")
+	}
+	if h.Capacity.Warning() != "" {
+		h.Status = "warning"
+	}
+	h.Rsync = unix.Access("/usr/bin/rsync", unix.X_OK) == nil
+	items, err := os.ReadDir(filepath.Join(s.Pool, "work"))
+	if err != nil {
+		return Health{}, err
+	}
+	for _, item := range items {
+		if item.IsDir() && idPattern.MatchString(item.Name()) {
+			h.WorkDirectories++
+		}
+	}
+	if err = h.Capacity.Check(0, 0); err != nil {
+		h.Status = "blocked"
+		return h, err
+	}
+	if !h.Rsync {
+		h.Status = "blocked"
+		return h, errors.New("缺少可执行的 /usr/bin/rsync")
+	}
+	return h, nil
+}
+
+var countPattern = regexp.MustCompile(`(?m)^Number of files: ([0-9]+)(?: \([^\n]*\))?$`)
+var bytesPattern = regexp.MustCompile(`(?m)^Total transferred file size: ([0-9]+) bytes$`)
+
+// With --link-dest the transfer size excludes unchanged content. File
+// count is a conservative upper bound for new inodes, including links.
+func estimate(stats string) (uint64, uint64, error) {
+	parse := func(re *regexp.Regexp) (uint64, error) {
+		m := re.FindAllStringSubmatch(stats, 2)
+		if len(m) != 1 {
+			return 0, ErrMeasure
+		}
+		return strconv.ParseUint(m[0][1], 10, 64)
+	}
+	n, err := parse(countPattern)
+	if err != nil || n > (math.MaxUint64-8)/4096 {
+		return 0, 0, ErrMeasure
+	}
+	size, err := parse(bytesPattern)
+	if err != nil || size > math.MaxUint64-n*4096 {
+		return 0, 0, ErrMeasure
+	}
+	return size + n*4096, n + 8, nil
+}
+
+func (s *Store) checkEstimate(stats string) error {
+	size, files, err := estimate(stats)
+	if err != nil {
+		return err
+	}
+	s.Progress(fmt.Sprintf("预估写入 %d 字节 · 最多约 %d 个 inode", size, files))
+	return s.Capacity().Check(size, files)
+}

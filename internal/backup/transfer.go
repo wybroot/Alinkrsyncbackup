@@ -1,0 +1,192 @@
+package backup
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type Source struct {
+	Local, Host, User, Identity, KnownHosts string
+	Port                                    int
+	Export                                  bool      `json:",omitempty"`
+	Database                                *Database `json:",omitempty"`
+	Windows                                 string    `json:",omitempty"`
+	SMB                                     string    `json:",omitempty"`
+	VM                                      string    `json:",omitempty"`
+}
+
+var sshName = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
+var sshFile = regexp.MustCompile("^/[a-zA-Z0-9_./-]+$")
+
+func (s *Store) source(src Source) (string, []string, error) {
+	if err := src.ValidateVM(); err != nil {
+		return "", nil, err
+	}
+	if err := src.ValidateWindows(); err != nil {
+		return "", nil, err
+	}
+	if d := src.Database; d != nil {
+		if err := s.validateDatabase(src); err != nil {
+			return "", nil, err
+		}
+		return fmt.Sprintf("database:%s:%s:%d/%s", d.Engine, d.Host, d.Port, d.Name), nil, nil
+	}
+	if src.Local != "" {
+		if src.Host != "" || src.User != "" || src.Identity != "" || src.KnownHosts != "" {
+			return "", nil, errors.New("请只指定一种数据源")
+		}
+		p, err := canonical(src.Local)
+		if err != nil {
+			return "", nil, err
+		}
+		st, err := os.Stat(p)
+		if err != nil {
+			return "", nil, err
+		}
+		if !st.IsDir() || overlap(p, s.Pool) || overlap(p, s.state) {
+			return "", nil, errors.New("源必须是独立于控制目录和存储池的目录")
+		}
+		if src.VM != "" {
+			if p != src.Local {
+				return "", nil, ErrVM
+			}
+			return p + "/", []string{"--sparse", "--no-owner", "--no-group", "--chmod=Du=rwx,Dgo=,Fu=rw,Fgo="}, nil
+		}
+		if src.Windows != "" {
+			if p != src.Local {
+				return "", nil, ErrWinUnsafe
+			}
+			if src.SMB != "" {
+				if _, err = src.mountID(); err != nil {
+					return "", nil, err
+				}
+			}
+			return p + "/", []string{"--no-owner", "--no-group", "--chmod=Du=rwx,Dgo=,Fu=rw,Fgo="}, nil
+		}
+		return p + "/", []string{"-M--fake-super"}, nil
+	}
+	if !sshName.MatchString(src.Host) || !sshName.MatchString(src.User) || src.Port < 1 || src.Port > 65535 {
+		return "", nil, errors.New("SSH 主机、用户或端口无效")
+	}
+	for _, p := range []string{src.Identity, src.KnownHosts} {
+		if !sshFile.MatchString(p) {
+			return "", nil, errors.New("SSH 密钥及 known_hosts 需要不含空格的绝对路径")
+		}
+		info, err := os.Lstat(p)
+		if err != nil {
+			return "", nil, err
+		}
+		if !info.Mode().IsRegular() || info.Size() == 0 {
+			return "", nil, errors.New("无效 SSH 文件")
+		}
+	}
+	shell := strings.Join([]string{"/usr/bin/ssh", "-F", "/dev/null", "-p", strconv.Itoa(src.Port),
+		"-l", src.User, "-i", src.Identity, "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oIdentityAgent=none",
+		"-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no", "-oGlobalKnownHostsFile=/dev/null",
+		"-oUserKnownHostsFile=" + src.KnownHosts, "-oConnectTimeout=10", "-oClearAllForwardings=yes"}, " ")
+	return src.Host + ":./", []string{"--fake-super", "-e", shell}, nil
+}
+
+func (s *Store) ValidateSource(src Source) error {
+	_, _, err := s.source(src)
+	return err
+}
+
+// Probe checks the configured root with the same SSH policy as a backup.
+func (s *Store) Probe(ctx context.Context, src Source) error {
+	source, flags, err := s.source(src)
+	if err != nil {
+		return err
+	}
+	if src.Database != nil {
+		_, err = s.inspectDB(ctx, *src.Database)
+		return err
+	}
+	args := append([]string{"--list-only", "--no-recursive", "--timeout=15"}, flags...)
+	return runRsync(ctx, append(args, "--", source), nil)
+}
+
+// Avoid returning untrusted filenames and remote banners to the terminal.
+type progressWriter struct {
+	pending []byte
+	last    time.Time
+	emit    func(string)
+}
+
+var progressLine = regexp.MustCompile("^[[:space:]]*([0-9.,]+[KkMGTPiB]*)[[:space:]]+([0-9]{1,3})%[[:space:]]")
+
+func (w *progressWriter) Write(p []byte) (int, error) {
+	for _, b := range p {
+		if b == '\r' || b == '\n' {
+			if m := progressLine.FindSubmatch(w.pending); m != nil && time.Since(w.last) >= time.Second {
+				w.emit(fmt.Sprintf("传输 %s%% · %s", m[2], m[1]))
+				w.last = time.Now()
+			}
+			w.pending = w.pending[:0]
+		} else if len(w.pending) < 256 {
+			w.pending = append(w.pending, b)
+		}
+	}
+	return len(p), nil
+}
+
+type limitedError struct{ bytes.Buffer }
+
+func (b *limitedError) Write(p []byte) (int, error) {
+	if n := 4096 - b.Len(); n > 0 {
+		b.Buffer.Write(p[:min(n, len(p))])
+	}
+	return len(p), nil
+}
+
+func (s *Store) transfer(ctx context.Context, source string, flags []string, basis, tree string) error {
+	args := []string{"-rlptog", "--numeric-ids", "--checksum", "--modify-window=-1", "--one-file-system", "--timeout=300", "--stats"}
+	args = append(args, flags...)
+	if basis != "" {
+		args = append(args, "--link-dest="+basis)
+	}
+	s.Progress("估算传输容量")
+	var stats limitedError
+	if err := runRsync(ctx, append(args, "--dry-run", "--no-human-readable", "--", source, tree+"/"), &stats); err != nil {
+		return err
+	}
+	if err := s.checkEstimate(stats.String()); err != nil {
+		return err
+	}
+	s.Progress("传输")
+	if rate := bandwidth(ctx); rate > 0 {
+		args = append(args, "--bwlimit="+strconv.Itoa(rate))
+	}
+	args = append(args, "--info=progress2", "--", source, tree+"/")
+	return runRsync(ctx, args, &progressWriter{emit: s.Progress})
+}
+
+func runRsync(ctx context.Context, args []string, progress io.Writer) error {
+	cmd := exec.CommandContext(ctx, "/usr/bin/rsync", args...)
+	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/bin:/bin"}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
+	if progress != nil {
+		cmd.Stdout = progress
+	}
+	var stderr limitedError
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("rsync %w %q", err, stderr.String())
+	}
+	return nil
+}

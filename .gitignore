@@ -1,0 +1,37 @@
+/bin/
+__pycache__/
+/m0-bench-*/
+/m0-fixture-*/
+
+# Local tooling and Git metadata
+/.local-git/
+/.agents/
+/.aws/
+/.codex/
+*.bundle
+
+# Runtime state, private credentials and deployment settings
+/state/
+/pool/
+/recovered/
+/restore-work/
+/inbox/
+/replica/
+*.db
+*.db-wal
+*.db-shm
+*.alink
+*.key
+*.pem
+*.password
+.env
+.env.*
+!.env.example
+/sources.json
+/targets.json
+/profiles.json
+/destinations.json
+/notifications.json
+/config.json
+/deploy/*.json
+!/deploy/*.example.json

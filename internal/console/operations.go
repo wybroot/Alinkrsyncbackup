@@ -1,0 +1,127 @@
+package console
+
+import (
+	"alinkbackup/internal/backup"
+	"errors"
+	"net/url"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+const Version = "M25-preview"
+const historyHours = 7 * 24
+
+// Keep one observation per UTC hour, even across restarts. An unavailable
+// volume has total=0 and must not be drawn as an empty disk.
+func (c *Console) sampleCapacity(at int64, v backup.Capacity) error {
+	hour := at / 3600
+	if c.sampledHour == hour && !c.sampleError {
+		return nil
+	}
+	n := func(x uint64) string { return strconv.FormatUint(x, 10) }
+	err := c.db.Transaction(func() error {
+		if err := c.db.Exec("INSERT OR IGNORE INTO volume_history VALUES(?,?,?,?,?,?)", stamp(hour), stamp(at), n(v.Pool.Total), n(v.Pool.Free), n(v.Control.Total), n(v.Control.Free)); err != nil {
+			return err
+		}
+		return c.db.Exec("DELETE FROM volume_history WHERE hour<=?", stamp(hour-historyHours))
+	})
+	if err == nil {
+		c.sampledHour = hour
+		c.sampleError = false
+	}
+	return err
+}
+
+func (c *Console) operations(s session, result map[string]any, at int64) error {
+	ops := map[string]any{"at": at, "started": c.opened, "sampleError": c.sampleError}
+	result["operations"] = ops
+	var err error
+	get := func(field, names, sql string, args ...string) {
+		if err == nil {
+			ops[field], err = c.records(names, sql, args...)
+		}
+	}
+	get("trend", "at poolTotal poolFree controlTotal controlFree",
+		"SELECT at,pool_total,pool_free,control_total,control_free FROM volume_history WHERE hour>? AND hour<=? ORDER BY hour", stamp(at/3600-historyHours), stamp(at/3600))
+	get("runs", "state count", `SELECT q.state,count(*) FROM queue q JOIN plans p ON p.id=q.job
+   WHERE (?='*' OR p.host=?) AND (q.state IN ('queued','running','canceling') OR q.ended BETWEEN ? AND ?) GROUP BY q.state`, s.Scope, s.Scope, stamp(at-86400), stamp(at))
+	get("failedCopies", "job count", `SELECT p.id,count(*) FROM copies c JOIN replicas r ON c.replica=r.id JOIN plans p ON p.id=r.job
+   WHERE (?='*' OR p.host=?) AND c.state='failed' GROUP BY p.id`, s.Scope, s.Scope)
+	get("completed", "job state ended", `SELECT p.id,q.state,q.ended FROM plans p JOIN queue q ON q.rowid=(
+   SELECT rowid FROM queue WHERE job=p.id AND ended IS NOT NULL ORDER BY rowid DESC LIMIT 1)
+   WHERE (?='*' OR p.host=?)`, s.Scope, s.Scope)
+	if s.Role == "admin" {
+		ops["config"] = map[string]any{"version": Version, "sources": len(c.sources), "targets": len(c.targets), "destinations": len(c.destinations), "channels": len(c.channels), "control": c.control.dir != ""}
+		get("controlBackup", "at", `SELECT at FROM activity WHERE actor='@worker' AND action='控制备份完成' ORDER BY seq DESC LIMIT 1`)
+	}
+	return err
+}
+
+var errLogFilter = errors.New("日志查询条件或时间范围无效")
+
+// Match only the same sanitized events and plan scope as the run detail API.
+func (c *Console) searchEvents(s session, result map[string]any, q url.Values) error {
+	sql := `SELECT e.seq,e.at,p.name,e.run,r.actor,r.state,e.message FROM events e
+ JOIN queue r ON r.id=e.run JOIN plans p ON p.id=r.job WHERE (?='*' OR p.host=?)`
+	args := []string{s.Scope, s.Scope}
+	if id := q.Get("job"); id != "" {
+		if !key.MatchString(id) {
+			return errLogFilter
+		}
+		sql += " AND p.id=?"
+		args = append(args, id)
+	}
+	switch state := q.Get("status"); state {
+	case "":
+	case "succeeded", "failed", "running", "queued", "canceling", "canceled":
+		sql += " AND r.state=?"
+		args = append(args, state)
+	default:
+		return errLogFilter
+	}
+	if text := strings.TrimSpace(q.Get("q")); text != "" {
+		if !utf8.ValidString(text) || len(text) > 256 || strings.ContainsRune(text, 0) {
+			return errLogFilter
+		}
+		sql += " AND (instr(lower(e.message),lower(?))>0 OR instr(lower(r.id),lower(?))>0 OR instr(lower(r.actor),lower(?))>0)"
+		args = append(args, text, text, text)
+	}
+	var start int64
+	for _, field := range []string{"from", "until", "before"} {
+		raw := q.Get(field)
+		if raw == "" {
+			continue
+		}
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 0 || field != "before" && n > 253402300799 {
+			return errLogFilter
+		}
+		switch field {
+		case "from":
+			start = n
+			sql += " AND e.at>=?"
+		case "until":
+			if n <= start {
+				return errLogFilter
+			}
+			sql += " AND e.at<?"
+		case "before":
+			if n == 0 {
+				return errLogFilter
+			}
+			sql += " AND e.seq<?"
+		}
+		args = append(args, stamp(n))
+	}
+	rows, err := c.records("seq at name run actor state message", sql+" ORDER BY e.seq DESC LIMIT 51", args...)
+	if err != nil {
+		return err
+	}
+	if len(rows) > 50 {
+		rows = rows[:50]
+		result["nextEvent"] = rows[49]["seq"]
+	}
+	result["events"] = rows
+	return nil
+}

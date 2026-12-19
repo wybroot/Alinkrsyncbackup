@@ -1,0 +1,162 @@
+package backup
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+//go:embed s3.py
+var s3Helper string
+
+var prefixPattern = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_./-]*$")
+
+// ValidSSH checks the syntax of a server-side SSH connection without opening it.
+func ValidSSH(host string, port int, user, identity, knownHosts string) bool {
+	return sshName.MatchString(host) && sshName.MatchString(user) && port > 0 && port <= 65535 && sshFile.MatchString(identity) && sshFile.MatchString(knownHosts)
+}
+
+func (t Target) validateRemote() error {
+	if t.Driver == "sftp" && ValidSSH(t.Host, t.Port, t.User, t.Identity, t.KnownHosts) && sshFile.MatchString(t.Root) && t.Root != "/" && filepath.Clean(t.Root) == t.Root {
+		return nil
+	}
+	if t.Driver == "s3" {
+		u, err := url.Parse(t.Endpoint)
+		if err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && u.Path == "" && sshName.MatchString(t.Bucket) && prefixPattern.MatchString(t.Root) && filepath.Clean(t.Root) == t.Root && sshName.MatchString(t.Region) && filepath.IsAbs(t.Credentials) {
+			return nil
+		}
+	}
+	return errors.New("远程池配置无效")
+}
+
+type remoteObjects struct {
+	ctx    context.Context
+	target Target
+	args   []string
+}
+
+func (t Target) remote(ctx context.Context) (objects, error) {
+	if err := t.validateRemote(); err != nil {
+		return nil, err
+	}
+	r := &remoteObjects{ctx: ctx, target: t}
+	if t.Driver == "sftp" {
+		r.args = []string{"-q", "-F", "/dev/null", "-b", "-", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oIdentityAgent=none", "-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no", "-oGlobalKnownHostsFile=/dev/null", "-oUserKnownHostsFile=" + t.KnownHosts, "-oConnectTimeout=10", "-oClearAllForwardings=yes", "-P", strconv.Itoa(t.Port), "-i", t.Identity, t.User + "@" + t.Host}
+	}
+	return r, nil
+}
+func (r *remoteObjects) close() {}
+func (r *remoteObjects) dropProbe(key string) error {
+	if !strings.HasPrefix(key, "probe-") {
+		return errors.New("仅允许删除探测对象")
+	}
+	_, err := r.run("delete", key, nil, 0)
+	return err
+}
+func (r *remoteObjects) get(key string, max int64) ([]byte, error) {
+	return r.run("get", key, nil, max)
+}
+func (r *remoteObjects) put(key string, data []byte) error {
+	_, err := r.run("put", key, data, 0)
+	return err
+}
+
+type listingBuffer struct {
+	buf *bytes.Buffer
+	max int64
+}
+
+func (w listingBuffer) Write(p []byte) (int, error) {
+	if int64(w.buf.Len()+len(p)) > w.max {
+		return 0, errors.New("副本目录列表超过上限")
+	}
+	return w.buf.Write(p)
+}
+
+func (r *remoteObjects) run(op, key string, data []byte, max int64) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(r.ctx, 5*time.Minute)
+	defer cancel()
+	var cmd *exec.Cmd
+	var result bytes.Buffer
+	var local string
+	if r.target.Driver == "s3" {
+		config, _ := json.Marshal(r.target)
+		cmd = exec.CommandContext(ctx, "/usr/bin/python3", "-I", "-c", s3Helper, op, key, strconv.FormatInt(max, 10))
+		cmd.Stdin = bytes.NewReader(append(append(config, '\n'), data...))
+		cmd.Stdout = &result
+	} else {
+		dir, err := os.MkdirTemp("", ".alink-sftp-")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(dir)
+		local = filepath.Join(dir, "data")
+		if !sshFile.MatchString(local) {
+			return nil, errors.New("SFTP 临时路径需使用简单绝对路径")
+		}
+		object := r.target.Root + "/" + key
+		var batch string
+		switch op {
+		case "list":
+			batch = "@cd " + r.target.Root + "\n@ls -1"
+		case "put":
+			if err := writeNew(local, data); err != nil {
+				return nil, err
+			}
+			tmp := r.target.Root + "/.pending-" + newID()
+			// The hardlink extension publishes without replacing any existing key.
+			batch = "put -f " + local + " " + tmp + "\nln " + tmp + " " + object + "\nrm " + tmp
+		case "get":
+			batch = "get " + object + " " + local
+		case "delete":
+			batch = "rm " + object
+		}
+		cmd = exec.CommandContext(ctx, "/usr/bin/sftp", r.args...)
+		cmd.Stdin = strings.NewReader(batch + "\n")
+	}
+	if op == "list" {
+		cmd.Stdout = listingBuffer{&result, max}
+	}
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "AWS_EC2_METADATA_DISABLED=true"}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
+	var stderr limitedError
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if op == "put" && r.target.Driver == "s3" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 45 {
+			return nil, os.ErrExist
+		}
+		if op == "get" && (r.target.Driver == "s3" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 44 || r.target.Driver == "sftp" && strings.Contains(stderr.String(), "File \""+r.target.Root+"/"+key+"\" not found.")) {
+			return nil, os.ErrNotExist
+		}
+		if strings.Contains(stderr.String(), "Host key verification failed") {
+			return nil, errors.New("SFTP 主机密钥核对失败")
+		}
+		return nil, fmt.Errorf("%s %s 失败: %w", r.target.Driver, op, err)
+	}
+	if op == "get" && local != "" {
+		f, err := os.Open(local)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		return readBounded(f, max)
+	}
+	return result.Bytes(), nil
+}
