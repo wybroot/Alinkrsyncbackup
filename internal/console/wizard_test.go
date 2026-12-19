@@ -29,7 +29,7 @@ func TestWizardPlan(t *testing.T) {
 	op.call(t, "POST", "jobs", body, 403)
 	a.call(t, "POST", "jobs", strings.Replace(body, "hook", "unknown", 1), 403)
 	a.call(t, "POST", "jobs", strings.Replace(body, "0 5 * * *", "bad", 1), 400)
-	a.call(t, "POST", "jobs", strings.Replace(body, "12", "-1", 1), 409)
+	a.call(t, "POST", "jobs", strings.Replace(body, `"Recent":12`, `"Recent":-1`, 1), 409)
 	var preview struct{ Times, CopyTimes []string }
 	must(t, json.Unmarshal([]byte(a.call(t, "POST", "jobs/preview", body, 200)), &preview))
 	if len(preview.Times) != 3 || len(preview.CopyTimes) != 3 || !strings.Contains(preview.CopyTimes[0], "05:00") {
