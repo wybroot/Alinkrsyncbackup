@@ -17,13 +17,16 @@ type objectRetention struct {
 // One proof belongs to a single archive read. Track the minimum over the
 // actual GET responses, including the commit, rather than trusting the PUTs.
 type lockProof struct {
-	deadline, minimum int64
-	count             int
+	deadline, minimum, maximum int64
+	count                      int
 }
 
 func (p *lockProof) observe(until int64) {
 	if p.count == 0 || until < p.minimum {
 		p.minimum = until
+	}
+	if until > p.maximum {
+		p.maximum = until
 	}
 	p.count++
 }
@@ -64,8 +67,10 @@ func (p *lockProof) verify(t Target, idx *archiveIndex, committed bool, progress
 	if p.minimum < lock.Until {
 		return ErrObjectLock
 	}
-	if committed {
-		progress.emit("Object Lock 已核验至 "+time.Unix(lock.Until, 0).UTC().Format(time.RFC3339), 0, 0, Version{})
+	if committed && progress != nil {
+		// Cleanup must respect the last object to expire, even if the service
+		// retained some objects beyond the original requested date.
+		progress(CopyProgress{Phase: "Object Lock 已核验至 " + time.Unix(lock.Until, 0).UTC().Format(time.RFC3339), LockedThrough: p.maximum})
 	}
 	return nil
 }

@@ -43,6 +43,7 @@ func (r receipt) part(n int, tag string) string {
 }
 
 type CopyProgress struct {
+	LockedThrough  int64
 	Phase          string
 	Done, Total    int64
 	Entries, Count int
@@ -51,7 +52,7 @@ type ProgressFunc func(CopyProgress)
 
 func (p ProgressFunc) emit(phase string, n int64, count int, v Version) {
 	if p != nil {
-		p(CopyProgress{phase, n, v.Bytes, count, v.Entries})
+		p(CopyProgress{Phase: phase, Done: n, Total: v.Bytes, Entries: count, Count: v.Entries})
 	}
 }
 

@@ -1,0 +1,170 @@
+package console
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+type replicaPolicy struct {
+	Enabled      bool
+	Recent, Days int
+	WarnMiB      int64
+}
+
+type replicaPoint struct {
+	Origin, State, DataTime, Reason          string
+	Bytes, Published, Checked, LockedThrough int64
+	Candidate                                bool
+}
+
+type replicaPreview struct {
+	Policy                        replicaPolicy
+	Token, Target, Mode           string
+	Used, Pending, CandidateBytes int64
+	Candidates                    int
+	Versions                      []replicaPoint
+}
+
+// This is a forecast over the copy ledger, never a deletion authorization.
+// Budget alerts are separate from primary retention freezes.
+func (c *Console) replicaBudget(id string) error {
+	rows, err := c.db.Query(`SELECT r.job,p.warn_mib>0 AND
+ (SELECT coalesce(sum(bytes),0) FROM copies WHERE replica=r.id AND checked>0)>=p.warn_mib*1048576
+ FROM replicas r JOIN replica_retention p ON p.replica=r.id WHERE r.id=?`, id)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	kind := "replica-budget-" + id
+	if rows[0][1] == "1" {
+		return c.db.Exec("INSERT OR IGNORE INTO incidents(job,kind,opened) VALUES(?,?,unixepoch())", rows[0][0], kind)
+	}
+	return c.db.Exec("UPDATE incidents SET closed=unixepoch() WHERE job=? AND kind=? AND closed IS NULL", rows[0][0], kind)
+}
+
+func (c *Console) replicaRetention(s session, id string, in action) (any, error) {
+	if s.Role != "admin" {
+		return nil, problem("仅管理员可管理副本保留规则")
+	}
+	rows, err := c.db.Query(`SELECT r.target,r.config,r.job,coalesce(p.enabled,0),coalesce(p.recent,7),coalesce(p.days,30),coalesce(p.warn_mib,0),coalesce(p.revision,''),
+ EXISTS(SELECT 1 FROM alarms WHERE job=r.job),
+ EXISTS(SELECT 1 FROM replica_drills WHERE replica=r.id AND state IN ('queued','running')),
+ coalesce((SELECT version FROM replica_drills WHERE replica=r.id AND state='succeeded' ORDER BY ended DESC,rowid DESC LIMIT 1),''),
+ EXISTS(SELECT 1 FROM plan_archives WHERE job=r.job)
+ FROM replicas r LEFT JOIN replica_retention p ON p.replica=r.id WHERE r.id=?`, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) != 1 {
+		return nil, problem("复制任务不存在")
+	}
+	r := rows[0]
+	target, ok := c.targets[r[0]]
+	if !ok || target.Fingerprint() != r[1] {
+		return nil, problem("目标配置已变化，请先核对存储池")
+	}
+	p := replicaPolicy{Enabled: r[3] == "1"}
+	if p.Recent, err = strconv.Atoi(r[4]); err != nil {
+		return nil, err
+	}
+	if p.Days, err = strconv.Atoi(r[5]); err != nil {
+		return nil, err
+	}
+	if p.WarnMiB, err = strconv.ParseInt(r[6], 10, 64); err != nil {
+		return nil, err
+	}
+	if in.ReplicaPolicy != nil {
+		p = *in.ReplicaPolicy
+	}
+	if p.Recent < 1 || p.Recent > 9999 || p.Days < 0 || p.Days > 3650 || p.WarnMiB < 0 || p.WarnMiB > 1<<40 {
+		return nil, problem("请检查保留份数、天数与容量预警阈值")
+	}
+	view := replicaPreview{Target: r[0], Policy: p, Mode: target.ObjectLockMode, Versions: []replicaPoint{}}
+	copies, err := c.db.Query(`SELECT c.origin,c.state,c.data_time,c.bytes,c.checked,coalesce(g.published,c.checked),coalesce(g.locked_through,0),
+ coalesce(k.locked,0),coalesce(k.requested,0),coalesce(b.status,''),
+ EXISTS(SELECT 1 FROM deliveries WHERE origin=c.origin AND state IN ('running','previewing','downloading'))
+ FROM copies c LEFT JOIN replica_copy_facts g ON g.copy=c.id LEFT JOIN protection k ON k.id=c.origin
+ LEFT JOIN snapshots b ON b.id=c.origin WHERE c.replica=? ORDER BY c.data_time DESC,c.id DESC`, id)
+	if err != nil {
+		return nil, err
+	}
+	at := now()
+	healthy := 0
+	for _, v := range copies {
+		d := replicaPoint{Origin: v[0], State: v[1], DataTime: v[2]}
+		for i, n := range []*int64{&d.Bytes, &d.Checked, &d.Published, &d.LockedThrough} {
+			if *n, err = strconv.ParseInt(v[i+3], 10, 64); err != nil {
+				return nil, err
+			}
+		}
+		if d.Checked > 0 {
+			view.Used += d.Bytes
+		} else if d.State != "abandoned" {
+			view.Pending += d.Bytes
+		}
+		reasons := []string{}
+		if !p.Enabled {
+			reasons = append(reasons, "保留全部")
+		}
+		if d.State != "succeeded" || d.Checked <= 0 || d.Published <= 0 || d.Published > at || d.Checked > at {
+			reasons = append(reasons, "未完成或待核对")
+		} else {
+			healthy++
+			if healthy <= p.Recent {
+				reasons = append(reasons, "最近份数")
+			}
+			if at-d.Published < int64(p.Days)*86400 {
+				reasons = append(reasons, "保留期内")
+			}
+		}
+		if r[8] == "1" || r[11] == "1" {
+			reasons = append(reasons, "任务告警或归档")
+		}
+		if r[9] == "1" || d.Origin == r[10] || v[10] == "1" {
+			reasons = append(reasons, "演练或恢复保护")
+		}
+		if v[7] == "1" || v[8] == "1" || v[9] == "suspect" {
+			reasons = append(reasons, "主池保护或待核验")
+		}
+		if d.LockedThrough > at {
+			reasons = append(reasons, "对象锁保护期内")
+		} else if view.Mode != "" && d.LockedThrough <= 0 {
+			reasons = append(reasons, "对象锁期限未知")
+		}
+		if len(reasons) == 0 {
+			d.Candidate = true
+			reasons = append(reasons, "超出保留范围")
+			view.Candidates++
+			view.CandidateBytes += d.Bytes
+		}
+		d.Reason = strings.Join(reasons, " · ")
+		view.Versions = append(view.Versions, d)
+	}
+	body, e := json.Marshal([]any{id, r, view})
+	if e != nil {
+		return nil, e
+	}
+	view.Token = fmt.Sprintf("%x", sha256.Sum256(body))
+	if in.Token == "" {
+		return view, nil
+	}
+	if in.ReplicaPolicy == nil || in.Token != view.Token {
+		return nil, problem("预览已变化，请重新核对副本保留规则")
+	}
+	enabled := "0"
+	if p.Enabled {
+		enabled = "1"
+	}
+	if err = c.db.Exec(`INSERT INTO replica_retention(replica,enabled,recent,days,warn_mib,revision) VALUES(?,?,?,?,?,?)
+ ON CONFLICT(replica) DO UPDATE SET enabled=excluded.enabled,recent=excluded.recent,days=excluded.days,warn_mib=excluded.warn_mib,revision=excluded.revision`,
+		id, enabled, strconv.Itoa(p.Recent), strconv.Itoa(p.Days), stamp(p.WarnMiB), token()); err != nil {
+		return nil, err
+	}
+	if err = c.replicaBudget(id); err != nil {
+		return nil, err
+	}
+	label := fmt.Sprintf("保存副本保留预览规则 %s · 启用 %t · %d 份 · %d 天 · 预警 %d MiB", view.Target, p.Enabled, p.Recent, p.Days, p.WarnMiB)
+	return record{"id": id}, audit(c.db, s.Name, label, id)
+}

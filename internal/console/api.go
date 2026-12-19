@@ -45,6 +45,7 @@ func decodeLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) b
 }
 
 type action struct {
+	ReplicaPolicy          *replicaPolicy
 	HoldDays               int
 	Reason                 string
 	Flow                   *flowRule
@@ -172,7 +173,11 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 			case "POST /api/v1/copies/{id}/{op}":
 				e = c.copyAction(s, id, r.PathValue("op"), in)
 			case "POST /api/v1/replicas/{id}/{op}":
-				e = c.replicaAction(s, id, r.PathValue("op"))
+				if r.PathValue("op") == "retention" {
+					out, e = c.replicaRetention(s, id, in)
+				} else {
+					e = c.replicaAction(s, id, r.PathValue("op"))
+				}
 			case "POST /api/v1/jobs/{id}/lifecycle/{op}":
 				out, e = c.lifecycleAction(s, id, r.PathValue("op"), in)
 				after = c.notify

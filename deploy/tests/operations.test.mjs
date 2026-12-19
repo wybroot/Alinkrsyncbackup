@@ -11,7 +11,7 @@ function consoleUI(){
  }
  const ctx=vm.createContext({URLSearchParams,Blob,document:{querySelector:element,addEventListener(){}},fetch:()=>new Promise(()=>{}),clearTimeout(){},AbortSignal});
  const run=s=>vm.runInContext(s,ctx);
- for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","lifecycle","inspections","reports","templates","flow","guard","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
+ for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","lifecycle","inspections","reports","templates","flow","guard","replica-retention","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
  run(`data={me:{Role:"admin",Name:"owner"},runs:[],versions:[],jobs:[{id:"first",name:"<demo>",host:"files",due:"0"}],replicas:[],alarms:[],
  operations:{at:2000000,completed:[],failedCopies:[],runs:[{state:"succeeded",count:"3"},{state:"failed",count:"1"},{state:"canceled",count:"2"}],
  trend:[{at:"1999999",poolTotal:"100",poolFree:"5",controlTotal:"0",controlFree:"0"}],config:{version:"preview"},controlBackup:[]}}`);
@@ -436,4 +436,20 @@ test("S3 targets show explicit Object Lock policy only when configured",()=>{
  const html=run('targetTable([{id:"s3",type:"s3",lockMode:"COMPLIANCE",lockDays:"30"}])');
  assert.match(html,/COMPLIANCE · 30 天/);
  assert.match(run('targetOption({id:"s3",type:"s3",lockMode:"GOVERNANCE",lockDays:"7"})'),/GOVERNANCE 7 天/);
+});
+
+test("replica budgets, free space freshness and non-destructive forecast",()=>{
+ const {run,html}=consoleUI();
+ run(`page="copies";data.replicas=[{job:"first",target:"vault",id:"r",enabled:"1",warnMiB:"1",used:"1048576",pending:"0",bytes:"0"}];render()`);
+ assert.match(html(),/保留与预警/);
+ assert.match(html(),/已达预警值/);
+ run('data.me.Role="operator";render()');
+ assert.doesNotMatch(html(),/保留与预警/);
+ assert.match(run('targetSpace({free:"10",total:"100",selectable:"true"})'),/不超过 10%/);
+ assert.doesNotMatch(run('targetSpace({free:"10",total:"100",selectable:"false"})'),/不超过 10%/);
+ assert.equal(run('targetSpace({})'),"未报告");
+ const preview=run('replicaForecast({Mode:"GOVERNANCE",Used:4096,Policy:{WarnMiB:0},Pending:0,Candidates:0,CandidateBytes:0,Versions:[{Origin:"<x>",Bytes:4096,Reason:"对象锁期限未知"}]})');
+ assert.match(preview,/不会删除副本/);
+ assert.match(preview,/对象锁期限未知/);
+ assert.match(preview,/&lt;x&gt;/);
 });

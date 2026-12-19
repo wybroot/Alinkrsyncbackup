@@ -3,7 +3,7 @@ const $=s=>document.querySelector(s);
 const esc=x=>String(x??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
 const pages={home:"备份概览",operations:"运维中心",reports:"统计报表",connections:"业务配置",templates:"策略模板",hosts:"来源主机",jobs:"备份任务",runs:"运行记录",events:"日志查询",versions:"备份版本",inspections:"完整性巡检",drills:"恢复演练",copies:"副本管理",pool:"存储池",notices:"告警通知",audit:"操作审计",accounts:"账号与会话",settings:"系统配置"};
 const noticeKinds={anomaly:"异常变更",backup:"备份失败",drill:"恢复演练",control:"控制库备份",capacity:"容量",maintenance:"保留维护",source:"来源异常",inspection:"主池巡检",integrity:"完整性",test:"渠道测试"};
-const noticeKind=k=>esc(noticeKinds[k]||(k.startsWith("drill-")?"副本演练 · "+k.slice(6):k.startsWith("copy-")?"副本 #"+k.slice(5):k));
+const noticeKind=k=>esc(noticeKinds[k]||(k.startsWith("replica-budget-")?"副本容量预警 · "+k.slice(15):"")||(k.startsWith("drill-")?"副本演练 · "+k.slice(6):k.startsWith("copy-")?"副本 #"+k.slice(5):k));
 function noticePage(){
  const incidentTable=table("当前告警",["任务","类型","发生时间","处理人"],data.incidents.map(i=>[
   esc(i.job),noticeKind(i.kind),when(i.opened),i.ack?esc(i.ack)+" 已确认":button("notice-ack","确认告警",i.id)
@@ -163,6 +163,7 @@ function render(){
  }else if(data.free==null)alerts.push("无法读取存储池容量");
  for(const r of replicas){
   if(copies.some(c=>c.job===r.job&&c.target===r.target&&c.state==="failed"))alerts.push(esc(r.name)+" → "+esc(r.target)+" 有副本失败，请在副本管理中重试");
+  if(Number(r.warnMiB)>0&&Number(r.used)>=Number(r.warnMiB)*1048576)alerts.push(esc(r.name)+" → "+esc(r.target)+" 副本已达逻辑容量预警值");
   if(r.oldest&&Date.now()/1000-Number(r.oldest)>86400)alerts.push(esc(r.name)+" → "+esc(r.target)+" 积压已超过 24 小时");
  }
  const warnings=alerts.map(a=>`<p class="alert">${a}</p>`).join("");
@@ -202,10 +203,10 @@ function render(){
   ...(write?[(v.requested==="1"?"":button("verify","读回校验",v.id))+guardButtons(v,admin)]:[])
  ]),"没有符合条件的版本，请调整查询条件")+'<div class="pager">'+(historyCursors.length>1?button("prevVersions","上一页"):"")+"<span>本页 "+versions.length+" 条</span>"+(data.nextVersion?button("nextVersions","下一页"):"")+"</div>"+(restore?deliveryTable():"");break;
  case "copies":
-  html=table("复制任务",["来源 → 目标","触发方式","本地最近可用","副本最近通过","待同步 / 保护容量",...(admin?["操作"]:[])],replicas.map(r=>[
+  html=table("复制任务",["来源 → 目标","触发方式","本地最近可用","副本最近通过","待同步 / 保护容量","已核验逻辑大小",...(admin?["操作"]:[])],replicas.map(r=>[
    esc(r.name)+" → "+esc(r.target),(r.enabled==="0"?"已暂停":r.cron?esc(r.cron)+"<small>"+esc(r.zone)+"</small>":"主版本发布后")+(r.recheck==="1"?"<small>每 "+esc(r.days||30)+" 天复核</small>":""),
-   when(jobs.find(j=>j.id===r.job)?.latest),when(r.latest),esc(r.pending)+" 份 · "+size(r.bytes),
-   ...(admin?[r.enabled==="1"?button("pause","暂停",r.id):button("resume","恢复",r.id)]:[])
+   when(jobs.find(j=>j.id===r.job)?.latest),when(r.latest),esc(r.pending)+" 份 · "+size(r.bytes),replicaUsage(r),
+   ...(admin?[(r.enabled==="1"?button("pause","暂停",r.id):button("resume","恢复",r.id))+button("replica-retention","保留与预警",r.id)]:[])
   ]),"先在「存储池」测试目标，再从「备份任务」创建副本。")+
   table("同一版本的复制记录",["任务 / 目标","数据时间 / 源版本","状态","阶段 / 尝试次数","上次读回通过",...(write?["操作"]:[])],copies.map(c=>[
    esc(c.name)+"<small>"+esc(c.target)+"</small>",when(c.dataTime)+"<small>"+esc(c.origin)+"</small>",badge(c.state),
@@ -316,7 +317,7 @@ function targetTable(targets){
  return table("副本目标",["名称 / 池标识","类型","剩余 / 总容量","连接与位置","操作"],targets.map(t=>[
   esc(t.label||t.id)+(t.label?"<small>"+esc(t.id)+"</small>":"")+"<small>"+esc(t.pool||"尚未登记")+"</small>",
   esc(({local:"本地盘",nas:"NAS",sftp:"SFTP",s3:"S3 兼容"})[t.type])+targetLock(t),
-  t.free==null?"未报告":size(t.free)+" / "+size(t.total),
+  targetSpace(t),
   esc(t.status)+"<small>"+when(t.checked)+"</small>",
   t.status==="正在探测"?"请稍候":t.pool?button("target","测试目标",t.id):button("registerPool","登记并测试",t.id,"primary")
  ]),"请在服务端通过 -targets 配置可登记的目标")+
@@ -456,6 +457,7 @@ document.addEventListener("click",async e=>{
   if(op.startsWith("drill-")){await drillCommand(op,id);return}
   if(op==="job-filter"){focusList=id;render();return}
   if(op==="job"&&!id){jobWizard();return}
+  if(op==="replica-retention"){await replicaRetentionEditor(id);return}
   if(op==="flow"){await flowEditor(id);return}
   if(op==="lifecycle"){await managePlan(id);return}
   if(op==="job-notifications"){jobNotifications(id);return}

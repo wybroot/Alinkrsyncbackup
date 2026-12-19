@@ -322,12 +322,14 @@ func (c *Console) copyView(s session, out map[string]any) error {
 		sort.Slice(targets, func(i, j int) bool { return targets[i]["id"] < targets[j]["id"] })
 		out["targets"] = targets
 	}
-	plans, err := c.records("id job name target enabled cron zone due recheck days pending bytes oldest latest",
+	plans, err := c.records("id job name target enabled cron zone due recheck days pending bytes oldest latest used warnMiB",
 		`SELECT r.id,r.job,p.name,r.target,r.enabled,r.cron,r.zone,r.due,r.recheck,coalesce((SELECT days FROM inspection_plans WHERE job=r.job AND replica=r.id),30*r.recheck),
  (SELECT count(*) FROM copies WHERE replica=r.id AND state NOT IN ('succeeded','abandoned')),
  (SELECT coalesce(sum(bytes),0) FROM copies WHERE replica=r.id AND state NOT IN ('succeeded','abandoned')),
  (SELECT min(created) FROM copies WHERE replica=r.id AND state NOT IN ('succeeded','abandoned')),
- (SELECT data_time FROM copies WHERE replica=r.id AND state='succeeded' ORDER BY data_time DESC LIMIT 1)
+ (SELECT data_time FROM copies WHERE replica=r.id AND state='succeeded' ORDER BY data_time DESC LIMIT 1),
+ (SELECT coalesce(sum(bytes),0) FROM copies WHERE replica=r.id AND checked>0),
+ coalesce((SELECT warn_mib FROM replica_retention WHERE replica=r.id),0)
  FROM replicas r JOIN plans p ON p.id=r.job WHERE (?='*' OR p.host=?) ORDER BY r.rowid DESC`, s.Scope, s.Scope)
 	if err != nil {
 		return err
@@ -434,7 +436,11 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 	var progressErr error
 	var last time.Time
 	var phase string
+	var lockedThrough int64
 	progress := func(p backup.CopyProgress) {
+		if p.LockedThrough > lockedThrough {
+			lockedThrough = p.LockedThrough
+		}
 		if p.Phase == phase && p.Done != p.Total && time.Since(last) < time.Second {
 			return
 		}
@@ -497,6 +503,15 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 				final = "interrupted"
 			}
 			if e := c.finishInspection(inspection, final, msg); e != nil {
+				return e
+			}
+		}
+		if state == "succeeded" {
+			if e := c.db.Exec(`INSERT INTO replica_copy_facts(copy,published,locked_through) VALUES(?,?,?)
+ ON CONFLICT(copy) DO UPDATE SET locked_through=max(locked_through,excluded.locked_through)`, id, checked, stamp(lockedThrough)); e != nil {
+				return e
+			}
+			if e := c.replicaBudget(row[9]); e != nil {
 				return e
 			}
 		}
