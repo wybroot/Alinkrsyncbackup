@@ -11,7 +11,7 @@ function consoleUI(){
  }
  const ctx=vm.createContext({URLSearchParams,Blob,document:{querySelector:element,addEventListener(){}},fetch:()=>new Promise(()=>{}),clearTimeout(){},AbortSignal});
  const run=s=>vm.runInContext(s,ctx);
- for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","lifecycle","inspections","reports","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
+ for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","lifecycle","inspections","reports","templates","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
  run(`data={me:{Role:"admin",Name:"owner"},runs:[],versions:[],jobs:[{id:"first",name:"<demo>",host:"files",due:"0"}],replicas:[],alarms:[],
  operations:{at:2000000,completed:[],failedCopies:[],runs:[{state:"succeeded",count:"3"},{state:"failed",count:"1"},{state:"canceled",count:"2"}],
  trend:[{at:"1999999",poolTotal:"100",poolFree:"5",controlTotal:"0",controlFree:"0"}],config:{version:"preview"},controlBackup:[]}}`);
@@ -352,4 +352,48 @@ test("CSV encodes names safely and keeps numeric report fields",()=>{
  assert.equal(csv.charCodeAt(0),0xfeff);
  assert.ok(csv.includes(`"'=test,""x"""`));
  assert.ok(csv.includes('"500","0","1","100.0%"'));
+});
+
+test("admin templates, eligible plans and escaped rules",()=>{
+ const {run,html,nav}=consoleUI();
+ run(`page="templates";data.templates=[{id:"tpl",name:"<日备>",actor:"<owner>",body:JSON.stringify({Cron:"0 2 * * *",Zone:"UTC",Policy:{Enabled:false},Target:"<pool>",Pool:"id",Routes:[]})}];
+ data.jobs.push({id:"due",due:"123"},{id:"archived",due:"0",archived:"1"});render()`);
+ assert.equal(run("historyPath()"),"dashboard?templates=1");
+ assert.match(nav(),/策略模板/);
+ assert.match(html(),/批量创建/);
+ assert.match(html(),/仅站内/);
+ assert.match(html(),/&lt;日备&gt;/);
+ assert.doesNotMatch(html(),/<pool>|<owner>/);
+ assert.equal(run('batchCandidates("pause").map(j=>j.id).join()'),"due");
+ assert.equal(run('batchCandidates("resume").map(j=>j.id).join()'),"first");
+ run('data.me.Role="operator";render()');
+ assert.doesNotMatch(nav(),/策略模板/);
+ assert.doesNotMatch(html(),/批量创建/);
+});
+
+test("templates reuse wizard fields and confirm server preview only",async()=>{
+ const {run}=consoleUI();
+ const rules=JSON.parse(run(`JSON.stringify(templateRules(new URLSearchParams({Name:"daily",Cron:"0 2 * * *",Zone:"UTC",Target:"vault",RouteMode:"selected",Route:"hook",Recheck:"yes",CopyCron:"",Recent:"8",Cleanup:"yes"}),[{id:"vault",pool:"abc"}]))`));
+ assert.equal(rules.Pool,"abc");
+ assert.equal(rules.Policy.Recent,8);
+ assert.equal(rules.Recheck,true);
+ assert.deepEqual(rules.Routes,["hook"]);
+ run(`const requests=[],submitEvent={preventDefault(){}},batchEl=$("#batchForm");
+ batchEl.querySelector=()=>({});batchEl.isConnected=true;
+ dialog.showModal=()=>dialog.open=true;dialog.close=()=>dialog.open=false;
+ refresh=async()=>{};toast=()=>{};
+ class FormData extends URLSearchParams{constructor(){super({Item:"0",Name0:"web"})}}
+ api=async(path,method,body)=>{
+  requests.push({path,method,body});
+  return path.endsWith("preview")?{Ticket:"ok",Rows:[{Name:"<web>",Host:"source",Cron:"0 2 * * *",Zone:"UTC"}]}:{ids:["one"]};
+ };
+ data.hosts=[{id:"source",name:"demo"}];batchDialog("create",{id:"t",name:"daily",revision:"r"})`);
+ await run("batchEl.onsubmit(submitEvent)");
+ assert.match(run('$("#batchReview").innerHTML'),/&lt;web&gt;/);
+ assert.equal(run('requests[0].body.Items[0].ID'),"source");
+ run('$("#batchBack").onclick()');
+ await run("batchEl.onsubmit(submitEvent)");
+ assert.equal(run("requests[1].path"),"templates/preview");
+ await run("batchEl.onsubmit(submitEvent)");
+ assert.deepEqual(JSON.parse(run('JSON.stringify(requests[2])')),{path:"templates/apply",method:"POST",body:{Ticket:"ok"}});
 });

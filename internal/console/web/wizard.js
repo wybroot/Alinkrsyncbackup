@@ -45,7 +45,7 @@ function jobNotifications(id){
  };
 }
 
-function wizardSteps(hosts,admin,targets,channels){
+function wizardSteps(hosts,admin,targets,channels,routes=null){
  const choices=hosts.map(h=>`<option value="${esc(h.id)}">${esc(h.name)} · ${esc(h.type)}</option>`).join("");
  const steps=[
   ["选择来源",`<label>任务名称<input name="Name" required maxlength="40" placeholder="例如 财务档案每日备份"></label>
@@ -65,7 +65,7 @@ function wizardSteps(hosts,admin,targets,channels){
    <div id="copyOptions" hidden><label>复制计划（沿用主任务时区）<input name="CopyCron" maxlength="120" placeholder="留空则发布后复制，或填写五段 Cron"></label>
    <label>副本定期复核<select name="Recheck"><option value="no">仅手动复核</option><option value="yes">每 30 天全量复核</option></select></label>
    <p class="hint">每次复制都要全量读回校验，可能产生远端流量费用。</p></div>
-   ${routeFields(channels)}`]);
+   ${routeFields(channels,routes)}`]);
  }
  steps.push(["确认创建",""]);
  return steps;

@@ -90,3 +90,12 @@ dialog:has(#restoreForm){width:min(96%,760px)}
 .report-chart{padding:16px 22px}
 .report-chart svg{width:100%;display:block;min-height:65px;border-bottom:1px solid var(--line)}
 .report-chart div{display:flex;justify-content:space-between;color:var(--muted);font-size:13px;margin-top:7px}
+
+.template-actions{display:flex;flex-wrap:wrap;gap:8px}
+.template-actions button,.batch-item input[type=checkbox]{width:auto}
+dialog:has(#batchForm){width:min(94%,860px)}
+.batch-item{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #dae3ef;overflow-wrap:anywhere}
+.batch-item label{display:flex;gap:8px;align-items:center;margin:0}
+.batch-item input[type=checkbox]{flex:none;margin:0}
+#batchReview,#templateForm{overflow-wrap:anywhere}
+@media(max-width:640px){.batch-item{grid-template-columns:1fr}}

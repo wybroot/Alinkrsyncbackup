@@ -66,6 +66,7 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/sessions", c.login)
 	mux.HandleFunc("POST /api/v1/accounts/{op}", c.accountAction)
 	mux.HandleFunc("POST /api/v1/connections/{op}", c.connectionAction)
+	mux.HandleFunc("POST /api/v1/templates/{op}", c.templateAction)
 	mux.HandleFunc("POST /api/v1/settings/{op}", c.settingsAction)
 	mux.HandleFunc("POST /api/v1/restores/{op}", c.delivery)
 	for _, pattern := range []string{
@@ -520,6 +521,12 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 	}
 	if err == nil {
 		err = c.deliveryView(s, result)
+	}
+	if err == nil && q.Get("templates") == "1" {
+		if s.Role != "admin" {
+			return nil, problem("仅管理员可查看策略模板")
+		}
+		result["templates"], err = c.records("id name revision body actor updated", "SELECT id,name,revision,body,actor,updated FROM policy_templates ORDER BY name")
 	}
 	if err == nil && q.Get("reports") == "1" {
 		result["report"], err = c.report(s, q, time.Now())
