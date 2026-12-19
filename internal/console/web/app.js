@@ -12,11 +12,11 @@ function noticePage(){
   esc(id),type==="email"?"邮件":"Webhook",button("notice-test","发送测试",id)
  ]),"仅启用站内告警。可在服务启动时用 -notifications 指定渠道配置。");
  const history=table("通知投递",["渠道 / 任务","事件","发生时间","状态 / 已尝试","投递结果","操作"],data.outbox.map(o=>[
-  esc(o.route)+"<small>"+esc(o.job)+"</small>",({raised:"告警",resolved:"恢复",test:"测试"})[o.event]+" · "+noticeKind(o.kind),when(o.created),
-  badge(o.state)+"<small>"+esc(o.attempts)+" 次</small>",esc(o.detail)+(o.state==="queued"&&o.due!=="0"?"<small>下次尝试 "+when(o.due)+"</small>":""),
+  esc(o.route)+"<small>"+esc(o.job)+"</small>",esc(noticeEvents[o.event]||o.event)+" · "+noticeKind(o.kind),when(o.created),
+  badge(o.state)+"<small>"+esc(o.attempts)+" 次</small>",noticeDetail(o,data.reminders),
   o.state==="failed"&&(o.event!=="raised"||!o.closed)?button("notice-retry","补发通知",o.id):"—"
  ]),"暂无投递记录");
- return button("page","查看告警历史","incidents")+incidentTable+"<p class='hint'>认领即确认，记录经办人。系统检测到告警条件消失后自动解除。</p>"+channelsTable+history;
+ return reminderSummary(data.reminders)+button("page","查看告警历史","incidents")+incidentTable+"<p class='hint'>认领即确认，记录经办人。系统检测到告警条件消失后自动解除。</p>"+channelsTable+history;
 }
 const roles={admin:"管理员",operator:"备份运维",restorer:"恢复员",auditor:"审计员"};
 const labels={queued:"排队中",running:"运行中",canceling:"取消中",canceled:"已取消",failed:"失败",succeeded:"成功",ready:"可用",suspect:"疑似损坏"};
@@ -452,6 +452,7 @@ document.addEventListener("click",async e=>{
    await refreshHistory();return;
   }
   if(op.startsWith("incident-")||(page==="incidents"&&op==="clearFilters")){await incidentCommand(op,id);return}
+  if(op==="reminders-edit"){reminderEditor();return}
   if(op.startsWith("notice-")){
    if(op!=="notice-ack"&&!confirm("确认向已配置的外部渠道发送"+(op==="notice-test"?"测试消息":"这条通知")+"？"))return;
    await api("notices/"+id+"/"+op.slice(7),"POST",{});await refresh();toast(op==="notice-ack"?"已认领告警":"通知已加入队列");return;

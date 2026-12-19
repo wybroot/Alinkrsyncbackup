@@ -83,7 +83,10 @@ func (c *Console) schedule(at int64) error {
 		if err := c.monitorFreshness(at, ""); err != nil {
 			return err
 		}
-		return c.monitorReplicas(at, "")
+		if err := c.monitorReplicas(at, ""); err != nil {
+			return err
+		}
+		return c.scheduleReminders(at)
 	})
 }
 

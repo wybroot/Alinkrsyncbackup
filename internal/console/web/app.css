@@ -121,3 +121,6 @@ dialog:has(.incident){width:min(94%,680px)}
 .incident li p{white-space:pre-wrap;background:#f4f7fa;border-radius:7px;padding:10px;margin-top:6px}
 .incident textarea{resize:vertical;min-height:72px;width:100%;border:1px solid #cad5de;border-radius:7px;padding:8px;font:inherit}
 .incident>button{margin-top:12px}
+.reminderSummary{padding:0 21px 18px;overflow-wrap:anywhere}
+dialog:has(#reminderForm){max-height:92dvh;overflow:auto}
+#reminderForm label{margin:10px 0}

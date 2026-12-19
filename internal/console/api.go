@@ -45,6 +45,7 @@ func decodeLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) b
 }
 
 type action struct {
+	Reminders              *reminderPolicy
 	ReplicaLimits          *replicaLimits
 	ReplicaPolicy          *replicaPolicy
 	HoldDays               int
@@ -81,7 +82,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/jobs/{id}/drills/{op}",
 		"POST /api/v1/replicas/{id}/drills/{op}",
 		"GET /api/v1/incidents/{id}", "POST /api/v1/incidents/{id}/notes",
-		"POST /api/v1/notices/{id}/{op}",
+		"PUT /api/v1/reminders", "POST /api/v1/notices/{id}/{op}",
 		"POST /api/v1/targets/{id}/register",
 		"PUT /api/v1/jobs/{id}/freshness", "PUT /api/v1/jobs/{id}/flow", "POST /api/v1/jobs/preview", "PUT /api/v1/jobs/{id}/notifications",
 		"POST /api/v1/targets/{id}/probe", "POST /api/v1/jobs/{id}/replicas", "POST /api/v1/copies/{id}/{op}", "POST /api/v1/replicas/{id}/{op}",
@@ -173,6 +174,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 				after = c.notify
 			case "POST /api/v1/incidents/{id}/notes":
 				e = c.incidentNote(s, id, in)
+			case "PUT /api/v1/reminders":
+				e = c.setReminders(s, in)
 			case "POST /api/v1/notices/{id}/{op}":
 				e = c.noticeAction(s, id, r.PathValue("op"))
 			case "POST /api/v1/jobs/{id}/replicas":
@@ -543,10 +546,13 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 			types[id] = r.Type
 		}
 		result["channels"] = types
+		if err == nil {
+			result["reminders"], err = c.reminders(now())
+		}
 		get("jobRoutes", "job route", "SELECT job,route FROM job_routes ORDER BY job,route")
 		get("incidents", "id job kind opened ack", "SELECT i.id,coalesce(p.name,i.job),i.kind,i.opened,i.ack FROM incidents i LEFT JOIN plans p ON p.id=i.job WHERE i.closed IS NULL ORDER BY i.ack='' DESC,i.id DESC LIMIT 200")
-		get("outbox", "id route event job kind created state attempts due detail closed", `SELECT o.id,o.route,o.event,coalesce(p.name,i.job,'@system'),coalesce(i.kind,'test'),o.created,o.state,o.attempts,o.due,o.detail,i.closed
-		FROM outbox o LEFT JOIN incidents i ON i.id=o.incident LEFT JOIN plans p ON p.id=i.job
+		get("outbox", "id route event job kind created state attempts due detail closed", `SELECT o.id,o.route,coalesce(f.stage,o.event),coalesce(p.name,i.job,'@system'),coalesce(i.kind,'test'),o.created,o.state,o.attempts,o.due,o.detail,i.closed
+		FROM outbox o LEFT JOIN notice_followups f ON f.id=o.id LEFT JOIN incidents i ON i.id=o.incident LEFT JOIN plans p ON p.id=i.job
 		ORDER BY o.state='failed' DESC,o.rowid DESC LIMIT 200`)
 	}
 	if s.Role == "admin" || s.Role == "auditor" {

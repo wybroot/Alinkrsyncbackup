@@ -135,12 +135,25 @@ func (c *Console) claimNotice(at int64) (p pendingNotice, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	err = c.db.Transaction(func() error {
-		rows, err := c.db.Query(`SELECT o.id,o.event,coalesce(i.job,'@system'),coalesce(i.kind,'test'),o.created,o.route,o.attempts
-  FROM outbox o LEFT JOIN incidents i ON i.id=o.incident JOIN notice_routes r ON r.id=o.route AND r.fingerprint=o.fingerprint
-  WHERE o.state='queued' AND o.due<=? AND NOT EXISTS(
+		policy, e := c.reminders(at)
+		if e != nil {
+			return e
+		}
+		if policy.Token != "initial" {
+			if e = c.retireFollowups(at, policy.Policy); e != nil {
+				return e
+			}
+		}
+		quiet := "0"
+		if policy.Quiet {
+			quiet = "1"
+		}
+		rows, err := c.db.Query(`SELECT o.id,coalesce(f.stage,o.event),coalesce(i.job,'@system'),coalesce(i.kind,'test'),o.created,o.route,o.attempts
+  FROM outbox o LEFT JOIN notice_followups f ON f.id=o.id LEFT JOIN incidents i ON i.id=o.incident JOIN notice_routes r ON r.id=o.route AND r.fingerprint=o.fingerprint
+  WHERE o.state='queued' AND o.due<=? AND (?='0' OR f.id IS NULL) AND NOT EXISTS(
    SELECT 1 FROM outbox prior JOIN incidents old ON old.id=prior.incident
    WHERE prior.route=o.route AND old.job=i.job AND old.kind=i.kind AND prior.rowid<o.rowid AND prior.state IN ('queued','sending'))
-  ORDER BY o.rowid LIMIT 1`, stamp(at))
+  ORDER BY o.rowid LIMIT 1`, stamp(at), quiet)
 		if err != nil || len(rows) == 0 {
 			return err
 		}
@@ -148,6 +161,11 @@ func (c *Console) claimNotice(at int64) (p pendingNotice, err error) {
 		p.ID, p.Event, p.Job, p.Kind, p.route = a[0], a[1], a[2], a[3], a[5]
 		p.At, _ = strconv.ParseInt(a[4], 10, 64)
 		p.attempts, _ = strconv.Atoi(a[6])
+		if p.Event == "reminder" || p.Event == "escalated" {
+			if err = c.db.Exec("UPDATE notice_followups SET attempted=? WHERE id=?", stamp(at), p.ID); err != nil {
+				return err
+			}
+		}
 		return c.db.Exec("UPDATE outbox SET state='sending',attempts=attempts+1 WHERE id=?", p.ID)
 	})
 	return p, err
@@ -177,6 +195,15 @@ func (c *Console) sendOne(ctx context.Context, at int64, send func(context.Conte
 	return true, c.db.Transaction(func() error {
 		if err := c.db.Exec("UPDATE outbox SET state=?,due=?,detail=? WHERE id=?", state, stamp(due), result.detail, p.ID); err != nil {
 			return err
+		}
+		if !result.ok && (p.Event == "reminder" || p.Event == "escalated") {
+			v, e := c.reminders(at)
+			if e != nil {
+				return e
+			}
+			if e = c.retireFollowups(at, v.Policy); e != nil {
+				return e
+			}
 		}
 		return audit(c.db, "@notify", state+" · "+result.detail, p.ID)
 	})

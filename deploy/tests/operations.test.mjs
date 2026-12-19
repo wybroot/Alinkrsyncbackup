@@ -11,7 +11,7 @@ function consoleUI(){
  }
  const ctx=vm.createContext({URLSearchParams,Blob,document:{querySelector:element,addEventListener(){}},fetch:()=>new Promise(()=>{}),clearTimeout(){},AbortSignal});
  const run=s=>vm.runInContext(s,ctx);
- for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-freshness","replica-retention","health","incidents","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
+ for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-freshness","replica-retention","health","incidents","reminders","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
  run(`data={me:{Role:"admin",Name:"owner"},runs:[],versions:[],jobs:[{id:"first",name:"<demo>",host:"files",due:"0"}],replicas:[],alarms:[],
  operations:{at:2000000,completed:[],failedCopies:[],runs:[{state:"succeeded",count:"3"},{state:"failed",count:"1"},{state:"canceled",count:"2"}],
  trend:[{at:"1999999",poolTotal:"100",poolFree:"5",controlTotal:"0",controlFree:"0"}],config:{version:"preview"},controlBackup:[]}}`);
@@ -457,6 +457,26 @@ test("S3 targets show explicit Object Lock policy only when configured",()=>{
  assert.match(run('targetOption({id:"s3",type:"s3",lockMode:"GOVERNANCE",lockDays:"7"})'),/GOVERNANCE 7 天/);
 });
 
+test("reminder settings, quiet hours, delivery labels and roles",()=>{
+ const {run,html,nav}=consoleUI();
+ run(`page="notices";data.incidents=[];data.channels={hook:"webhook"};data.reminders={Policy:{UnclaimedMinutes:10,EscalateMinutes:60,RepeatMinutes:15,QuietStart:"22:00",QuietEnd:"07:00",Zone:"Asia/Shanghai"},Quiet:true};
+ data.outbox=["reminder","escalated","raised"].map(event=>({route:"hook",job:"docs",event,kind:"backup",created:"5",state:"queued",due:"8",attempts:"1",detail:"<result>"}));render()`);
+ assert.match(html(),/设置提醒策略/);
+ assert.match(html(),/当前静默/);
+ assert.match(html(),/持续故障升级/);
+ assert.match(html(),/无人认领提醒/);
+ assert.match(html(),/&lt;result&gt;/);
+ assert.equal(html().match(/静默中/g).length,2);
+ assert.equal(html().match(/下次尝试/g).length,1);
+ run('const fields=Object.fromEntries(Object.entries(data.reminders.Policy).map(([k,v])=>[k,{value:String(v)}]))');
+ assert.equal(run('reminderValues(fields).RepeatMinutes'),15);
+ assert.throws(()=>run('fields.UnclaimedMinutes.value="70";reminderValues(fields)'),/升级时限/);
+ assert.throws(()=>run('fields.UnclaimedMinutes.value="10";fields.QuietEnd.value="";reminderValues(fields)'),/静默时间/);
+ assert.match(run('reminderSummary({Policy:{}})'),/已关闭/);
+ run('data.me.Role="operator";render()');
+ assert.doesNotMatch(nav(),/告警通知/);
+ assert.doesNotMatch(html(),/设置提醒策略/);
+});
 test("incident history, claim and notes preserve permissions and escaping",async()=>{
  const {run,html,nav}=consoleUI();
  run(`const item={id:"11",name:"<name>",kind:"backup",opened:"168",status:"pending",elapsed:"90061",ack:"",notes:"0"};
