@@ -32,6 +32,7 @@ run(`data={me:{Role:"admin"},hosts:[{id:"docs",name:"docs",type:"本机目录"}]
  const calls=[];
  api=async(path,method,body)=>{
   calls.push({path,method,body});
+  if(path==="diagnostics/9")return [{name:"rsync",group:"system",state:"ok",previous:"failed",message:"执行成功",checked:"1234"}];
   if(path==="incidents/7")return {Incident:{id:"7",name:"合同",kind:"backup",status:"claimed",ack:"admin",elapsed:"8",revision:"17"},Events:[]};
   if(path==="jobs/j1/lifecycle")return {Token:"reviewed",Config:{Name:"合同",Enabled:true,Freshness:{MaxHours:0,GraceMinutes:120}}};
   if(path==="jobs/preview")return {times:["08:00","09:00","10:00"],capacity:{Pool:{Free:100},Control:{}},repo:"demo"};
@@ -44,6 +45,13 @@ assert.match(body(),/等待最终结果/);
 run(`data.health={Active:1,Unacked:3,Risks:[{area:"backup",level:"critical",job:"j1",name:"合同",message:"未通过"}]};render()`);
 await press("diagnose","local");
 assert.equal(run('calls.filter(c=>c.path==="diagnostics/local"&&c.method==="POST").length'),1);
+run('data.diagnostics={Checks:[],History:[{id:"9",mode:"auto",actor:"@system",started:"1200",ended:"1234",total:"7",changed:"1",recovered:"1",failed:"0"}]}');
+await press("page","diagnostics");
+assert.match(body(),/巡检历史/);
+await press("diagnostic-detail","9");
+assert.match(element("#detail").innerHTML,/已恢复/);
+run("dialog.close()");
+await press("page","home");
 await press("risk-area","backup");
 assert.match(body(),/主备份 · 1 项/);
 await press("risk-job","j1");
@@ -104,4 +112,4 @@ assert.doesNotMatch(body(),/浏览 \/ 恢复/);
 run('data.me.Role="restorer";render()');
 assert.match(body(),/浏览 \/ 恢复/);
 assert.doesNotMatch(body(),/读回校验/);
-console.log("首页筛选、本机巡检、风险跳转、提醒策略、告警备注、历史翻页、计划确认、备份与副本时效、角色操作与阶段进度的离线渲染检查通过。");
+console.log("首页筛选、本机巡检、巡检历史对比、风险跳转、提醒策略、告警备注、历史翻页、计划确认、备份与副本时效、角色操作与阶段进度的离线渲染检查通过。");

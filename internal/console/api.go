@@ -82,7 +82,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/jobs/{id}/drills/{op}",
 		"POST /api/v1/replicas/{id}/drills/{op}",
 		"GET /api/v1/incidents/{id}", "POST /api/v1/incidents/{id}/notes",
-		"POST /api/v1/diagnostics/{op}", "PUT /api/v1/reminders", "POST /api/v1/notices/{id}/{op}",
+		"GET /api/v1/diagnostics/{id}", "POST /api/v1/diagnostics/{op}", "PUT /api/v1/reminders", "POST /api/v1/notices/{id}/{op}",
 		"POST /api/v1/targets/{id}/register",
 		"PUT /api/v1/jobs/{id}/freshness", "PUT /api/v1/jobs/{id}/flow", "POST /api/v1/jobs/preview", "PUT /api/v1/jobs/{id}/notifications",
 		"POST /api/v1/targets/{id}/probe", "POST /api/v1/jobs/{id}/replicas", "POST /api/v1/copies/{id}/{op}", "POST /api/v1/replicas/{id}/{op}",
@@ -134,6 +134,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		return
 	case "GET /api/v1/jobs/{id}/lifecycle":
 		out, err = c.lifecycleView(s, id)
+	case "GET /api/v1/diagnostics/{id}":
+		out, err = c.diagnosticDetail(s, id)
 	case "GET /api/v1/incidents/{id}":
 		out, err = c.incidentDetail(s, id, r.URL.Query().Get("before"))
 	case "GET /api/v1/me":
@@ -229,7 +231,7 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		send(w, out)
 	case errors.As(err, &bad):
 		fail(w, 403, bad.Error())
-	case errors.Is(err, errIncidentFilter), errors.Is(err, errReportFilter), errors.Is(err, errPlan), errors.Is(err, errFilter), errors.Is(err, errLogFilter), errors.Is(err, errDrillPlan):
+	case errors.Is(err, errDiagnosticID), errors.Is(err, errIncidentFilter), errors.Is(err, errReportFilter), errors.Is(err, errPlan), errors.Is(err, errFilter), errors.Is(err, errLogFilter), errors.Is(err, errDrillPlan):
 		fail(w, 400, err.Error())
 	case errors.Is(err, backup.ErrPolicy):
 		fail(w, 409, err.Error())
@@ -541,7 +543,7 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 	 SELECT * FROM alarms UNION ALL
 	 SELECT job,'integrity',count(*)||' 个版本疑似损坏，已冻结清理',max(checked)
 	 FROM snapshots JOIN protection USING(id) JOIN runs USING(id) WHERE status='suspect' GROUP BY job
-	 ) a LEFT JOIN plans p ON p.id=a.job`+filter+" ORDER BY a.at DESC", s.Scope, s.Scope)
+	 ) a LEFT JOIN plans p ON p.id=a.job`+filter+" AND (?='admin' OR a.kind NOT LIKE 'diagnostic-%') ORDER BY a.at DESC", s.Scope, s.Scope, s.Role)
 	all := "0"
 	if s.Role == "admin" {
 		types := map[string]string{}
@@ -590,7 +592,12 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 		if !s.canRun() {
 			return nil, problem("无系统诊断权限")
 		}
-		result["diagnostics"], err = c.diagnosticView(s, result, now())
+		var v diagnosticReport
+		v, err = c.diagnosticView(s, result, now())
+		if err == nil && s.Role == "admin" {
+			err = c.diagnosticHistory(&v, q.Get("before"))
+		}
+		result["diagnostics"] = v
 	}
 	if err == nil && q.Get("operations") == "1" {
 		err = c.operations(s, result, now())

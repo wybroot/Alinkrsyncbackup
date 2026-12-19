@@ -25,7 +25,7 @@ type diagnosticState struct {
 	progress           diagnosticProgress
 }
 type diagnosticProgress struct {
-	Mode           string
+	Mode, Actor    string
 	Running        bool
 	Started, Ended int64
 	Done, Total    int
@@ -33,6 +33,8 @@ type diagnosticProgress struct {
 }
 type diagnosticReport struct {
 	Checks   []record
+	History  []record            `json:",omitempty"`
+	Next     string              `json:",omitempty"`
 	Progress *diagnosticProgress `json:",omitempty"`
 }
 
@@ -50,7 +52,7 @@ func (c *Console) requestDiagnostics(s session, op string) (func(), error) {
 		return nil, err
 	}
 	return func() {
-		d.progress = diagnosticProgress{Mode: op, Started: now(), Running: true}
+		d.progress = diagnosticProgress{Mode: op, Actor: s.Name, Started: now(), Running: true}
 		d.requests <- op
 	}, nil
 }
@@ -65,7 +67,7 @@ func (c *Console) diagnosticWorker(ctx context.Context) {
 			c.mu.Unlock()
 			return
 		}
-		c.diagnostics.progress = diagnosticProgress{Mode: "auto", Started: now(), Running: true}
+		c.diagnostics.progress = diagnosticProgress{Mode: "auto", Actor: "@system", Started: now(), Running: true}
 		c.mu.Unlock()
 		c.runDiagnostics(ctx, false)
 	}
@@ -84,12 +86,13 @@ func (c *Console) diagnosticWorker(ctx context.Context) {
 
 func (c *Console) runDiagnostics(ctx context.Context, connections bool) {
 	d := &c.diagnostics
+	var checks []record
 	var hosts [][]string
 	var targets map[string]backup.Target
 	var err error
 	c.mu.Lock()
 	if connections {
-		hosts, err = c.db.Query("SELECT id,fingerprint FROM hosts ORDER BY id")
+		hosts, err = c.db.Query("SELECT id,fingerprint,name FROM hosts ORDER BY id")
 		targets = maps.Clone(c.targets)
 		for id, t := range targets {
 			if t.ID == "" {
@@ -102,6 +105,10 @@ func (c *Console) runDiagnostics(ctx context.Context, connections bool) {
 	defer func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		d.progress.Ended = now()
+		if err == nil && ctx.Err() == nil {
+			err = c.saveDiagnostics(d.progress, checks)
+		}
 		if err != nil {
 			d.progress.Error = "部分结果无法读取或保存，请检查控制库"
 		}
@@ -109,7 +116,6 @@ func (c *Console) runDiagnostics(ctx context.Context, connections bool) {
 			d.progress.Error = "巡检已中断"
 		}
 		d.progress.Running = false
-		d.progress.Ended = now()
 	}()
 	step := func() { c.mu.Lock(); d.progress.Done++; c.mu.Unlock() }
 	check, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -121,9 +127,16 @@ func (c *Console) runDiagnostics(ctx context.Context, connections bool) {
 	check, cancel = context.WithTimeout(ctx, 60*time.Second)
 	db := catalog.Diagnose(check, d.catalog) == nil
 	cancel()
+	cap := c.store.Capacity()
 	c.mu.Lock()
 	d.localAt, d.rsync, d.pool, d.db = now(), rsync, pool, db
 	d.progress.Done++
+	// Freeze local readings before the potentially long connection sweep.
+	if err == nil {
+		var local diagnosticReport
+		local, err = c.diagnosticChecks(session{Role: "admin"}, nil, cap, d.localAt, nil)
+		checks = local.Checks
+	}
 	c.mu.Unlock()
 	for _, h := range hosts {
 		if ctx.Err() != nil {
@@ -138,12 +151,13 @@ func (c *Console) runDiagnostics(ctx context.Context, connections bool) {
 		if ctx.Err() != nil {
 			return
 		}
-		msg := "连接正常"
+		r := record{"group": "source", "subject": h[0], "name": h[2], "state": "ok", "checked": stamp(now()), "message": "连接正常"}
 		if e != nil {
-			msg = reason(e)
+			r["state"], r["message"], r["advice"] = "failed", reason(e), sourceAdvice
 		}
+		checks = append(checks, r)
 		c.mu.Lock()
-		if e = c.db.Exec("UPDATE hosts SET probe=?,checked=unixepoch() WHERE id=? AND fingerprint=?", msg, h[0], h[1]); e != nil {
+		if e = c.db.Exec("UPDATE hosts SET probe=?,checked=? WHERE id=? AND fingerprint=?", r["message"], r["checked"], h[0], h[1]); e != nil {
 			err = e
 		}
 		d.progress.Done++
@@ -160,15 +174,32 @@ func (c *Console) runDiagnostics(ctx context.Context, connections bool) {
 		if ctx.Err() != nil {
 			return
 		}
+		at := now()
+		r := record{"group": "target", "subject": id, "name": id, "state": "ok", "checked": stamp(at), "message": targetOK}
+		if !ok {
+			r["state"], r["message"], r["advice"] = "failed", targetFailure, targetAdvice
+		}
+		checks = append(checks, r)
 		c.mu.Lock()
-		d.targets[id] = targetReading{t.Fingerprint(), now(), ok}
+		d.targets[id] = targetReading{t.Fingerprint(), at, ok}
 		d.progress.Done++
 		c.mu.Unlock()
 	}
 }
 
+const (
+	sourceAdvice  = "核对来源可用性、访问权限和连接配置"
+	targetOK      = "池标识读回一致"
+	targetFailure = "无法读取或标识不匹配"
+	targetAdvice  = "核对目标网络、凭据、挂载和池标识"
+)
+
 // Cached probes never grant write authorization or mark a destination selectable.
 func (c *Console) diagnosticView(s session, result map[string]any, at int64) (diagnosticReport, error) {
+	return c.diagnosticChecks(s, result["hosts"].([]record), result["capacity"].(backup.Capacity), at, c.targets)
+}
+
+func (c *Console) diagnosticChecks(s session, hosts []record, cap backup.Capacity, at int64, targets map[string]backup.Target) (diagnosticReport, error) {
 	d := &c.diagnostics
 	v := diagnosticReport{}
 	if s.Role == "admin" {
@@ -200,7 +231,7 @@ func (c *Console) diagnosticView(s session, result map[string]any, at int64) (di
 	reading("system", "rsync", d.localAt, 7200, d.rsync, "版本命令执行成功", "依赖不可用", "检查 /usr/bin/rsync 安装及服务账号执行权限")
 	reading("system", "主池身份", d.localAt, 7200, d.pool, "目录、标识与锁定位置一致", "主池不可用或身份不符", "核对存储挂载和仓库标识，避免重新初始化")
 	reading("system", "控制库", d.localAt, 7200, d.db, "快速检查与外键检查通过", "检查失败或超时", "检查磁盘与 SQLite 日志，保留现场并核对控制库备份")
-	cap := result["capacity"].(backup.Capacity)
+
 	for _, vol := range []struct {
 		name  string
 		value backup.Volume
@@ -220,7 +251,7 @@ func (c *Console) diagnosticView(s session, result map[string]any, at int64) (di
 		}
 		add("capacity", vol.name, state, msg, fix, at)
 	}
-	for _, h := range result["hosts"].([]record) {
+	for _, h := range hosts {
 		if h["configChanged"] == "1" {
 			add("source", h["name"], "failed", "来源配置缺失或变更", "核对已登记来源与当前配置", at)
 			continue
@@ -229,11 +260,11 @@ func (c *Console) diagnosticView(s session, result map[string]any, at int64) (di
 		if e != nil {
 			return v, e
 		}
-		reading("source", h["name"], t, 900, h["probe"] == "连接正常", "连接正常", h["probe"], "核对来源可用性、访问权限和连接配置")
+		reading("source", h["name"], t, 900, h["probe"] == "连接正常", "连接正常", h["probe"], sourceAdvice)
 	}
 	if s.Role == "admin" {
-		for _, id := range slices.Sorted(maps.Keys(c.targets)) {
-			target := c.targets[id]
+		for _, id := range slices.Sorted(maps.Keys(targets)) {
+			target := targets[id]
 			if target.ID == "" {
 				add("target", id, "unknown", "尚未登记", "请在存储池页面核对并登记", 0)
 				continue
@@ -242,7 +273,7 @@ func (c *Console) diagnosticView(s session, result map[string]any, at int64) (di
 			if r.fingerprint != target.Fingerprint() {
 				r = targetReading{}
 			}
-			reading("target", id, r.checked, 900, r.ok, "池标识读回一致", "无法读取或标识不匹配", "核对目标网络、凭据、挂载和池标识")
+			reading("target", id, r.checked, 900, r.ok, targetOK, targetFailure, targetAdvice)
 		}
 		if c.control.dir == "" {
 			add("system", "控制库备份", "warning", "未配置每日备份", "配置独立备份目录和密钥并验证恢复", 0)

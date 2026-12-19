@@ -490,6 +490,30 @@ test("system diagnostic results, roles, progress and explicit remote checks",asy
  run('data.me.Role="restorer";render()');
  assert.doesNotMatch(nav(),/系统诊断/);
 });
+test("diagnostic history paging, changes, alert links and admin-only visibility",async()=>{
+ const {run,html}=consoleUI();
+ run(`page="diagnostics";data.diagnostics={Checks:[],History:[{id:"16",mode:"connections",actor:"<admin>",started:"4",ended:"5",total:"9",failed:"0",changed:"1",recovered:"1"}],Next:"7"};render()`);
+ assert.match(html(),/巡检历史/);
+ assert.match(html(),/其中恢复 1 项/);
+ assert.match(html(),/&lt;admin&gt;/);
+ assert.match(html(),/下一页/);
+ await run('refresh=async()=>render();diagnosticCommand("diagnostic-next","7")');
+ assert.equal(run("historyPath()"),"dashboard?diagnostics=1&before=7");
+ assert.match(html(),/上一页/);
+ await run('diagnosticCommand("diagnostic-prev","")');
+ assert.equal(run("historyPath()"),"dashboard?diagnostics=1");
+ await run(`dialog.showModal=()=>{};api=async path=>[{group:"source",name:"<host>",state:"ok",previous:"failed",message:path},{group:"system",name:"rsync",state:"failed",message:"<err>"}];diagnosticCommand("diagnostic-detail","16")`);
+ const detail=run('$("#detail").innerHTML');
+ assert.match(detail,/diagnostics\/16/);
+ assert.match(detail,/已恢复/);
+ assert.match(detail,/首次检查/);
+ assert.match(detail,/&lt;host&gt;/);
+ assert.match(detail,/&lt;err&gt;/);
+ assert.match(run('noticeKind("diagnostic-target-abc")'),/目标池巡检 · abc/);
+ assert.match(run('riskAction({area:"diagnostic"})'),/查看巡检/);
+ run('data.me.Role="operator";render()');
+ assert.doesNotMatch(html(),/巡检历史|查看对比|&lt;admin&gt;/);
+});
 test("reminder settings, quiet hours, delivery labels and roles",()=>{
  const {run,html,nav}=consoleUI();
  run(`page="notices";data.incidents=[];data.channels={hook:"webhook"};data.reminders={Policy:{UnclaimedMinutes:10,EscalateMinutes:60,RepeatMinutes:15,QuietStart:"22:00",QuietEnd:"07:00",Zone:"Asia/Shanghai"},Quiet:true};

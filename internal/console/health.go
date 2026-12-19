@@ -65,6 +65,8 @@ func (c *Console) health(s session, dashboard map[string]any, at int64) (healthV
 	for _, a := range alarms {
 		area, location := "backup", ""
 		switch kind := a["kind"]; {
+		case strings.HasPrefix(kind, "diagnostic-"):
+			area, location = "diagnostic", kind
 		case kind == "capacity", kind == "freshness", kind == "missed":
 			continue // evaluated live from the same data as the job and pool pages
 		case kind == "drill" || strings.HasPrefix(kind, "drill-"):
