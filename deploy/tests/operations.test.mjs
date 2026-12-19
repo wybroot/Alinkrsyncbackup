@@ -11,7 +11,7 @@ function consoleUI(){
  }
  const ctx=vm.createContext({URLSearchParams,Blob,document:{querySelector:element,addEventListener(){}},fetch:()=>new Promise(()=>{}),clearTimeout(){},AbortSignal});
  const run=s=>vm.runInContext(s,ctx);
- for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","lifecycle","inspections","reports","templates","flow","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
+ for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","lifecycle","inspections","reports","templates","flow","guard","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
  run(`data={me:{Role:"admin",Name:"owner"},runs:[],versions:[],jobs:[{id:"first",name:"<demo>",host:"files",due:"0"}],replicas:[],alarms:[],
  operations:{at:2000000,completed:[],failedCopies:[],runs:[{state:"succeeded",count:"3"},{state:"failed",count:"1"},{state:"canceled",count:"2"}],
  trend:[{at:"1999999",poolTotal:"100",poolFree:"5",controlTotal:"0",controlFree:"0"}],config:{version:"preview"},controlBackup:[]}}`);
@@ -413,4 +413,19 @@ test("task flow order, scope, cycle checks and escaped window summary",()=>{
  assert.doesNotMatch(form,/value="old"|value="files"|<demo>/);
  assert.match(form,/value="first" selected/);
  assert.match(form,/value="0" selected/);
+});
+
+test("guard expiry, review and role boundaries",()=>{
+ const {run}=consoleUI();
+ run('const guarded={id:"ver",locked:"1",holdUntil:"0",warning:"<alert>"}');
+ assert.match(run("guardStatus(guarded)"),/&lt;alert&gt;/);
+ assert.match(run("guardButtons(guarded,true)"),/复核异常/);
+ assert.doesNotMatch(run("guardButtons(guarded,true)"),/解锁/);
+ assert.equal(run("guardButtons(guarded,false)"),"");
+ run('guarded.warning="";guarded.holdUntil="4102444800"');
+ assert.doesNotMatch(run("guardButtons(guarded,true)"),/解锁/);
+ assert.match(run("guardButtons(guarded,true)"),/延长保护/);
+ run('guarded.holdUntil="1"');
+ assert.match(run("guardButtons(guarded,true)"),/解锁/);
+ assert.match(run('guardButtons({locked:"0",id:"ver",expires:"1"},false)'),/撤回并锁定/);
 });

@@ -59,6 +59,11 @@ func Open(path string, create bool) (*DB, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := db.Exec(`CREATE TABLE IF NOT EXISTS version_guards(id TEXT PRIMARY KEY REFERENCES protection(id) ON DELETE CASCADE,
+ until_at INTEGER NOT NULL DEFAULT 0,warning TEXT NOT NULL DEFAULT '',revision TEXT NOT NULL)`); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &db, nil
 }
 

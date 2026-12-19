@@ -293,6 +293,18 @@ func (s *Store) BackupWithID(ctx context.Context, job string, src Source, id str
 	if err != nil {
 		return v, err
 	}
+	if !src.Export && src.Database == nil && len(previous) > 0 {
+		msg, block := changeWarning(previous, entries, src.VM == "")
+		if msg != "" {
+			if err = s.freezeBaseline(job, rows[0][0], msg); err != nil {
+				return v, err
+			}
+			s.Progress(msg + "，已保护上次版本")
+			if block && len(entries) > 0 {
+				return v, fmt.Errorf("%s，暂停发布", msg)
+			}
+		}
+	}
 	if len(entries) == 0 {
 		return v, errors.New("源目录为空，未发布版本")
 	}
@@ -312,21 +324,6 @@ func (s *Store) BackupWithID(ctx context.Context, job string, src Source, id str
 		v.Export, err = s.checkWindows(tree, job, src, entries, smb)
 		if err != nil {
 			return v, err
-		}
-	}
-	if !src.Export && src.Database == nil && len(previous) >= 100 {
-		names := make(map[string]bool, len(entries))
-		for _, e := range entries {
-			names[string(e.Path)] = true
-		}
-		missing := 0
-		for _, e := range previous {
-			if !names[string(e.Path)] {
-				missing++
-			}
-		}
-		if missing*10 > len(previous)*3 {
-			return v, fmt.Errorf("缺少 %d/%d 项，暂停发布", missing, len(previous))
 		}
 	}
 	v, err = s.seal(work, v, entries)

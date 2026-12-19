@@ -75,6 +75,30 @@ func TestRetainRestoreLockAndFreeze(t *testing.T) {
 	save(t, s, src)
 	must(t, s.Maintain(t.Context(), at.Add(26*time.Hour)))
 	must(t, s.Maintain(t.Context(), at.Add(51*time.Hour)))
+	// Publication clears the backup error, but the separate anomaly must
+	// remain open until review. Even unrelated candidates stay frozen.
+	for _, id := range []string{candidate.ID, latest.ID} {
+		_, _, err = s.Verify(t.Context(), id)
+		must(t, err)
+	}
+	rows, err := s.db.Query("SELECT id FROM protection JOIN version_guards USING(id) WHERE locked=1 AND warning<>'' AND expires=0")
+	must(t, err)
+	if len(rows) != 1 || rows[0][0] != latest.ID {
+		t.Fatal(rows)
+	}
+	// Simulate the review performed by the console and restart the grace period.
+	must(t, s.db.Exec("UPDATE version_guards SET warning='' WHERE id=?", latest.ID))
+	must(t, Alarm(s.db, "documents", "anomaly", ""))
+	must(t, s.Maintain(t.Context(), at.Add(52*time.Hour)))
+	must(t, s.Maintain(t.Context(), at.Add(75*time.Hour)))
+	_, _, err = s.Verify(t.Context(), candidate.ID)
+	must(t, err)
+	must(t, s.Maintain(t.Context(), at.Add(77*time.Hour)))
+	_, _, err = s.Verify(t.Context(), latest.ID)
+	must(t, err)
+	must(t, s.db.Exec("UPDATE protection SET locked=0 WHERE id=?", latest.ID))
+	must(t, s.Maintain(t.Context(), at.Add(78*time.Hour)))
+	must(t, s.Maintain(t.Context(), at.Add(103*time.Hour)))
 	for _, id := range []string{old.ID, locked.ID} {
 		_, _, err = s.Verify(t.Context(), id)
 		must(t, err)

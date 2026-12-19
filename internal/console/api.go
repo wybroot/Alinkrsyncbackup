@@ -45,6 +45,8 @@ func decodeLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) b
 }
 
 type action struct {
+	HoldDays               int
+	Reason                 string
 	Flow                   *flowRule
 	InspectionDays         *int
 	Setup                  *jobSetup
@@ -187,7 +189,7 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 					e = c.recordPlan(s.Name, id, "更新保留策略")
 				}
 			case "POST /api/v1/versions/{id}/{op}":
-				out, after, e = c.protect(s, id, r.PathValue("op"))
+				out, after, e = c.protect(s, id, r.PathValue("op"), in)
 			default:
 				out, after, e = c.change(s, r.Pattern, id, r.Header.Get("Idempotency-Key"), in)
 			}

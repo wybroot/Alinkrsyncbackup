@@ -4,9 +4,12 @@ import (
 	"alinkbackup/internal/backup"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -159,26 +162,72 @@ func (c *Console) retention(s session, id string, in action) (any, func(), error
 	return view, nil, err
 }
 
-func (c *Console) protect(s session, id, op string) (any, func(), error) {
+func (c *Console) protect(s session, id, op string, in action) (any, func(), error) {
 	if !s.canRun() {
 		return nil, nil, problem("无操作权限")
 	}
-	rows, err := c.db.Query("SELECT p.host FROM protection b JOIN runs r ON b.id=r.id LEFT JOIN plans p ON p.id=r.job WHERE b.id=? AND b.id NOT IN (SELECT id FROM removals)", id)
+	rows, err := c.db.Query("SELECT p.host,r.job,b.locked,coalesce(g.until_at,0),g.warning,coalesce(g.revision,b.id) FROM protection b LEFT JOIN version_guards g ON g.id=b.id JOIN runs r ON b.id=r.id LEFT JOIN plans p ON p.id=r.job WHERE b.id=? AND b.id NOT IN (SELECT id FROM removals)", id)
 	if err != nil {
 		return nil, nil, err
 	}
 	if len(rows) == 0 || !s.allowed(rows[0][0]) {
 		return nil, nil, problem("版本不可用或无操作权限")
 	}
+	r := rows[0]
+	until, e := strconv.ParseInt(r[3], 10, 64)
+	if e != nil {
+		return nil, nil, e
+	}
+	reason := strings.TrimSpace(in.Reason)
+	if op == "hold" || op == "review" || op == "unlock" {
+		if s.Role != "admin" {
+			return nil, nil, problem("需要管理员权限")
+		}
+		if in.Name != id || in.Token != r[5] || reason == "" || len(reason) > 300 || strings.ContainsAny(reason, "\r\n\x00") {
+			return nil, nil, problem("请核对完整版本 ID、保护状态与操作原因，刷新后重试")
+		}
+	}
 	var query, msg string
 	switch op {
-	case "lock":
+	case "lock", "hold":
 		query, msg = "UPDATE protection SET locked=1,expires=0 WHERE id=?", "保护版本并撤销清理"
-	case "unlock":
-		if s.Role != "admin" {
-			return nil, nil, problem("仅管理员可解除保护")
+		if op == "hold" {
+			if in.HoldDays < 1 || in.HoldDays > 3650 {
+				return nil, nil, problem("最短保护期限为 1 至 3650 天")
+			}
+			deadline := now() + int64(in.HoldDays)*86400
+			if deadline <= until {
+				return nil, nil, problem("只能延长现有保护期")
+			}
+			until = deadline
+			msg = fmt.Sprintf("设置最短保护期 %d 天 · %s", in.HoldDays, reason)
+		} else if r[2] == "1" {
+			return nil, nil, problem("版本已锁定")
 		}
-		query, msg = "UPDATE protection SET locked=0,expires=0 WHERE id=?", "解除版本保护"
+		if err = c.db.Exec(`INSERT INTO version_guards(id,until_at,revision) VALUES(?,?,?)
+ ON CONFLICT(id) DO UPDATE SET until_at=excluded.until_at,revision=excluded.revision`, id, stamp(until), token()); err != nil {
+			return nil, nil, err
+		}
+	case "review":
+		if r[4] == "" {
+			return nil, nil, problem("没有待复核的异常")
+		}
+		if err = c.db.Exec("UPDATE version_guards SET warning='',revision=? WHERE id=?", token(), id); err != nil {
+			return nil, nil, err
+		}
+		if err = c.db.Exec(`DELETE FROM alarms WHERE job=? AND kind='anomaly' AND NOT EXISTS(
+ SELECT 1 FROM version_guards JOIN runs USING(id) WHERE job=? AND warning<>'')`, r[1], r[1]); err != nil {
+			return nil, nil, err
+		}
+		query, msg = "UPDATE protection SET locked=1,expires=0 WHERE id=?", "复核异常并保持锁定 · "+reason
+	case "unlock":
+		if r[2] != "1" || until > now() || r[4] != "" {
+			return nil, nil, problem("请先复核异常，并等待最短保护期结束")
+		}
+		if err = c.db.Exec(`INSERT INTO version_guards(id,revision) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,until_at=0`, id, token()); err != nil {
+			return nil, nil, err
+		}
+		query, msg = "UPDATE protection SET locked=0,expires=0 WHERE id=?", "解除版本保护 · "+reason
 	case "verify":
 		query, msg = "UPDATE protection SET requested=1,expires=0 WHERE id=?", "申请读回校验"
 	default:

@@ -13,8 +13,8 @@ var errFilter = errors.New("版本查询条件或时间范围无效")
 // Keep the original dashboard response for clients without history filters.
 // A rowid cursor keeps subsequent pages stable when a new backup is published.
 func (c *Console) versions(s session, q url.Values) ([]record, string, error) {
-	const cols = "cursor id job name started status entries bytes checked locked expires requested dataTime batch"
-	sql := `SELECT r.rowid,r.id,r.job,coalesce(p.name,r.job),r.started,b.status,b.entries,b.bytes,k.checked,k.locked,k.expires,k.requested,k.data_time,t.batch FROM snapshots b JOIN runs r USING(id) JOIN protection k USING(id) LEFT JOIN batches t ON t.version=r.id LEFT JOIN plans p ON p.id=r.job WHERE (?='*' OR p.host=?) AND r.id NOT IN (SELECT id FROM removals)`
+	const cols = "cursor id job name started status entries bytes checked locked expires requested dataTime batch holdUntil warning guardRevision"
+	sql := `SELECT r.rowid,r.id,r.job,coalesce(p.name,r.job),r.started,b.status,b.entries,b.bytes,k.checked,k.locked,k.expires,k.requested,k.data_time,t.batch,coalesce(g.until_at,0),g.warning,coalesce(g.revision,r.id) FROM snapshots b JOIN runs r USING(id) JOIN protection k USING(id) LEFT JOIN version_guards g ON g.id=r.id LEFT JOIN batches t ON t.version=r.id LEFT JOIN plans p ON p.id=r.job WHERE (?='*' OR p.host=?) AND r.id NOT IN (SELECT id FROM removals)`
 	args := []string{s.Scope, s.Scope}
 	limit := 200
 	if q.Get("history") == "1" {
@@ -38,6 +38,8 @@ func (c *Console) versions(s session, q url.Values) ([]record, string, error) {
 		case "ready", "suspect":
 			sql += " AND b.status=?"
 			args = append(args, q.Get("status"))
+		case "warning":
+			sql += " AND g.warning<>''"
 		case "locked":
 			sql += " AND k.locked=1"
 		case "expiring":

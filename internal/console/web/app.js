@@ -2,7 +2,7 @@
 const $=s=>document.querySelector(s);
 const esc=x=>String(x??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
 const pages={home:"备份概览",operations:"运维中心",reports:"统计报表",connections:"业务配置",templates:"策略模板",hosts:"来源主机",jobs:"备份任务",runs:"运行记录",events:"日志查询",versions:"备份版本",inspections:"完整性巡检",drills:"恢复演练",copies:"副本管理",pool:"存储池",notices:"告警通知",audit:"操作审计",accounts:"账号与会话",settings:"系统配置"};
-const noticeKinds={backup:"备份失败",drill:"恢复演练",control:"控制库备份",capacity:"容量",maintenance:"保留维护",source:"来源异常",inspection:"主池巡检",integrity:"完整性",test:"渠道测试"};
+const noticeKinds={anomaly:"异常变更",backup:"备份失败",drill:"恢复演练",control:"控制库备份",capacity:"容量",maintenance:"保留维护",source:"来源异常",inspection:"主池巡检",integrity:"完整性",test:"渠道测试"};
 const noticeKind=k=>esc(noticeKinds[k]||(k.startsWith("drill-")?"副本演练 · "+k.slice(6):k.startsWith("copy-")?"副本 #"+k.slice(5):k));
 function noticePage(){
  const incidentTable=table("当前告警",["任务","类型","发生时间","处理人"],data.incidents.map(i=>[
@@ -79,7 +79,7 @@ function versionFilters(){
  area.dataset.mode=page;
  const opts=data.jobs.map(j=>'<option value="'+esc(j.id)+'">'+esc(j.name)+'</option>').join("");
  const statuses=logs?["succeeded","failed","running","queued","canceling","canceled"].map(s=>[s,labels[s]]):
-  [["ready","可恢复"],["suspect","疑似损坏"],["locked","已锁定"],["expiring","计划清理"]];
+  [["ready","可恢复"],["suspect","疑似损坏"],["locked","已锁定"],["warning","异常待复核"],["expiring","计划清理"]];
  area.innerHTML=`<form id="historyForm" class="filters">
   <label>任务<select name="job"><option value="">全部任务</option>${opts}</select></label>
   <label>${logs?"运行状态":"状态"}<select name="status"><option value="">全部状态</option>${statuses.map(([s,title])=>'<option value="'+s+'">'+title+'</option>').join("")}</select></label>
@@ -197,9 +197,9 @@ function render(){
   esc(v.name)+"<small>"+esc(v.id)+"</small>",when(v.dataTime)+"<small>"+esc(v.batch||"文件采集")+"</small>",
   badge(v.status)+"<small>"+(v.requested==="1"?"等待校验":when(v.checked))+"</small>",
   esc(v.entries)+"<small>"+size(v.bytes)+"</small>",
-  v.locked==="1"?"已锁定":v.expires!=="0"?"计划清理<small>"+when(v.expires)+"</small>":"按策略保留",
+  guardStatus(v),
   ...(restore?[v.status==="ready"?button("restore","浏览 / 恢复",v.id):"—"]:[]),
-  ...(write?[(v.requested==="1"?"":button("verify","读回校验",v.id))+(v.locked==="1"?(admin?button("unlock","解锁",v.id):""):button("lock",v.expires!=="0"?"撤回并锁定":"锁定",v.id))]:[])
+  ...(write?[(v.requested==="1"?"":button("verify","读回校验",v.id))+guardButtons(v,admin)]:[])
  ]),"没有符合条件的版本，请调整查询条件")+'<div class="pager">'+(historyCursors.length>1?button("prevVersions","上一页"):"")+"<span>本页 "+versions.length+" 条</span>"+(data.nextVersion?button("nextVersions","下一页"):"")+"</div>"+(restore?deliveryTable():"");break;
  case "copies":
   html=table("复制任务",["来源 → 目标","触发方式","本地最近可用","副本最近通过","待同步 / 保护容量",...(admin?["操作"]:[])],replicas.map(r=>[
@@ -479,8 +479,8 @@ document.addEventListener("click",async e=>{
    await api((["pause","resume"].includes(op)?"replicas/":"copies/")+id+"/"+op,"POST",body);
    await refresh();return;
   }
-  if(["verify","lock","unlock"].includes(op)){
-   if(op==="unlock"&&!confirm("解除保护后，该版本将重新参与保留策略计算。确认解锁？"))return;
+  if(["hold","review","unlock"].includes(op)){guardDialog(op,id);return}
+  if(["verify","lock"].includes(op)){
    await api("versions/"+id+"/"+op,"POST",{});
    await refresh();toast(op==="verify"?"已申请读回校验":"已更新保护状态");return;
   }
