@@ -9,7 +9,7 @@ root = Path(__file__).resolve().parents[1]
 binary = root / "bin" / "alinkbackup"
 if platform.system() != "Linux" or platform.machine() != "x86_64":
     raise SystemExit("This preview package targets Linux AMD64.")
-if "M31-preview" not in subprocess.check_output([binary, "version"], text=True):
+if "M32-preview" not in subprocess.check_output([binary, "version"], text=True):
     raise SystemExit("Rebuild bin/alinkbackup first.")
 helper = binary.parent / "alinkwindows-linux-amd64"
 windows = binary.parent / "alinkwindows.exe"
@@ -20,12 +20,12 @@ offset = int.from_bytes(pe[60:64], "little")
 if pe[:2] != b"MZ" or pe[offset:offset+6] != b"PE\0\0\x64\x86" or b"M7-preview" not in pe:
     raise SystemExit("Rebuild bin/alinkwindows.exe for Windows x64 first.")
 windows.with_suffix(".exe.sha256").write_text(f"{hashlib.sha256(pe).hexdigest()}  {windows.name}\n")
-package = binary.parent / "alinkbackup-m31-linux-amd64.tar.gz"
+package = binary.parent / "alinkbackup-m32-linux-amd64.tar.gz"
 with tarfile.open(package, "w:gz") as archive:
     archive.add(binary, "alinkbackup")
     for path in (helper, windows, windows.with_suffix(".exe.sha256")):
         archive.add(path, path.name)
-    for name in ("alinkbackup.service", "check_upgrade.py", "check_install.py",
+    for name in ("alinkbackup.service", "check_trial.py", "check_restore_size.py", "check_upgrade.py", "check_install.py",
                  "profiles.example.json", "sources.example.json", "destinations.example.json", "agent.example.json",
                  "database.example.json", "check_database.py",
                  "windows.example.json", "check_windows.py",

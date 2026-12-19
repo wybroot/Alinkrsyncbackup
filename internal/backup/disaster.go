@@ -352,6 +352,20 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 				return err
 			}
 		}
+		// A recovered checkpoint can predate a cancellation or a successful
+		// removal. Never carry deletion authority to a replacement node.
+		cleanup, e := s.db.Query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='replica_cleanup'")
+		if e != nil {
+			return e
+		}
+		if len(cleanup) > 0 {
+			if e = s.db.Exec("UPDATE replica_cleanup SET state='blocked',detail='控制库重建，已停止旧清理申请，请重新核对' WHERE state IN ('waiting','deleting')"); e != nil {
+				return e
+			}
+			if e = s.db.Exec("UPDATE copies SET state='failed',phase='控制库重建，清理结果待核对' WHERE state='retiring'"); e != nil {
+				return e
+			}
+		}
 		tables, err := s.db.Query("SELECT name FROM sqlite_master WHERE type='table' AND name='plans'")
 		if err != nil {
 			return err

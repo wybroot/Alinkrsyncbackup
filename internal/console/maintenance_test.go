@@ -67,6 +67,16 @@ func TestDailyRestoreSuspendsWebOperations(t *testing.T) {
 	job := a.job(t)
 	a.call(t, "PUT", "jobs/"+job, planBody, 200)
 	a.post(t, "jobs/"+job+"/runs", "{}")
+	// Include both phases of an old cleanup in the encrypted control backup.
+	must(t, f.c.db.Exec("INSERT INTO replicas(id,job,target,pool,config) VALUES('rep',?,'vault','pool','config')", job))
+	for _, state := range []string{"waiting", "deleting"} {
+		copyState := "succeeded"
+		if state == "deleting" {
+			copyState = "retiring"
+		}
+		must(t, f.c.db.Exec("INSERT INTO copies(replica,origin,data_time,digest,bytes,state,checked) VALUES('rep',?,'2026-01-01T00:00:00Z','sample',100,?,unixepoch())", state, copyState))
+		must(t, f.c.db.Exec("INSERT INTO replica_cleanup(copy,ticket,state,due,manifest) SELECT id,origin,origin,unixepoch()-1,'old' FROM copies WHERE origin=?", state))
+	}
 	dir := t.TempDir()
 	key := filepath.Join(t.TempDir(), "key")
 	seed := make([]byte, 32)
@@ -94,7 +104,7 @@ func TestDailyRestoreSuspendsWebOperations(t *testing.T) {
 	db, err := catalog.Open(filepath.Join(dest, "catalog.db"), false)
 	must(t, err)
 	defer db.Close()
-	for _, q := range []string{"SELECT 1 FROM plans WHERE due>0", "SELECT 1 FROM queue WHERE state='queued'", "SELECT 1 FROM accounts WHERE role!='disabled'", "SELECT 1 FROM protection WHERE locked=0 OR expires!=0"} {
+	for _, q := range []string{"SELECT 1 FROM replica_cleanup WHERE state IN ('waiting','deleting')", "SELECT 1 FROM copies WHERE state='retiring'", "SELECT 1 FROM plans WHERE due>0", "SELECT 1 FROM queue WHERE state='queued'", "SELECT 1 FROM accounts WHERE role!='disabled'", "SELECT 1 FROM protection WHERE locked=0 OR expires!=0"} {
 		rows, err := db.Query(q)
 		must(t, err)
 		if len(rows) > 0 {

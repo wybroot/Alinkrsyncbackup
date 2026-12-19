@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 const nodes=new Map();
 const element=selector=>{
  if(!nodes.has(selector))nodes.set(selector,{
-  innerHTML:"",hidden:false,isConnected:true,options:[],elements:{Cron:{value:"0 2 * * *"},namedItem(k){return this[k]??={value:""}}},
+  dataset:{},innerHTML:"",hidden:false,isConnected:true,options:[],elements:{Cron:{value:"0 2 * * *"},namedItem(k){return this[k]??={value:""}}},
   replaceChildren(){this.innerHTML="";this.firstChild=null},
   showModal(){this.open=true},close(){this.open=false},
   querySelector(name){return element(selector+" "+name)}
@@ -19,7 +19,10 @@ const context=vm.createContext({
  FormData:class{ *[Symbol.iterator](){yield* Object.entries({Name:"合同",Host:"docs",Cron:"0 2 * * *",Zone:"Asia/Shanghai"})} },
 });
 const run=code=>vm.runInContext(code,context);
-for(const file of ["restore.js","app.js"]){
+const index=fs.readFileSync(new URL("../internal/console/web/index.html",import.meta.url),"utf8");
+const scripts=Array.from(index.matchAll(/<script defer src="\/([\w-]+\.js)"><\/script>/g),m=>m[1]);
+assert.equal(scripts.at(-1),"app.js");
+for(const file of scripts){
  const source=fs.readFileSync(new URL("../internal/console/web/"+file,import.meta.url),"utf8");
  run(source.replace(/\nrefresh\(\);\s*$/,"\n"));
 }
@@ -47,20 +50,20 @@ await press("prevVersions");
 assert.match(body(),/第 1 页/);
 await press("clearFilters");
 assert.doesNotMatch(run("historyPath()"),/job=j1/);
-await press("job");
+await press("job","j1");
 const form=element("#editor");
 const submit=()=>form.onsubmit({preventDefault(){},target:form});
 await submit();
 assert.match(element("#review").innerHTML,/09:00/);
-assert.equal(run('calls.filter(c=>c.path==="jobs").length'),0);
+assert.equal(run('calls.filter(c=>c.path==="jobs/j1"&&c.method==="PUT").length'),0);
 element("#back").onclick();
 await submit();
 await submit();
-assert.equal(run('calls.filter(c=>c.path==="jobs").length'),1);
+assert.equal(run('calls.filter(c=>c.path==="jobs/j1"&&c.method==="PUT").length'),1);
 assert.equal(run('calls.filter(c=>c.path==="jobs/preview").length'),2);
 run('page="versions"; data.me.Role="auditor";render()');
-assert.doesNotMatch(body(),/恢复 \/ 下载/);
+assert.doesNotMatch(body(),/浏览 \/ 恢复/);
 run('data.me.Role="restorer";render()');
-assert.match(body(),/恢复 \/ 下载/);
+assert.match(body(),/浏览 \/ 恢复/);
 assert.doesNotMatch(body(),/读回校验/);
 console.log("首页筛选、历史翻页、计划确认、角色操作与阶段进度的离线渲染检查通过。");
