@@ -255,6 +255,9 @@ func (c *Console) copyAction(s session, id, op string, in action) error {
 		return problem("无操作权限")
 	}
 	state := rows[0][1]
+	if state == "retiring" || state == "expired" {
+		return problem("副本已进入清理流程")
+	}
 	next, msg := "queued", "重试原版本"
 	switch op {
 	case "verify":
@@ -324,9 +327,9 @@ func (c *Console) copyView(s session, out map[string]any) error {
 	}
 	plans, err := c.records("id job name target enabled cron zone due recheck days pending bytes oldest latest used warnMiB",
 		`SELECT r.id,r.job,p.name,r.target,r.enabled,r.cron,r.zone,r.due,r.recheck,coalesce((SELECT days FROM inspection_plans WHERE job=r.job AND replica=r.id),30*r.recheck),
- (SELECT count(*) FROM copies WHERE replica=r.id AND state NOT IN ('succeeded','abandoned')),
- (SELECT coalesce(sum(bytes),0) FROM copies WHERE replica=r.id AND state NOT IN ('succeeded','abandoned')),
- (SELECT min(created) FROM copies WHERE replica=r.id AND state NOT IN ('succeeded','abandoned')),
+ (SELECT count(*) FROM copies WHERE replica=r.id AND state NOT IN ('succeeded','abandoned','expired','retiring')),
+ (SELECT coalesce(sum(bytes),0) FROM copies WHERE replica=r.id AND state NOT IN ('succeeded','abandoned','expired','retiring')),
+ (SELECT min(created) FROM copies WHERE replica=r.id AND state NOT IN ('succeeded','abandoned','expired','retiring')),
  (SELECT data_time FROM copies WHERE replica=r.id AND state='succeeded' ORDER BY data_time DESC LIMIT 1),
  (SELECT coalesce(sum(bytes),0) FROM copies WHERE replica=r.id AND checked>0),
  coalesce((SELECT warn_mib FROM replica_retention WHERE replica=r.id),0)
@@ -372,7 +375,10 @@ func (c *Console) copyWorker(ctx context.Context) error {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		more, err := c.copyOne(ctx)
+		more, err := c.cleanupOne(ctx)
+		if err == nil && !more && ctx.Err() == nil {
+			more, err = c.copyOne(ctx)
+		}
 		if err == nil && !more && ctx.Err() == nil {
 			more, err = c.runDrillLane(ctx, copyLane)
 		}

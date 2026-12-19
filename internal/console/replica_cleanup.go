@@ -1,0 +1,210 @@
+package console
+
+import (
+	"alinkbackup/internal/backup"
+	"context"
+	"errors"
+	"strings"
+	"time"
+)
+
+func (c *Console) cleanupAction(s session, id, op string, in action) error {
+	if s.Role != "admin" {
+		return problem("仅管理员可申请或撤销清理")
+	}
+	rows, e := c.db.Query(`SELECT c.id,r.target,x.state,x.ticket,r.enabled FROM copies c JOIN replicas r ON r.id=c.replica
+ LEFT JOIN replica_cleanup x ON x.copy=c.id WHERE c.replica=? AND c.origin=?`, id, in.Origin)
+	if e != nil {
+		return e
+	}
+	if len(rows) != 1 {
+		return problem("副本不存在")
+	}
+	r := rows[0]
+	label := "撤销副本清理 · " + r[1]
+	if op == "cancel-cleanup" {
+		if r[2] != "waiting" || r[3] != in.Token {
+			return problem("申请已变化或已进入执行阶段")
+		}
+		e = c.db.Exec("UPDATE replica_cleanup SET state='canceled',detail='管理员已撤销' WHERE copy=?", r[0])
+	} else {
+		raw, err := c.replicaRetention(s, id, action{})
+		if err != nil {
+			return err
+		}
+		v := raw.(replicaPreview)
+		reason := strings.TrimSpace(in.Reason)
+		if (v.Driver != "local" && v.Driver != "nas") || v.Mode != "" || r[4] != "1" {
+			return problem("仅支持已启用的本地盘或 NAS 复制任务")
+		}
+		if in.Token != v.Token || in.Name != in.Origin || reason == "" || len(reason) > 300 || strings.ContainsAny(reason, "\r\n\x00") {
+			return problem("请刷新预览，核对完整版本 ID 并填写原因")
+		}
+		if _, ok := cleanupCandidate(v, in.Origin); !ok || r[2] == "waiting" || r[2] == "deleting" {
+			return problem("副本未超出保留范围或已有清理申请")
+		}
+		label = "申请清理副本 · " + r[1] + " · " + reason
+		e = c.db.Exec(`INSERT INTO replica_cleanup(copy,ticket,state,due) VALUES(?,?,'waiting',?)
+ ON CONFLICT(copy) DO UPDATE SET ticket=excluded.ticket,state='waiting',due=excluded.due,manifest='',detail=''`, r[0], token(), stamp(now()+86400))
+	}
+	if e != nil {
+		return e
+	}
+	return audit(c.db, s.Name, label, in.Origin)
+}
+
+// Require a newer successful copy in this same pool that is not queued for removal.
+func cleanupCandidate(v replicaPreview, origin string) (string, bool) {
+	keeper := ""
+	for _, d := range v.Versions {
+		if d.Origin == origin {
+			return keeper, d.Candidate && keeper != ""
+		}
+		if keeper == "" && d.State == "succeeded" && d.Checked > 0 && !d.Candidate && d.Cleanup != "waiting" && d.Cleanup != "deleting" {
+			keeper = d.Origin
+		}
+	}
+	return "", false
+}
+
+type cleanupWork struct {
+	copy, replica, ticket, origin, job, sum, manifest string
+	keeper, keeperSum, preview                        string
+	target                                            backup.Target
+}
+
+func (c *Console) validateCleanup(w *cleanupWork) error {
+	raw, e := c.replicaRetention(session{Role: "admin"}, w.replica, action{})
+	if e != nil {
+		return e
+	}
+	v := raw.(replicaPreview)
+	keeper, ok := cleanupCandidate(v, w.origin)
+	if !ok || w.preview != "" && w.preview != v.Token {
+		return problem("保留条件已变化")
+	}
+	rows, e := c.db.Query(`SELECT k.digest FROM copies k JOIN replicas r ON r.id=k.replica
+ JOIN replica_cleanup x ON x.copy=? WHERE k.replica=? AND k.origin=? AND r.enabled=1
+ AND x.ticket=? AND x.state='waiting' AND x.due<=unixepoch()`, w.copy, w.replica, keeper, w.ticket)
+	if e != nil {
+		return e
+	}
+	if len(rows) != 1 {
+		return problem("清理申请已变化或复制任务暂停")
+	}
+	w.preview, w.keeper, w.keeperSum = v.Token, keeper, rows[0][0]
+	return nil
+}
+
+// Run on the single copy worker. No network or disk reads under c.mu.
+// The durable transition to deleting is the final cancellation boundary.
+func (c *Console) cleanupOne(parent context.Context) (bool, error) {
+	c.mu.Lock()
+	rows, err := c.db.Query(`SELECT c.id,c.replica,x.ticket,c.origin,r.job,c.digest,x.manifest,r.target,r.config,r.pool,x.state,c.state
+ FROM replica_cleanup x JOIN copies c ON c.id=x.copy JOIN replicas r ON r.id=c.replica
+ WHERE x.state IN ('deleting','waiting') AND x.due<=unixepoch()
+ ORDER BY x.state='deleting' DESC,x.due,x.copy LIMIT 1`)
+	if err != nil || len(rows) == 0 {
+		c.mu.Unlock()
+		return false, err
+	}
+	settings := c.settings.Values
+	if !c.transfers.claim(copyLane, settings.Concurrency) {
+		c.mu.Unlock()
+		return false, nil
+	}
+	defer c.releaseTransfer(copyLane)
+	r := rows[0]
+	w := cleanupWork{copy: r[0], replica: r[1], ticket: r[2], origin: r[3], job: r[4], sum: r[5], manifest: r[6], target: c.targets[r[7]]}
+	if (r[10] == "deleting") != (w.manifest != "") || w.manifest != "" && r[11] != "retiring" {
+		c.mu.Unlock()
+		return false, errors.New("清理记录状态不一致")
+	}
+	if w.target.Fingerprint() != r[8] || w.target.ID != r[9] || (w.target.Driver != "local" && w.target.Driver != "nas") {
+		err = problem("目标配置变化")
+	} else if w.manifest == "" {
+		err = c.validateCleanup(&w)
+	}
+	c.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(parent, time.Duration(settings.CopyHours)*time.Hour)
+	defer cancel()
+	ctx = backup.WithBandwidth(ctx, settings.CopyKiB)
+	if w.manifest == "" && err == nil {
+		var manifest string
+		err = w.target.Recheck(ctx, c.store.Config, w.keeper, w.job, w.keeperSum, nil)
+		if err == nil {
+			manifest, err = w.target.PrepareRemoval(ctx, c.store.Config, w.origin, w.job, w.sum)
+		}
+		if err == nil && ctx.Err() == nil {
+			c.mu.Lock()
+			err = c.db.Transaction(func() error {
+				if e := c.validateCleanup(&w); e != nil {
+					return e
+				}
+				if e := c.db.Exec("UPDATE replica_cleanup SET state='deleting',manifest=?,detail='执行中' WHERE copy=?", manifest, w.copy); e != nil {
+					return e
+				}
+				if e := c.db.Exec("UPDATE copies SET state='retiring',phase='清理副本中' WHERE id=?", w.copy); e != nil {
+					return e
+				}
+				return audit(c.db, "@replica", "清理前读回通过，开始清理 "+r[7], w.origin)
+			})
+			c.mu.Unlock()
+			if err == nil {
+				w.manifest = manifest
+			}
+		}
+	}
+	if w.manifest != "" && err == nil {
+		err = w.target.FinishRemoval(ctx, w.origin, w.manifest)
+	}
+	if parent.Err() != nil {
+		return false, nil
+	}
+	if err == nil && w.manifest == "" {
+		err = ctx.Err()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return true, c.db.Transaction(func() error {
+		var bad problem
+		if err != nil && w.manifest == "" {
+			msg := "副本读回或目标校验失败，请检查后重新申请"
+			if errors.As(err, &bad) {
+				msg = bad.Error()
+			}
+			active, e := c.db.Query("SELECT 1 FROM replica_cleanup WHERE copy=? AND ticket=? AND state='waiting'", w.copy, w.ticket)
+			if e != nil || len(active) == 0 {
+				return e
+			}
+			if e = c.db.Exec("UPDATE replica_cleanup SET state='blocked',detail=? WHERE copy=?", msg, w.copy); e != nil {
+				return e
+			}
+			return audit(c.db, "@replica", "清理已停止 "+r[7]+" · "+msg, w.origin)
+		}
+		if err != nil {
+			msg := "清理未完成，请核对目标和对象，5 分钟后重试"
+			if e := c.db.Exec("UPDATE replica_cleanup SET due=?,detail=? WHERE copy=?", stamp(now()+300), msg, w.copy); e != nil {
+				return e
+			}
+			if e := c.db.Exec("UPDATE copies SET phase=? WHERE id=?", msg, w.copy); e != nil {
+				return e
+			}
+			return audit(c.db, "@replica", r[7]+" · "+msg, w.origin)
+		}
+		if e := c.db.Exec("UPDATE copies SET state='expired',phase='已按申请清理',checked=0 WHERE id=?", w.copy); e != nil {
+			return e
+		}
+		if e := c.db.Exec("UPDATE replica_cleanup SET state='done',manifest='',detail='已清理' WHERE copy=?", w.copy); e != nil {
+			return e
+		}
+		if e := c.db.Exec("INSERT INTO copy_history(copy,result) VALUES(?,'副本清理完成')", w.copy); e != nil {
+			return e
+		}
+		if e := c.replicaBudget(w.replica); e != nil {
+			return e
+		}
+		return audit(c.db, "@replica", "副本清理完成 "+r[7], w.origin)
+	})
+}

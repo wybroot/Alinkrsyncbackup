@@ -453,3 +453,16 @@ test("replica budgets, free space freshness and non-destructive forecast",()=>{
  assert.match(preview,/对象锁期限未知/);
  assert.match(preview,/&lt;x&gt;/);
 });
+
+test("cleanup works on saved local policies with explicit per-version withdrawal",()=>{
+ const {run}=consoleUI();
+ run('const cleanupView={Driver:"local",Versions:[{Origin:"<id>",Candidate:true,Detail:"<script>",Reason:"older",Bytes:1}]}');
+ assert.match(run('cleanupTable(cleanupView,true)'),/申请清理/);
+ assert.doesNotMatch(run('cleanupTable(cleanupView,true)'),/<script>|<id>/);
+ assert.doesNotMatch(run('cleanupTable({...cleanupView,Driver:"s3"},true)'),/申请清理/);
+ assert.doesNotMatch(run('cleanupTable({...cleanupView,Driver:"sftp"},true)'),/申请清理/);
+ run('cleanupView.Versions[0].Cleanup="waiting"');
+ assert.match(run('cleanupTable(cleanupView,false)'),/撤销申请/);
+ run('cleanupView.Versions[0].Cleanup="deleting"');
+ assert.doesNotMatch(run('cleanupTable(cleanupView,true)'),/data-cleanup/);
+});

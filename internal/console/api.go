@@ -173,7 +173,9 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 			case "POST /api/v1/copies/{id}/{op}":
 				e = c.copyAction(s, id, r.PathValue("op"), in)
 			case "POST /api/v1/replicas/{id}/{op}":
-				if r.PathValue("op") == "retention" {
+				if op := r.PathValue("op"); op == "cleanup" || op == "cancel-cleanup" {
+					e = c.cleanupAction(s, id, op, in)
+				} else if op == "retention" {
 					out, e = c.replicaRetention(s, id, in)
 				} else {
 					e = c.replicaAction(s, id, r.PathValue("op"))

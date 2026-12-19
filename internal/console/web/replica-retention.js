@@ -31,7 +31,7 @@ async function replicaRetentionEditor(id){
  <div class="rules"><label>最近份数<input type="number" name="Recent" required min="1" max="9999" value="${p.Recent}"></label>
  <label>保留天数<input type="number" name="Days" required min="0" max="3650" value="${p.Days}"></label>
  <label>预警值（MiB）<input type="number" name="WarnMiB" required min="0" max="1099511627776" value="${p.WarnMiB}"></label></div>
- <p class="hint">最近份数和保留天数取并集。预警值设为 0 关闭预警。保存只更新本条复制任务。</p>
+ <p class="hint">最近份数和保留天数取并集。预警值设为 0 关闭预警。重新保存会停止本条复制任务尚在等待的清理申请。</p>
  <button class="primary">预览变更</button><div id="replicaForecast">${replicaForecast(initial)}</div></form>`);
  const form=$("#replicaRetention"),button=form.querySelector("button"),preview=$("#replicaForecast");
  let checked=null;
@@ -52,5 +52,51 @@ async function replicaRetentionEditor(id){
    button.textContent="确认保存规则 · 不删除副本";
   }catch(err){if(form.isConnected){form.oninput();$("#dialogError").textContent=err.message}}
   finally{button.disabled=false;inputs.forEach(el=>el.disabled=false)}
+ };
+}
+
+function cleanupTable(view,enabled){
+ const local=["local","nas"].includes(view.Driver)&&!view.Mode;
+ if(!local)return '<p>当前仅支持本地盘和 NAS。该目标仍可使用保留预览。</p>';
+ return '<p class="hint">只清理单份副本。申请后至少等待 24 小时，进入删除阶段前可撤销。到期时将读回待清理副本和较新的保留副本。</p>'+
+ (!enabled?'<p class="alert">复制任务已暂停，不能申请清理。</p>':"")+
+ table("已保存规则下的副本",["版本 / 数据时间","逻辑大小","判定与状态","操作"],view.Versions.map((d,i)=>{
+  const waiting=d.Cleanup==="waiting",running=d.Cleanup==="deleting";
+  const status=waiting?"最早执行 · "+when(d.Due):running?"清理中":"";
+  const control=waiting?"撤销申请":enabled&&d.Candidate&&!running?"申请清理":"";
+  return [esc(d.Origin)+"<small>"+when(d.DataTime)+"</small>",size(d.Bytes),
+   esc(d.Reason)+"<small>"+esc(status)+"</small><small>"+esc(d.Detail)+"</small>",
+   control?'<button type="button" data-cleanup="'+i+'">'+control+'</button>':"—"];
+ }),"尚无副本");
+}
+async function cleanupList(id){
+ const path="replicas/"+id+"/",view=await api(path+"retention","POST",{});
+ const r=data?.replicas?.find(item=>item.id===id);
+ if(!r)return;
+ show("安全清理 · "+r.name+" → "+view.Target,'<div id="cleanupList">'+cleanupTable(view,r.enabled==="1")+'</div>');
+ const list=$("#cleanupList");
+ list.onclick=e=>{
+  const button=e.target.closest("[data-cleanup]");
+  if(!button)return;
+  const d=view.Versions[Number(button.dataset.cleanup)],cancel=d.Cleanup==="waiting";
+  list.innerHTML='<form id="cleanupConfirm"><p>'+esc(r.name)+" → "+esc(view.Target)+" · "+when(d.DataTime)+"</p><code>"+esc(d.Origin)+"</code>"+
+   (cancel?'<p>撤销后保留这份副本。</p>':'<p class="alert">等待期结束且检查通过后，将永久删除上述副本。主池版本不受影响。</p><label>输入完整版本 ID 确认<input name="Name" autocomplete="off" required></label><label>申请原因（写入审计）<input name="Reason" maxlength="75" required></label>')+
+   '<button class="primary">'+(cancel?"确认撤销":"确认申请 · 至少等待 24 小时")+'</button></form>';
+  const form=$("#cleanupConfirm"),submit=form.querySelector("button");
+  form.onsubmit=async event=>{
+   event.preventDefault();
+   if(submit.disabled)return;
+   submit.disabled=true;
+   try{
+    const body={Origin:d.Origin,Token:cancel?d.Ticket:view.Token};
+    if(!cancel){
+     body.Name=form.elements.Name.value.trim();body.Reason=form.elements.Reason.value.trim();
+     if(body.Name!==body.Origin||!body.Reason)throw Error("请核对版本 ID 并填写原因");
+    }
+    await api(path+(cancel?"cancel-cleanup":"cleanup"),"POST",body);
+    if(form.isConnected&&dialog.open){dialog.close();await refresh();toast(cancel?"清理申请已撤销":"申请已登记，可在安全清理中撤销")}
+   }catch(err){if(form.isConnected)$("#dialogError").textContent=err.message}
+   finally{submit.disabled=false}
+  };
  };
 }

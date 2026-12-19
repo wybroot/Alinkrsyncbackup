@@ -97,7 +97,7 @@ func Plan(db *catalog.DB, job string, p Policy, now time.Time) (Preview, error) 
 		return result, err
 	}
 	rows, err := db.Query(`SELECT id,data_time,bytes,expires,locked,drill,status,requested,
- EXISTS(SELECT 1 FROM copies c WHERE c.origin=runs.id AND c.state NOT IN ('succeeded','abandoned')), EXISTS(SELECT 1 FROM deliveries d WHERE d.origin=runs.id AND d.state IN ('running','previewing','downloading'))
+ EXISTS(SELECT 1 FROM copies c WHERE c.origin=runs.id AND c.state NOT IN ('succeeded','abandoned','expired')), EXISTS(SELECT 1 FROM deliveries d WHERE d.origin=runs.id AND d.state IN ('running','previewing','downloading'))
  FROM protection JOIN snapshots USING(id) JOIN runs USING(id) WHERE job=?`, job)
 	if err != nil {
 		return result, err

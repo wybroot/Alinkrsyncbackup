@@ -20,7 +20,7 @@ function noticePage(){
 }
 const roles={admin:"管理员",operator:"备份运维",restorer:"恢复员",auditor:"审计员"};
 const labels={queued:"排队中",running:"运行中",canceling:"取消中",canceled:"已取消",failed:"失败",succeeded:"成功",ready:"可用",suspect:"疑似损坏"};
-Object.assign(labels,{previewing:"正在预览",preview:"待确认",reverting:"回退中",reverted:"已回退",interrupted:"已中断",partial:"部分完成",waiting:"等待计划",abandoned:"已放弃"});
+Object.assign(labels,{previewing:"正在预览",preview:"待确认",reverting:"回退中",reverted:"已回退",interrupted:"已中断",partial:"部分完成",waiting:"等待计划",abandoned:"已放弃",retiring:"正在清理",expired:"已清理"});
 Object.assign(labels,{sending:"投递中",retired:"已停用"});
 const active=r=>["queued","running","canceling"].includes(r.state);
 const badge=s=>s?`<span class="tag ${esc(s)}">${esc(labels[s])}</span>`:"未运行";
@@ -206,7 +206,7 @@ function render(){
   html=table("复制任务",["来源 → 目标","触发方式","本地最近可用","副本最近通过","待同步 / 保护容量","已核验逻辑大小",...(admin?["操作"]:[])],replicas.map(r=>[
    esc(r.name)+" → "+esc(r.target),(r.enabled==="0"?"已暂停":r.cron?esc(r.cron)+"<small>"+esc(r.zone)+"</small>":"主版本发布后")+(r.recheck==="1"?"<small>每 "+esc(r.days||30)+" 天复核</small>":""),
    when(jobs.find(j=>j.id===r.job)?.latest),when(r.latest),esc(r.pending)+" 份 · "+size(r.bytes),replicaUsage(r),
-   ...(admin?[(r.enabled==="1"?button("pause","暂停",r.id):button("resume","恢复",r.id))+button("replica-retention","保留与预警",r.id)]:[])
+   ...(admin?[(r.enabled==="1"?button("pause","暂停",r.id):button("resume","恢复",r.id))+button("replica-retention","保留与预警",r.id)+button("cleanup-list","安全清理",r.id)]:[])
   ]),"先在「存储池」测试目标，再从「备份任务」创建副本。")+
   table("同一版本的复制记录",["任务 / 目标","数据时间 / 源版本","状态","阶段 / 尝试次数","上次读回通过",...(write?["操作"]:[])],copies.map(c=>[
    esc(c.name)+"<small>"+esc(c.target)+"</small>",when(c.dataTime)+"<small>"+esc(c.origin)+"</small>",badge(c.state),
@@ -457,6 +457,7 @@ document.addEventListener("click",async e=>{
   if(op.startsWith("drill-")){await drillCommand(op,id);return}
   if(op==="job-filter"){focusList=id;render();return}
   if(op==="job"&&!id){jobWizard();return}
+  if(op==="cleanup-list"){await cleanupList(id);return}
   if(op==="replica-retention"){await replicaRetentionEditor(id);return}
   if(op==="flow"){await flowEditor(id);return}
   if(op==="lifecycle"){await managePlan(id);return}

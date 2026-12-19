@@ -100,3 +100,4 @@ dialog:has(#batchForm){width:min(94%,860px)}
 #batchReview,#templateForm{overflow-wrap:anywhere}
 @media(max-width:640px){.batch-item{grid-template-columns:1fr}}
 dialog:has(#replicaRetention){width:min(94%,960px)}
+dialog:has(#cleanupList){width:min(94%,940px);overflow-wrap:anywhere}

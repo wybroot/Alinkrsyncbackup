@@ -1,0 +1,104 @@
+package console
+
+import (
+	"alinkbackup/internal/backup"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestReplicaCleanup(t *testing.T) {
+	f, a, job, target := replicaSetup(t)
+	rep := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	path := "replicas/" + rep + "/"
+	op := f.login(t, "staff", "operator", "web")
+	run := func() string {
+		a.key = token()
+		id := a.post(t, "jobs/"+job+"/runs", "{}")
+		_, e := f.c.runOne(t.Context())
+		must(t, e)
+		_, e = f.c.copyOne(t.Context())
+		must(t, e)
+		return id
+	}
+	old, newest := run(), run()
+	preview := func(in action) replicaPreview {
+		b, e := json.Marshal(in)
+		must(t, e)
+		var v replicaPreview
+		must(t, json.Unmarshal([]byte(a.call(t, "POST", path+"retention", string(b), 200)), &v))
+		return v
+	}
+	p := &replicaPolicy{Enabled: true, Recent: 1}
+	proposed := preview(action{ReplicaPolicy: p})
+	a.call(t, "POST", path+"retention", `{"ReplicaPolicy":{"Enabled":true,"Recent":1},"Token":"`+proposed.Token+`"}`, 200)
+	request := func() {
+		v := preview(action{})
+		b, _ := json.Marshal(action{Origin: old, Name: old, Token: v.Token, Reason: "验证副本过期"})
+		op.call(t, "POST", path+"cleanup", string(b), 403)
+		a.call(t, "POST", path+"cleanup", string(b), 200)
+		a.call(t, "POST", path+"cleanup", string(b), 403)
+	}
+	request()
+	view := preview(action{})
+	point := view.Versions[1]
+	if point.Cleanup != "waiting" || point.Due < now()+86380 {
+		t.Fatal(point)
+	}
+	if more, e := f.c.cleanupOne(t.Context()); more || e != nil {
+		t.Fatal(more, e)
+	}
+	cancel, _ := json.Marshal(action{Origin: old, Token: point.Ticket})
+	a.call(t, "POST", path+"cancel-cleanup", string(cancel), 200)
+	request()
+	a.call(t, "POST", path+"cancel-cleanup", string(cancel), 403)
+	due := func() {
+		must(t, f.c.db.Exec("UPDATE replica_cleanup SET due=unixepoch()-1"))
+		more, e := f.c.cleanupOne(t.Context())
+		must(t, e)
+		if !more {
+			t.Fatal("cleanup did not run")
+		}
+	}
+	a.post(t, "versions/"+old+"/lock", "{}")
+	due()
+	if preview(action{}).Versions[1].Cleanup != "blocked" {
+		t.Fatal("lock ignored")
+	}
+	guardAction(t, a, old, "unlock", 0, 200)
+	request()
+	keep := filepath.Join(target.Root, newest+".commit")
+	must(t, os.Rename(keep, keep+".offline"))
+	due()
+	if preview(action{}).Versions[1].Cleanup != "blocked" {
+		t.Fatal("missing newer copy ignored")
+	}
+	must(t, os.Rename(keep+".offline", keep))
+	request()
+	// Fail the final accounting transaction after the files have gone.
+	must(t, f.c.db.Exec("CREATE TRIGGER stop_cleanup BEFORE UPDATE OF state ON copies WHEN NEW.state='expired' BEGIN SELECT RAISE(ABORT,'interrupt'); END"))
+	must(t, f.c.db.Exec("UPDATE replica_cleanup SET due=unixepoch()-1"))
+	if _, e := f.c.cleanupOne(t.Context()); e == nil {
+		t.Fatal("missing interruption")
+	}
+	if _, e := os.Stat(filepath.Join(target.Root, old+".commit")); !os.IsNotExist(e) {
+		t.Fatal("old commit survived", e)
+	}
+	must(t, f.c.db.Exec("DROP TRIGGER stop_cleanup"))
+	f.c.Close()
+	var e error
+	f.c, e = Open(t.Context(), f.state, f.path, f.c.store)
+	must(t, e)
+	f.c.targets = map[string]backup.Target{"vault": target}
+	due()
+	rows, e := f.c.db.Query("SELECT c.state,x.state,x.manifest FROM copies c JOIN replica_cleanup x ON x.copy=c.id")
+	must(t, e)
+	if len(rows) != 1 || rows[0][0] != "expired" || rows[0][1] != "done" || rows[0][2] != "" {
+		t.Fatal(rows)
+	}
+	_, e = target.ReadArchive(t.Context(), filepath.Join(f.state, "config.json"), newest, filepath.Join(t.TempDir(), "restored"), false)
+	must(t, e)
+	_, _, e = f.c.store.Verify(t.Context(), old)
+	must(t, e)
+}

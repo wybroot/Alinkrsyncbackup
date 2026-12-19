@@ -15,12 +15,15 @@ type replicaPolicy struct {
 }
 
 type replicaPoint struct {
+	Cleanup, Ticket, Detail                  string
+	Due                                      int64
 	Origin, State, DataTime, Reason          string
 	Bytes, Published, Checked, LockedThrough int64
 	Candidate                                bool
 }
 
 type replicaPreview struct {
+	Driver                        string
 	Policy                        replicaPolicy
 	Token, Target, Mode           string
 	Used, Pending, CandidateBytes int64
@@ -81,19 +84,22 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 	if p.Recent < 1 || p.Recent > 9999 || p.Days < 0 || p.Days > 3650 || p.WarnMiB < 0 || p.WarnMiB > 1<<40 {
 		return nil, problem("请检查保留份数、天数与容量预警阈值")
 	}
-	view := replicaPreview{Target: r[0], Policy: p, Mode: target.ObjectLockMode, Versions: []replicaPoint{}}
+	view := replicaPreview{Driver: target.Driver, Target: r[0], Policy: p, Mode: target.ObjectLockMode, Versions: []replicaPoint{}}
 	copies, err := c.db.Query(`SELECT c.origin,c.state,c.data_time,c.bytes,c.checked,coalesce(g.published,c.checked),coalesce(g.locked_through,0),
  coalesce(k.locked,0),coalesce(k.requested,0),coalesce(b.status,''),
- EXISTS(SELECT 1 FROM deliveries WHERE origin=c.origin AND state IN ('running','previewing','downloading'))
- FROM copies c LEFT JOIN replica_copy_facts g ON g.copy=c.id LEFT JOIN protection k ON k.id=c.origin
- LEFT JOIN snapshots b ON b.id=c.origin WHERE c.replica=? ORDER BY c.data_time DESC,c.id DESC`, id)
+ EXISTS(SELECT 1 FROM deliveries WHERE origin=c.origin AND state IN ('running','previewing','downloading')),x.state,x.ticket,x.detail,coalesce(x.due,0)
+ FROM copies c LEFT JOIN replica_cleanup x ON x.copy=c.id LEFT JOIN replica_copy_facts g ON g.copy=c.id LEFT JOIN protection k ON k.id=c.origin
+ LEFT JOIN snapshots b ON b.id=c.origin WHERE c.replica=? AND c.state<>'expired' ORDER BY c.data_time DESC,c.id DESC`, id)
 	if err != nil {
 		return nil, err
 	}
 	at := now()
 	healthy := 0
 	for _, v := range copies {
-		d := replicaPoint{Origin: v[0], State: v[1], DataTime: v[2]}
+		d := replicaPoint{Origin: v[0], State: v[1], DataTime: v[2], Cleanup: v[11], Ticket: v[12], Detail: v[13]}
+		if d.Due, err = strconv.ParseInt(v[14], 10, 64); err != nil {
+			return nil, err
+		}
 		for i, n := range []*int64{&d.Bytes, &d.Checked, &d.Published, &d.LockedThrough} {
 			if *n, err = strconv.ParseInt(v[i+3], 10, 64); err != nil {
 				return nil, err
@@ -160,6 +166,9 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 	if err = c.db.Exec(`INSERT INTO replica_retention(replica,enabled,recent,days,warn_mib,revision) VALUES(?,?,?,?,?,?)
  ON CONFLICT(replica) DO UPDATE SET enabled=excluded.enabled,recent=excluded.recent,days=excluded.days,warn_mib=excluded.warn_mib,revision=excluded.revision`,
 		id, enabled, strconv.Itoa(p.Recent), strconv.Itoa(p.Days), stamp(p.WarnMiB), token()); err != nil {
+		return nil, err
+	}
+	if err = c.db.Exec("UPDATE replica_cleanup SET state='blocked',detail='规则已重新保存，请重新申请' WHERE state='waiting' AND copy IN (SELECT id FROM copies WHERE replica=?)", id); err != nil {
 		return nil, err
 	}
 	if err = c.replicaBudget(id); err != nil {
