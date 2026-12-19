@@ -171,6 +171,10 @@ func (s *Store) transfer(ctx context.Context, source string, flags []string, bas
 	return runRsync(ctx, args, &progressWriter{emit: s.Progress})
 }
 
+func CheckRsync(ctx context.Context) error {
+	return runRsync(ctx, []string{"--version"}, nil)
+}
+
 func runRsync(ctx context.Context, args []string, progress io.Writer) error {
 	cmd := exec.CommandContext(ctx, "/usr/bin/rsync", args...)
 	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/bin:/bin"}

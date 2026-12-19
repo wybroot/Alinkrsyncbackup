@@ -1,7 +1,7 @@
 "use strict";
 const $=s=>document.querySelector(s);
 const esc=x=>String(x??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
-const pages={home:"备份概览",risks:"风险中心",operations:"运维中心",reports:"统计报表",connections:"业务配置",templates:"策略模板",hosts:"来源主机",jobs:"备份任务",runs:"运行记录",events:"日志查询",versions:"备份版本",inspections:"完整性巡检",drills:"恢复演练",copies:"副本管理",pool:"存储池",notices:"告警通知",incidents:"告警历史",audit:"操作审计",accounts:"账号与会话",settings:"系统配置"};
+const pages={home:"备份概览",risks:"风险中心",operations:"运维中心",diagnostics:"系统诊断",reports:"统计报表",connections:"业务配置",templates:"策略模板",hosts:"来源主机",jobs:"备份任务",runs:"运行记录",events:"日志查询",versions:"备份版本",inspections:"完整性巡检",drills:"恢复演练",copies:"副本管理",pool:"存储池",notices:"告警通知",incidents:"告警历史",audit:"操作审计",accounts:"账号与会话",settings:"系统配置"};
 const noticeKinds={freshness:"恢复点时效",missed:"计划未启动",anomaly:"异常变更",backup:"备份失败",drill:"恢复演练",control:"控制库备份",capacity:"容量",maintenance:"保留维护",source:"来源异常",inspection:"主池巡检",integrity:"完整性",test:"渠道测试"};
 const noticeKind=k=>esc(noticeKinds[k]||replicaNotice(k)||(k.startsWith("replica-budget-")?"副本容量预警 · "+k.slice(15):"")||(k.startsWith("drill-")?"副本演练 · "+k.slice(6):k.startsWith("copy-")?"副本 #"+k.slice(5):k));
 function noticePage(){
@@ -64,6 +64,7 @@ function historyPath(){
  if(page==="connections")return "dashboard?connections=1";
  if(page==="settings")return "dashboard?settings=1";
  if(page==="accounts")return "dashboard?accounts=1";
+ if(page==="diagnostics")return "dashboard?diagnostics=1";
  if(page==="operations")return "dashboard?operations=1";
  if(page==="events"){
   const params=new URLSearchParams(eventQuery);
@@ -114,6 +115,7 @@ async function refreshHistory(){
 const dialog=$("dialog");
 dialog.onclose=()=>{logID="";if(!dialog.open&&$("#accountForm,#settingsForm,#connectionForm,#restoreForm,#applyRestore,.incident"))$("#detail").replaceChildren()};
 function signedOut(){
+ diagnosticFilter="";
  incidentQuery="";incidentCursors=[""];
  riskFilter=riskLevel="";riskPage=0;
  eventQuery="";eventCursors=[""];
@@ -150,7 +152,7 @@ function render(){
  const {targets=[]}=data;
  const selected=r=>!single||r.job===single;
  const copies=(data.copies||[]).filter(selected),replicas=(data.replicas||[]).filter(selected);
- const nav=Object.keys(pages).filter(k=>(admin||!["notices","incidents","settings","connections","templates"].includes(k))&&(write||!["hosts","operations","events"].includes(k))&&(me.Role!=="restorer"||!["risks","runs","copies","drills","inspections","reports"].includes(k)));
+ const nav=Object.keys(pages).filter(k=>(admin||!["notices","incidents","settings","connections","templates"].includes(k))&&(write||!["hosts","operations","diagnostics","events"].includes(k))&&(me.Role!=="restorer"||!["risks","runs","copies","drills","inspections","reports"].includes(k)));
  if(!nav.includes(page))page="home";
  $("nav").innerHTML=nav.map(k=>button("page",pages[k],k,k===page?"active":"")).join("");
  $("#account").textContent=me.Name+" · "+roles[me.Role];
@@ -192,6 +194,7 @@ function render(){
  case "connections":html=data.profiles?connectionsPage():'<p role="status">读取业务配置…</p>';break;
  case "settings":html=data.settings?settingsPage(data.settings):'<p role="status">读取运行配置…</p>';break;
  case "accounts":html=data.sessions?accountPage(data):'<p role="status">正在读取会话…</p>';break;
+ case "diagnostics":html=diagnosticsPage(data);break;
  case "operations":html=data.operations?operationsPage(data):'<p role="status">读取监控数据…</p>';break;
  case "events":html=eventPage(data,eventCursors.length);break;
  case "risks":html=healthPanel(true);break;
@@ -265,7 +268,7 @@ async function refresh(){
   $("#error").textContent=e.message;
  }finally{
   if(current===generation){
-   const busy=data?.runs?.some(active)||data?.copies?.some(active)||data?.deliveries?.some(active)||data?.drills?.some(active)||data?.inspections?.some(active);
+   const busy=data?.diagnostics?.Progress?.Running||data?.runs?.some(active)||data?.copies?.some(active)||data?.deliveries?.some(active)||data?.drills?.some(active)||data?.inspections?.some(active);
    if(page==="events"||page==="reports")timer=setTimeout(()=>checkEventSession(current),5000);
    else timer=setTimeout(refresh,busy&&page!=="operations"?1000:5000);
   }
@@ -429,6 +432,7 @@ document.addEventListener("click",async e=>{
  const {do:op,id}=btn.dataset;
  btn.disabled=true;
  try{
+  if(op==="diagnose"||op.startsWith("diagnostic-")){await diagnosticCommand(op,id);return}
   if(op.startsWith("risk-")){await riskCommand(op,id);return}
   if(op==="page"||op==="focus"||op==="history"||op==="eventJob"){
    focusList=op==="focus"&&["active","unprotected"].includes(id)?id:"";

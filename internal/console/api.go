@@ -82,7 +82,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/jobs/{id}/drills/{op}",
 		"POST /api/v1/replicas/{id}/drills/{op}",
 		"GET /api/v1/incidents/{id}", "POST /api/v1/incidents/{id}/notes",
-		"PUT /api/v1/reminders", "POST /api/v1/notices/{id}/{op}",
+		"POST /api/v1/diagnostics/{op}", "PUT /api/v1/reminders", "POST /api/v1/notices/{id}/{op}",
 		"POST /api/v1/targets/{id}/register",
 		"PUT /api/v1/jobs/{id}/freshness", "PUT /api/v1/jobs/{id}/flow", "POST /api/v1/jobs/preview", "PUT /api/v1/jobs/{id}/notifications",
 		"POST /api/v1/targets/{id}/probe", "POST /api/v1/jobs/{id}/replicas", "POST /api/v1/copies/{id}/{op}", "POST /api/v1/replicas/{id}/{op}",
@@ -174,6 +174,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 				after = c.notify
 			case "POST /api/v1/incidents/{id}/notes":
 				e = c.incidentNote(s, id, in)
+			case "POST /api/v1/diagnostics/{op}":
+				after, e = c.requestDiagnostics(s, r.PathValue("op"))
 			case "PUT /api/v1/reminders":
 				e = c.setReminders(s, in)
 			case "POST /api/v1/notices/{id}/{op}":
@@ -495,6 +497,7 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 			}
 			if !ok || fingerprint(src) != h["fingerprint"] {
 				h["probe"] = "来源配置变更"
+				h["configChanged"] = "1"
 			}
 			delete(h, "fingerprint")
 		}
@@ -582,6 +585,12 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 	}
 	if err == nil && q.Get("reports") == "1" {
 		result["report"], err = c.report(s, q, time.Now())
+	}
+	if err == nil && q.Get("diagnostics") == "1" {
+		if !s.canRun() {
+			return nil, problem("无系统诊断权限")
+		}
+		result["diagnostics"], err = c.diagnosticView(s, result, now())
 	}
 	if err == nil && q.Get("operations") == "1" {
 		err = c.operations(s, result, now())

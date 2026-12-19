@@ -9,7 +9,7 @@ root = Path(__file__).resolve().parents[1]
 binary = root / "bin" / "alinkbackup"
 if platform.system() != "Linux" or platform.machine() != "x86_64":
     raise SystemExit("This preview package targets Linux AMD64.")
-if "M37-preview" not in subprocess.check_output([binary, "version"], text=True):
+if "M38-preview" not in subprocess.check_output([binary, "version"], text=True):
     raise SystemExit("Rebuild bin/alinkbackup first.")
 helper = binary.parent / "alinkwindows-linux-amd64"
 windows = binary.parent / "alinkwindows.exe"
@@ -20,7 +20,7 @@ offset = int.from_bytes(pe[60:64], "little")
 if pe[:2] != b"MZ" or pe[offset:offset+6] != b"PE\0\0\x64\x86" or b"M7-preview" not in pe:
     raise SystemExit("Rebuild bin/alinkwindows.exe for Windows x64 first.")
 windows.with_suffix(".exe.sha256").write_text(f"{hashlib.sha256(pe).hexdigest()}  {windows.name}\n")
-package = binary.parent / "alinkbackup-m37-linux-amd64.tar.gz"
+package = binary.parent / "alinkbackup-m38-linux-amd64.tar.gz"
 with tarfile.open(package, "w:gz") as archive:
     archive.add(binary, "alinkbackup")
     for path in (helper, windows, windows.with_suffix(".exe.sha256")):

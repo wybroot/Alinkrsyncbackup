@@ -19,6 +19,7 @@ import (
 )
 
 type Console struct {
+	diagnostics     diagnosticState
 	batches         map[string]batchPreview
 	profiles        map[string]profile
 	connections     map[string]connectionInput
@@ -294,6 +295,7 @@ func Open(ctx context.Context, state, path string, store *backup.Store) (*Consol
 		db.Close()
 		return nil, err
 	}
+	c.diagnostics = diagnosticState{catalog: filepath.Join(state, "catalog.db"), requests: make(chan string, 1), targets: map[string]targetReading{}}
 	c.opened = now()
 	return c, nil
 }

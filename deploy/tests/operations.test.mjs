@@ -11,7 +11,7 @@ function consoleUI(){
  }
  const ctx=vm.createContext({URLSearchParams,Blob,document:{querySelector:element,addEventListener(){}},fetch:()=>new Promise(()=>{}),clearTimeout(){},AbortSignal});
  const run=s=>vm.runInContext(s,ctx);
- for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-freshness","replica-retention","health","incidents","reminders","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
+ for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-freshness","replica-retention","health","incidents","reminders","diagnostics","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
  run(`data={me:{Role:"admin",Name:"owner"},runs:[],versions:[],jobs:[{id:"first",name:"<demo>",host:"files",due:"0"}],replicas:[],alarms:[],
  operations:{at:2000000,completed:[],failedCopies:[],runs:[{state:"succeeded",count:"3"},{state:"failed",count:"1"},{state:"canceled",count:"2"}],
  trend:[{at:"1999999",poolTotal:"100",poolFree:"5",controlTotal:"0",controlFree:"0"}],config:{version:"preview"},controlBackup:[]}}`);
@@ -457,6 +457,39 @@ test("S3 targets show explicit Object Lock policy only when configured",()=>{
  assert.match(run('targetOption({id:"s3",type:"s3",lockMode:"GOVERNANCE",lockDays:"7"})'),/GOVERNANCE 7 天/);
 });
 
+test("system diagnostic results, roles, progress and explicit remote checks",async()=>{
+ const {run,html,nav}=consoleUI();
+ run(`page="diagnostics";data.diagnostics={Progress:{Running:true,Mode:"connections",Started:100,Done:2,Total:4},
+ Checks:[{group:"system",state:"ok",name:"rsync",message:"正常",checked:"100"},
+ {group:"source",state:"failed",name:"<server>",message:"<failure>",advice:"检查来源"},
+ {group:"capacity",state:"unknown",name:"主池",message:"未测量"}]};render()`);
+ assert.equal(run("historyPath()"),"dashboard?diagnostics=1");
+ assert.match(html(),/已检查 2 \/ 4/);
+ assert.match(html(),/巡检进度/);
+ assert.match(html(),/&lt;server&gt;/);
+ assert.doesNotMatch(html(),/巡检并检查连接/);
+ run('data.diagnostics.Progress.Running=false;render()');
+ assert.match(html(),/巡检并检查连接/);
+ await run('diagnosticCommand("diagnostic-filter","failed")');
+ assert.doesNotMatch(html(),/rsync|未测量/);
+ assert.match(html(),/检查来源/);
+ const actions=await run(`(async()=>{
+  const calls=[];
+  refresh=async()=>{};toast=()=>{};
+  api=async(...args)=>calls.push(args);
+  globalThis.confirm=()=>false;
+  await diagnosticCommand("diagnose","connections");
+  globalThis.confirm=()=>true;
+  await diagnosticCommand("diagnose","connections");
+  return JSON.stringify(calls)
+ })()`);
+ assert.deepEqual(JSON.parse(actions),[["diagnostics/connections","POST",{}]]);
+ run('data.me.Role="operator";delete data.diagnostics.Progress;render()');
+ assert.match(nav(),/系统诊断/);
+ assert.doesNotMatch(html(),/巡检并检查连接/);
+ run('data.me.Role="restorer";render()');
+ assert.doesNotMatch(nav(),/系统诊断/);
+});
 test("reminder settings, quiet hours, delivery labels and roles",()=>{
  const {run,html,nav}=consoleUI();
  run(`page="notices";data.incidents=[];data.channels={hook:"webhook"};data.reminders={Policy:{UnclaimedMinutes:10,EscalateMinutes:60,RepeatMinutes:15,QuietStart:"22:00",QuietEnd:"07:00",Zone:"Asia/Shanghai"},Quiet:true};

@@ -28,7 +28,7 @@ func (c *Console) serve(parent context.Context, ln net.Listener, cert, keyFile s
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
 	srv := &http.Server{Handler: c.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 35 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384, BaseContext: func(net.Listener) context.Context { return ctx }}
-	done := make(chan error, 5)
+	done := make(chan error, 6)
 	go func() {
 		var err error
 		if cert == "" {
@@ -42,6 +42,7 @@ func (c *Console) serve(parent context.Context, ln net.Listener, cert, keyFile s
 		done <- err
 		stop()
 	}()
+	go func() { c.diagnosticWorker(ctx); done <- nil }()
 	go func() { done <- c.timer(ctx); stop() }()
 	go func() { done <- c.worker(ctx); stop() }()
 	go func() { done <- c.copyWorker(ctx); stop() }()
@@ -49,5 +50,5 @@ func (c *Console) serve(parent context.Context, ln net.Listener, cert, keyFile s
 	<-ctx.Done()
 	// Wait for handlers to release both catalog connections before closing the store.
 	shutdown := srv.Shutdown(context.Background())
-	return errors.Join(shutdown, <-done, <-done, <-done, <-done, <-done)
+	return errors.Join(shutdown, <-done, <-done, <-done, <-done, <-done, <-done)
 }

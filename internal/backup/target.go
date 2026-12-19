@@ -258,6 +258,20 @@ func checkID(o objects, id string) error {
 	return nil
 }
 
+// CheckIdentity only reads the existing marker. Unlike Probe it grants no
+// evidence of write access and cannot register a new destination.
+func (t Target) CheckIdentity(ctx context.Context) error {
+	if !idPattern.MatchString(t.ID) {
+		return errors.New("目标池尚未登记")
+	}
+	o, err := t.open(ctx)
+	if err != nil {
+		return err
+	}
+	defer o.close()
+	return checkID(o, t.ID)
+}
+
 type ProbeResult struct {
 	ID, Driver, Placement string
 	Free                  *uint64

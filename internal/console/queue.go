@@ -73,7 +73,7 @@ func (c *Console) enqueueAttempt(job, actor, request string, retry bool) (string
 func (c *Console) schedule(at int64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.db.Transaction(func() error {
+	err := c.db.Transaction(func() error {
 		if err := c.scheduleDrills(at); err != nil {
 			return err
 		}
@@ -88,6 +88,10 @@ func (c *Console) schedule(at int64) error {
 		}
 		return c.scheduleReminders(at)
 	})
+	if err == nil {
+		c.diagnostics.heartbeat = at
+	}
+	return err
 }
 
 // Consume due slots before finishing a fast manual run, even between timer ticks.

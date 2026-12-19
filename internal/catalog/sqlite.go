@@ -9,6 +9,7 @@ typedef struct sqlite3 sqlite3;
 typedef struct sqlite3_stmt sqlite3_stmt;
 extern int sqlite3_open_v2(const char*,sqlite3**,int,const char*);
 extern int sqlite3_close(sqlite3*);
+extern void sqlite3_interrupt(sqlite3*);
 extern const char *sqlite3_errmsg(sqlite3*);
 extern int sqlite3_prepare_v2(sqlite3*,const char*,int,sqlite3_stmt**,const char**);
 extern int sqlite3_bind_text(sqlite3_stmt*,int,const char*,int,void(*)(void*));
@@ -34,6 +35,7 @@ static int bind_string(sqlite3_stmt *stmt, int n, char *value) {
 */
 import "C"
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -65,6 +67,56 @@ func Open(path string, create bool) (*DB, error) {
 		return nil, err
 	}
 	return &db, nil
+}
+
+// Diagnose opens a dedicated read-only connection. No schema migration or
+// catalog writer lock is needed, and cancellation interrupts only this reader.
+func Diagnose(ctx context.Context, path string) error {
+	name := C.CString(path)
+	defer C.free(unsafe.Pointer(name))
+	var db DB
+	if C.sqlite3_open_v2(name, &db.handle, 1|0x01000000, nil) != 0 { // READONLY | NOFOLLOW
+		err := db.err()
+		db.Close()
+		return err
+	}
+	defer db.Close()
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { C.sqlite3_interrupt(db.handle); close(done) })
+	defer func() {
+		if !stop() {
+			<-done
+		}
+	}()
+	for _, q := range []string{"PRAGMA trusted_schema=OFF", "PRAGMA busy_timeout=2000", "BEGIN", "SELECT id FROM plans LIMIT 1"} {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := db.Exec(q); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	rows, err := db.Query("PRAGMA quick_check(1)")
+	if err != nil {
+		return err
+	}
+	if len(rows) != 1 || rows[0][0] != "ok" {
+		return errors.New("控制库快速检查未通过")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	rows, err = db.Query("SELECT 1 FROM pragma_foreign_key_check LIMIT 1")
+	if err != nil {
+		return err
+	}
+	if len(rows) > 0 {
+		return errors.New("控制库外键检查未通过")
+	}
+	return ctx.Err()
 }
 
 func (db *DB) Close() {
