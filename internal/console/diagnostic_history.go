@@ -1,7 +1,6 @@
 package console
 
 import (
-	"alinkbackup/internal/backup"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -23,6 +22,11 @@ func diagnosticKind(group, subject string) string {
 // Missing readings and inconclusive checks never resolve an existing incident.
 func (c *Console) saveDiagnostics(p diagnosticProgress, checks []record) error {
 	return c.db.Transaction(func() error {
+		plan, err := c.diagnosticPlan()
+		if err != nil {
+			return err
+		}
+		policy := plan.Policy
 		if err := c.db.Exec("INSERT INTO diagnostic_runs(mode,actor,started,ended) VALUES(?,?,?,?)", p.Mode, p.Actor, stamp(p.Started), stamp(p.Ended)); err != nil {
 			return err
 		}
@@ -42,20 +46,21 @@ func (c *Console) saveDiagnostics(p diagnosticProgress, checks []record) error {
 			if err != nil {
 				return err
 			}
-			if group == "capacity" {
-				continue
-			} // The scheduler already owns capacity alarms.
-			msg := ""
-			switch r["state"] {
-			case "failed":
-				msg = r["name"] + " · " + r["message"]
-			case "ok":
-			default:
-				continue
+			if group != "capacity" {
+				if err := c.diagnosticAlarm(diagnosticKind(group, subject), r, policy.Failures); err != nil {
+					return err
+				}
 			}
-			if err := backup.Alarm(c.db, "@system", diagnosticKind(group, subject), msg); err != nil {
+		}
+		if p.Mode == "auto-connections" {
+			if err := c.db.Exec("UPDATE diagnostic_policy SET due=? WHERE id=1", stamp(p.Ended+int64(policy.ConnectionMinutes)*60)); err != nil {
 				return err
 			}
+		}
+		if policy.KeepDays > 0 {
+			// Bound each batch and cascade only to diagnostic_results.
+			return c.db.Exec(`DELETE FROM diagnostic_runs WHERE id IN
+                (SELECT id FROM diagnostic_runs WHERE ended<? ORDER BY ended,id LIMIT 100)`, stamp(p.Ended-int64(policy.KeepDays)*86400))
 		}
 		return nil
 	})

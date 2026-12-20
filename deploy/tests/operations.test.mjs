@@ -490,6 +490,23 @@ test("system diagnostic results, roles, progress and explicit remote checks",asy
  run('data.me.Role="restorer";render()');
  assert.doesNotMatch(nav(),/系统诊断/);
 });
+test("diagnostic policy, due times, pending checks and roles",()=>{
+ const {run,html}=consoleUI();
+ run(`page="diagnostics";data.diagnostics={Checks:[],Progress:{Mode:"auto-connections",Started:1,Ended:3},
+ Schedule:{Policy:{LocalMinutes:20,ConnectionMinutes:30,Failures:3,KeepDays:90},Token:"old",NextLocal:200,NextConnections:210,Pending:[{name:"<server>",failures:"2"}]}};render()`);
+ assert.match(html(),/自动本机与连接巡检/);
+ assert.match(html(),/设置巡检策略/);
+ assert.match(html(),/连接每 30 分钟/);
+ assert.match(html(),/下次检查连接/);
+ assert.match(html(),/历史保留 90 天/);
+ assert.match(html(),/&lt;server&gt;（连续失败 2 次）/);
+ assert.throws(()=>run('diagnosticPolicyValues({LocalMinutes:{value:"30"},ConnectionMinutes:{value:"1"},Failures:{value:"2"},KeepDays:{value:"0"}})'),/最少 15 分钟/);
+ assert.throws(()=>run('diagnosticPolicyValues({LocalMinutes:{value:"5.5"}})'),/整数/);
+ run('data.diagnostics.Progress.Running=true;render()');
+ assert.doesNotMatch(html(),/设置巡检策略/);
+ run('data.me.Role="operator";data.diagnostics.Progress.Running=false;render()');
+ assert.doesNotMatch(html(),/设置巡检策略|下次检查连接|等待复查/);
+});
 test("diagnostic history paging, changes, alert links and admin-only visibility",async()=>{
  const {run,html}=consoleUI();
  run(`page="diagnostics";data.diagnostics={Checks:[],History:[{id:"16",mode:"connections",actor:"<admin>",started:"4",ended:"5",total:"9",failed:"0",changed:"1",recovered:"1"}],Next:"7"};render()`);

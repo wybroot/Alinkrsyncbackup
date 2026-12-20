@@ -48,6 +48,18 @@ assert.equal(run('calls.filter(c=>c.path==="diagnostics/local"&&c.method==="POST
 run('data.diagnostics={Checks:[],History:[{id:"9",mode:"auto",actor:"@system",started:"1200",ended:"1234",total:"7",changed:"1",recovered:"1",failed:"0"}]}');
 await press("page","diagnostics");
 assert.match(body(),/巡检历史/);
+run('data.diagnostics.Schedule={Policy:{LocalMinutes:60,ConnectionMinutes:0,Failures:1,KeepDays:0},Token:"rev"};render()');
+await press("diagnostic-policy");
+const policy=element("#diagnosticPolicy");
+for(const [key,value] of Object.entries({LocalMinutes:"10",ConnectionMinutes:"30",Failures:"2",KeepDays:"90"}))policy.elements[key]={value};
+run("globalThis.confirm=msg=>{globalThis.warning=msg;return false}");
+await policy.onsubmit({preventDefault(){}});
+assert.match(run("warning"),/30 分钟.*\n.*90 天/);
+assert.equal(run('calls.some(c=>c.path==="diagnostics/policy")'),false);
+run("globalThis.confirm=()=>true");
+await policy.onsubmit({preventDefault(){}});
+assert.deepEqual(JSON.parse(run('JSON.stringify(calls.find(c=>c.path==="diagnostics/policy"))')),
+ {path:"diagnostics/policy",method:"PUT",body:{Token:"rev",Diagnostics:{LocalMinutes:10,ConnectionMinutes:30,Failures:2,KeepDays:90}}});
 await press("diagnostic-detail","9");
 assert.match(element("#detail").innerHTML,/已恢复/);
 run("dialog.close()");
@@ -112,4 +124,4 @@ assert.doesNotMatch(body(),/浏览 \/ 恢复/);
 run('data.me.Role="restorer";render()');
 assert.match(body(),/浏览 \/ 恢复/);
 assert.doesNotMatch(body(),/读回校验/);
-console.log("首页筛选、本机巡检、巡检历史对比、风险跳转、提醒策略、告警备注、历史翻页、计划确认、备份与副本时效、角色操作与阶段进度的离线渲染检查通过。");
+console.log("首页筛选、本机巡检、巡检策略确认、巡检历史对比、风险跳转、提醒策略、告警备注、历史翻页、计划确认、备份与副本时效、角色操作与阶段进度的离线渲染检查通过。");

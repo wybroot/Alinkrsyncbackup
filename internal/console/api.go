@@ -46,6 +46,7 @@ func decodeLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) b
 
 type action struct {
 	Reminders              *reminderPolicy
+	Diagnostics            *diagnosticPolicy
 	ReplicaLimits          *replicaLimits
 	ReplicaPolicy          *replicaPolicy
 	HoldDays               int
@@ -82,7 +83,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/jobs/{id}/drills/{op}",
 		"POST /api/v1/replicas/{id}/drills/{op}",
 		"GET /api/v1/incidents/{id}", "POST /api/v1/incidents/{id}/notes",
-		"GET /api/v1/diagnostics/{id}", "POST /api/v1/diagnostics/{op}", "PUT /api/v1/reminders", "POST /api/v1/notices/{id}/{op}",
+		"GET /api/v1/diagnostics/{id}", "POST /api/v1/diagnostics/{op}", "PUT /api/v1/diagnostics/policy", "PUT /api/v1/reminders", "POST /api/v1/notices/{id}/{op}",
 		"POST /api/v1/targets/{id}/register",
 		"PUT /api/v1/jobs/{id}/freshness", "PUT /api/v1/jobs/{id}/flow", "POST /api/v1/jobs/preview", "PUT /api/v1/jobs/{id}/notifications",
 		"POST /api/v1/targets/{id}/probe", "POST /api/v1/jobs/{id}/replicas", "POST /api/v1/copies/{id}/{op}", "POST /api/v1/replicas/{id}/{op}",
@@ -178,6 +179,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 				e = c.incidentNote(s, id, in)
 			case "POST /api/v1/diagnostics/{op}":
 				after, e = c.requestDiagnostics(s, r.PathValue("op"))
+			case "PUT /api/v1/diagnostics/policy":
+				e = c.setDiagnosticPolicy(s, in)
 			case "PUT /api/v1/reminders":
 				e = c.setReminders(s, in)
 			case "POST /api/v1/notices/{id}/{op}":
@@ -596,6 +599,9 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 		v, err = c.diagnosticView(s, result, now())
 		if err == nil && s.Role == "admin" {
 			err = c.diagnosticHistory(&v, q.Get("before"))
+			if err == nil {
+				v.Schedule, err = c.diagnosticScheduleView()
+			}
 		}
 		result["diagnostics"] = v
 	}

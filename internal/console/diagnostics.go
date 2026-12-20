@@ -17,12 +17,12 @@ type targetReading struct {
 }
 
 type diagnosticState struct {
-	catalog            string
-	requests           chan string
-	heartbeat, localAt int64
-	rsync, pool, db    bool
-	targets            map[string]targetReading
-	progress           diagnosticProgress
+	catalog                      string
+	requests                     chan string
+	heartbeat, localAt, lastAuto int64
+	rsync, pool, db              bool
+	targets                      map[string]targetReading
+	progress                     diagnosticProgress
 }
 type diagnosticProgress struct {
 	Mode, Actor    string
@@ -32,6 +32,7 @@ type diagnosticProgress struct {
 	Error          string
 }
 type diagnosticReport struct {
+	Schedule *diagnosticSchedule `json:",omitempty"`
 	Checks   []record
 	History  []record            `json:",omitempty"`
 	Next     string              `json:",omitempty"`
@@ -58,26 +59,15 @@ func (c *Console) requestDiagnostics(s session, op string) (func(), error) {
 }
 
 func (c *Console) diagnosticWorker(ctx context.Context) {
-	tick := time.NewTicker(time.Hour)
+	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
-	// The hourly sweep is local. Remote checks require an explicit request.
-	automatic := func() {
-		c.mu.Lock()
-		if c.diagnostics.progress.Running {
-			c.mu.Unlock()
-			return
-		}
-		c.diagnostics.progress = diagnosticProgress{Mode: "auto", Actor: "@system", Started: now(), Running: true}
-		c.mu.Unlock()
-		c.runDiagnostics(ctx, false)
-	}
-	automatic()
+	c.automaticDiagnostics(ctx, now())
 	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			automatic()
+			c.automaticDiagnostics(ctx, now())
 		case mode := <-c.diagnostics.requests:
 			c.runDiagnostics(ctx, mode == "connections")
 		}
@@ -106,6 +96,9 @@ func (c *Console) runDiagnostics(ctx context.Context, connections bool) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		d.progress.Ended = now()
+		if d.progress.Actor == "@system" {
+			d.lastAuto = d.progress.Ended
+		}
 		if err == nil && ctx.Err() == nil {
 			err = c.saveDiagnostics(d.progress, checks)
 		}
