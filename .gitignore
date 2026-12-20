@@ -35,3 +35,8 @@ __pycache__/
 /config.json
 /deploy/*.json
 !/deploy/*.example.json
+
+# Local design notes, development records and test reports
+/docs/
+/tools/m0/README.md
+/README.local.md

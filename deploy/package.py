@@ -1,5 +1,6 @@
 """Package the locally built Linux preview without any operator configuration."""
 import hashlib
+import io
 from pathlib import Path
 import platform
 import subprocess
@@ -33,11 +34,15 @@ with tarfile.open(package, "w:gz") as archive:
                  "notifications.example.json", "check_notifications.py",
                  "targets.example.json", "check_pools.py", "setup.py", "check_setup.py", "check_recovery.py"):
         archive.add(root / "deploy" / name, name)
-    archive.add(root / "README.md", "README.md")
-    for path in sorted((root / "docs").glob("*.md")):
-        archive.add(path, str(path.relative_to(root)))
-    for name in ("docs/运行进度原型.html", "docs/schema.sql", "tools/m0/README.md"):
-        archive.add(root / name, name)
+    # Only explicitly listed public files belong in a distributable archive.
+    for name in ("LICENSE", "LICENSE-Go", "assets/console.png"):
+        archive.add(root / name, name, recursive=False)
+    # The package keeps example configurations at its root.
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    content = readme.replace("](deploy/", "](").encode("utf-8")
+    info = archive.gettarinfo(str(root / "README.md"), "README.md")
+    info.size = len(content)
+    archive.addfile(info, io.BytesIO(content))
 checksum = hashlib.sha256(package.read_bytes()).hexdigest()
 package.with_suffix(".gz.sha256").write_text(f"{checksum}  {package.name}\n")
 print(package, checksum)
