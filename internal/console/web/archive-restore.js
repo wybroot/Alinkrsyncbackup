@@ -78,8 +78,10 @@ async function archiveCommand(op,id=""){
   const retry=op==="archive-check-retry",run=retry?v.checked.Run:null;
   const copy=retry?run.copy:v.files.copy;
   const paths=retry?v.checked.Items.filter(x=>x.State!=="passed").map(x=>x.Path):[...v.files.chosen];
-  if(!paths.length)throw Error("请先选择普通文件");
-  const plan=await api("archive-points/"+encodeURIComponent(copy)+"/check-preview","POST",{Target:retry?run.destination:v.files.dest,Paths:paths});
+  if(!paths.length)throw Error("请先选择文件或目录");
+  const request={Target:retry?run.destination:v.files.dest,Paths:paths};
+  if(!retry)request.Recursive=true;
+  const plan=await api("archive-points/"+encodeURIComponent(copy)+"/check-preview","POST",request);
   if(!valid())return;
   if(retry&&plan.Origin!==run.origin)throw Error("原版本已变化，请重新选择");
   v.check=plan;
@@ -252,7 +254,7 @@ function archiveFilesHTML(f){
   (f.page.Hidden?'<p class="alert">有 '+f.page.Hidden+" 个非 UTF-8 路径无法显示，选择父目录会包含这些条目。</p>":"")+
   table(f.query?"搜索结果":"/"+f.dir,["选择","名称","类型或大小","修改时间","历史"],rows,"没有匹配的条目")+
   '<div class="pager">'+(f.offset?button("archive-filepage","上一页",String(f.offset-100)):"")+"第 "+(f.offset/100+1)+" 页"+(f.page.Next?button("archive-filepage","下一页",String(f.page.Next)):"")+"</div>"+
-  '<p class="hint">可跨页选择。恢复目录会包含全部子项。批量读回仅支持 1 至 100 个普通文件，不写入恢复目录。</p>'+
+  '<p class="hint">可跨页选择。恢复目录会包含全部子项。批量读回会展开目录、跳过链接，去重后每批最多 100 个普通文件，不写入恢复目录。</p>'+
   (picked?'<ol class="selected-paths">'+picked+"</ol>":"")+
   '<div class="pager">'+button("archive-first","返回副本列表")+(picked?button("archive-clear","清空选择")+button("archive-check-preview","批量读回"):"")+button("archive-selection","预览所选 · "+f.chosen.size,"","primary")+"</div></section>";
 }
@@ -330,7 +332,10 @@ function archiveTimelineHTML(t,before,checking=-1){
 
 function checkPreviewHTML(p,run){
  return '<section id="archiveRestore"><h3>核对批量读回范围</h3><p>'+esc(p.Name)+" · "+esc(p.Pool)+" · "+esc(p.Origin)+"</p>"+
-  "<p>"+p.Items.length+" 个文件 · "+size(p.Bytes)+" · 有效至 "+when(p.Expires)+"</p>"+
+  "<p>"+(p.Directories?"选中 "+esc(p.Directories)+" 个目录 · ":"")+p.Items.length+" 个文件 · 逻辑大小 "+size(p.Bytes)+"</p>"+
+  (p.SkippedLinks?'<p class="alert">已跳过 '+esc(p.SkippedLinks)+" 个符号链接，链接目标不会被跟随。</p>":"")+
+  "<p>预计读取 "+esc(p.Parts)+" 个分卷 · "+size(p.ReadBytes)+" · 有效至 "+when(p.Expires)+"</p>"+
+  '<p class="hint">共享分卷只计算一次。预估不含清单、重试和协议开销。</p>'+
   '<p class="hint">只读所需分卷，核对文件 SHA-256。不写入恢复目录，不更新整版复核时间。</p>'+
   table("签名清单",["路径","大小","预期 SHA-256"],p.Items.map(x=>[esc(x.Path),size(x.Bytes),"<small>"+esc(x.Digest)+"</small>"]))+
   '<div class="pager">'+(run?button("archive-check-report","返回原报告",run.id):button("archive-edit","修改选择"))+
@@ -338,7 +343,11 @@ function checkPreviewHTML(p,run){
 }
 function checkProgress(r){
  const done=Number(r.passed)+Number(r.failed);
- return '<progress aria-label="已处理文件数" value="'+done+'" max="'+Number(r.total)+'"></progress> '+done+"/"+esc(r.total)+
+ const bytes=Number(r.plannedBytes)>0?
+  '<progress aria-label="分卷校验字节数" value="'+Number(r.readBytes)+'" max="'+Number(r.plannedBytes)+'"></progress>'+
+  '<small>分卷通过 '+esc(r.readParts)+"/"+esc(r.parts)+" · "+size(r.readBytes)+" / "+size(r.plannedBytes)+"</small>":
+  r.plannedBytes==="0"?"<small>仅空文件，无需读取数据分卷</small>":"";
+ return bytes+'<progress aria-label="已处理文件数" value="'+done+'" max="'+Number(r.total)+'"></progress> 文件 '+done+"/"+esc(r.total)+
   "<small>通过 "+esc(r.passed)+" · 失败 "+esc(r.failed)+"</small><small>"+esc(r.phase)+"</small>";
 }
 function checkCancel(r){
@@ -357,7 +366,8 @@ function checkReportHTML({Run:r,Items:items},before,filtered){
   (x.State==="passed"?'<span class="tag succeeded">通过</span>':x.State==="failed"?'<span class="tag failed">失败</span>':"未完成")+"<small>"+esc(x.Detail)+"</small>"]);
  return '<section id="archiveRestore"><h3>批量读回 · '+esc(r.name)+"</h3><p>"+esc(r.pool)+" · "+esc(r.origin)+" · "+badge(r.state)+"</p>"+
   "<p>"+when(r.created)+" 至 "+when(r.ended)+"</p>"+checkProgress(r)+
-  '<p class="hint">按文件数计进度。仅任务成功时确认整批所选文件通过。'+(active(r)?"每 3 秒刷新。":"导出包含所有文件路径和预期摘要。")+"</p>"+
+  (r.logicalBytes?"<p>选中目录 "+esc(r.directories)+" 个 · 跳过链接 "+esc(r.skippedLinks)+" 个 · 文件逻辑大小 "+size(r.logicalBytes)+"</p>":"")+
+  '<p class="hint">分卷进度按已通过长度和摘要核对的字节数统计。仅任务成功时确认整批所选文件通过。'+(active(r)?"每 3 秒刷新。":"导出包含所有文件路径和预期摘要。")+"</p>"+
   '<div class="pager">'+button("archive-check-history","返回读回记录",before)+button("archive-check-report","刷新明细",r.id)+checkCancel(r)+
   (!active(r)?button("archive-check-export","导出 JSON")+(pending.length?button("archive-check-filter",filtered?"显示全部":"仅失败和未完成")+button("archive-check-retry","预览重试 "+pending.length+" 项"):""):"")+"</div>"+
   table("逐文件读回",["路径","大小","预期 SHA-256","结果"],rows)+"</section>";

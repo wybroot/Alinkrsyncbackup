@@ -33,7 +33,7 @@ run(`data={me:{Role:"admin"},hosts:[{id:"docs",name:"docs",type:"本机目录"}]
  api=async(path,method,body)=>{
   calls.push({path,method,body});
   if(path==="archive-points")return {Items:[{id:"22",origin:"v1",pool:"vault",name:"合同",busy:"0",bytes:"10"}],Destinations:["test"]};
-  if(path==="archive-points/22/check-preview")return {Copy:"22",Origin:"v1",Pool:"vault",Name:"合同",Token:"check-ticket",Bytes:10,Items:body.Paths.map(Path=>({Path,Digest:"sha",Bytes:10}))};
+  if(path==="archive-points/22/check-preview")return {Copy:"22",Origin:"v1",Pool:"vault",Name:"合同",Token:"check-ticket",Bytes:10,Parts:1,ReadBytes:200,Directories:1,SkippedLinks:1,Items:body.Paths.map(Path=>({Path,Digest:"sha",Bytes:10}))};
   if(path==="archive-points/22/check-apply")return {id:"check"};
   if(path==="archive-checks/check")return {Run:{id:"check",copy:"22",destination:"test",state:"failed",origin:"v1",pool:"vault",name:"合同",passed:"1",failed:"1",total:"2"},Items:[{Path:"通过项",State:"passed"},{Path:"合同/合同书",State:"failed",Detail:"分卷不可读"}]};
   if(path==="archive-checks")return {Items:[{id:"pending",state:"running",passed:"1",failed:"0",total:"3"}]};
@@ -43,7 +43,7 @@ run(`data={me:{Role:"admin"},hosts:[{id:"docs",name:"docs",type:"本机目录"}]
   if(path==="archive-points/22/timeline")return {Path:body.Path,Name:"合同",Pool:"vault",Items:[{Copy:"22",Origin:"v1",Item:{Kind:"file",Bytes:10,Modified:1},Digest:"sha",Change:"first"}]};
   if(path==="archive-points/22/verify-file")return {Origin:"v1",Verified:true,Digest:"sha"};
   if(path==="archive-points/22/previous")return {ID:"missing",Copy:"11",Origin:"v0",Pool:"old",Destination:"test",Token:"recover",Bytes:20,Scope:{Paths:body.Paths,ComparedWith:"v1",Changes:["deleted"],Files:1,Entries:1,Bytes:10},Budget:{Estimate:8202,Free:20000,Inodes:2,Files:1}};
-  if(path==="archive-points/22/explore")return {Items:[{Path:"合同/合同书",Kind:"file",Bytes:10,Modified:0}],Hidden:0};
+  if(path==="archive-points/22/explore")return {Items:[{Path:"合同/合同书",Kind:"file",Bytes:10,Modified:0},{Path:"合同",Kind:"dir",Modified:0}],Hidden:0};
   if(path==="archive-points/22/selection")return {ID:"part",Copy:"22",Origin:"v1",Pool:"vault",Name:"合同",Destination:"test",Token:"part-ticket",Bytes:20,Scope:{Paths:body.Paths,Files:1,Entries:2,Bytes:10}};
   if(path==="archive-restores/planned")return {Run:{id:"planned",origin:"v1",state:"succeeded",phase:"完成"},Scope:null,Result:{VerifiedFiles:2,VerifiedBytes:20,Notes:[]}};
   if(path==="archive-points/22/preview")return {ID:"planned",Copy:"22",Origin:"v1",Pool:"vault",Name:"合同",Destination:"test",Token:"restore-ticket",Bytes:10};
@@ -130,9 +130,11 @@ assert.deepEqual(JSON.parse(run('JSON.stringify(calls.find(c=>c.path==="archive-
 run("dialog.close()");
 await press("archive-open");
 await press("archive-files","22");
-await press("archive-pick","0");
+await press("archive-pick","1");
 await press("archive-check-preview");
-assert.deepEqual(JSON.parse(run("JSON.stringify(calls.at(-1).body)")),{Target:"test",Paths:["合同/合同书"]});
+assert.deepEqual(JSON.parse(run("JSON.stringify(calls.at(-1).body)")),{Target:"test",Paths:["合同"],Recursive:true});
+assert.match(element("#detail").innerHTML,/预计读取 1 个分卷 · 200 B/);
+assert.match(element("#detail").innerHTML,/跳过 1 个符号链接/);
 assert.match(element("#detail").innerHTML,/确认批量读回/);
 await press("archive-check-apply");
 assert.deepEqual(JSON.parse(run('JSON.stringify(calls.find(c=>c.path==="archive-points/22/check-apply").body)')),{Token:"check-ticket"});
@@ -318,4 +320,4 @@ assert.doesNotMatch(body(),/浏览 \/ 恢复/);
 run('data.me.Role="restorer";render()');
 assert.match(body(),/浏览 \/ 恢复/);
 assert.doesNotMatch(body(),/读回校验/);
-console.log("首页筛选、任务日历与冲突筛选、错峰建议确认、补复制预览与重试、副本对比找回、路径历史与单文件读回、批量读回与重试、路径选择、预览与取消、本机巡检、巡检策略确认、分组增删、周期维护、维护日历与提前提醒、巡检历史对比、风险跳转、提醒策略、告警备注、历史翻页、计划确认、备份与副本时效、角色操作与阶段进度的离线渲染检查通过。");
+console.log("首页筛选、任务日历与冲突筛选、错峰建议确认、补复制预览与重试、副本对比找回、路径历史与单文件读回、目录读回与分卷预估、批量读回与重试、路径选择、预览与取消、本机巡检、巡检策略确认、分组增删、周期维护、维护日历与提前提醒、巡检历史对比、风险跳转、提醒策略、告警备注、历史翻页、计划确认、备份与副本时效、角色操作与阶段进度的离线渲染检查通过。");

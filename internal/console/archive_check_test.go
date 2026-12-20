@@ -63,6 +63,28 @@ func TestArchiveCheckBatch(t *testing.T) {
 			t.Error("no task")
 		}
 	}
+	recursive := `{"Target":"safe","Paths":["dir","dir/empty","data"],"Recursive":true}`
+	var plan checkPreview
+	must(t, json.Unmarshal([]byte(a.call(t, "POST", base+"preview", recursive, 200)), &plan))
+	if plan.Directories != 1 || len(plan.Items) != 2 || plan.Bytes != 16384 || plan.Parts != 1 || plan.ReadBytes != 16395 {
+		t.Fatal(plan)
+	}
+	dirID := a.post(t, base+"apply", `{"Token":"`+plan.Token+`"}`)
+	if got := report(dirID).Run; got["plannedBytes"] != "16395" || got["readBytes"] != "0" {
+		t.Fatal(got)
+	}
+	run()
+	if got := report(dirID).Run; got["readBytes"] != "16395" || got["directories"] != "1" || got["readParts"] != "1" || got["logicalBytes"] != "16384" || got["passed"] != "2" {
+		t.Fatal(got)
+	}
+	// An M66 record has file counts but no associated part statistics.
+	must(t, c.db.Exec("DELETE FROM archive_check_stats WHERE run=?", dirID))
+	if got := report(dirID).Run; got["plannedBytes"] != "" || got["readBytes"] != "" || got["passed"] != "2" || got["state"] != "succeeded" {
+		t.Fatal(got)
+	}
+	if !strings.Contains(a.call(t, "GET", "archive-checks", "", 200), dirID) {
+		t.Fatal("missing legacy report")
+	}
 	key := preview(a, body)
 	other.call(t, "POST", base+"apply", key, 403)
 	id := a.post(t, base+"apply", key)
@@ -114,7 +136,7 @@ func TestArchiveCheckBatch(t *testing.T) {
 	must(t, os.WriteFile(parts[0], []byte("bad"), 0600))
 	run()
 	r = report(id)
-	if r.Run["state"] != "failed" || r.Run["failed"] != "2" || r.Items[1].State != "passed" || r.Items[2].Detail == "" {
+	if r.Run["state"] != "failed" || r.Run["failed"] != "2" || r.Run["readBytes"] != "0" || r.Items[1].State != "passed" || r.Items[2].Detail == "" {
 		t.Fatal(r)
 	}
 	must(t, os.WriteFile(parts[0], data, 0600))

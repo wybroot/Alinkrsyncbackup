@@ -921,3 +921,25 @@ test("batch report filters unresolved items and exports the complete report",asy
  assert.equal(run("download"),"archive-check-c.json");
  assert.equal(JSON.parse(await run("file.text()")).Items.length,3);
 });
+
+test("directory preview shows skipped links, logical size and distinct part bytes",()=>{
+ const {run}=consoleUI();
+ const html=run(`checkPreviewHTML({Name:"<name>",Directories:2,SkippedLinks:1,Bytes:2,ReadBytes:16777216,Parts:1,Items:[{Path:"<a>",Bytes:2}]})`);
+ assert.match(html,/选中 2 个目录/);
+ assert.match(html,/跳过 1 个符号链接/);
+ assert.match(html,/逻辑大小 2 B/);
+ assert.match(html,/预计读取 1 个分卷 · 16.0 MiB/);
+ assert.doesNotMatch(html,/<name>|<a>/);
+});
+test("verified parts advance before a file completes and legacy records retain file progress",()=>{
+ const {run}=consoleUI();
+ const html=run(`const task={passed:"0",failed:"0",total:"1",readParts:"1",parts:"2",readBytes:"16777216",plannedBytes:"33554432"};
+ checkProgress(task)`);
+ assert.match(html,/value="16777216" max="33554432"/);
+ assert.match(html,/文件 0\/1/);
+ assert.match(html,/分卷通过 1\/2/);
+ assert.match(run('checkProgress({...task,plannedBytes:"0"})'),/仅空文件/);
+ const legacy=run('checkProgress({...task,plannedBytes:""})');
+ assert.doesNotMatch(legacy,/分卷通过|仅空文件|NaN/);
+ assert.match(legacy,/文件 0\/1/);
+});

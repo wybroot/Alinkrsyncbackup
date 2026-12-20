@@ -94,10 +94,29 @@ func (c *Console) checkArchiveOne(parent context.Context) (bool, error) {
 		}
 		return c.db.Exec("UPDATE archive_checks SET items=?,passed=?,failed=?,phase=? WHERE id=?", string(raw), strconv.Itoa(passed), strconv.Itoa(failed), fmt.Sprintf("已读回 %d/%d 个文件", passed+failed, len(items)), row[0])
 	}
-	runErr := c.store.CheckReplicaFiles(backup.WithBandwidth(ctx, settings.CopyKiB), target, p.version, items, progress)
+	var readParts, readBytes int64
+	var last time.Time
+	saveStats := func() error {
+		return c.db.Exec("UPDATE archive_check_stats SET read_parts=?,read_bytes=? WHERE run=?", stamp(readParts), stamp(readBytes), row[0])
+	}
+	onPart := func(size int64) error {
+		readParts++
+		readBytes += size
+		if time.Since(last) < time.Second {
+			return nil
+		}
+		last = time.Now()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return saveStats()
+	}
+	runErr := c.store.CheckReplicaFiles(backup.WithBandwidth(ctx, settings.CopyKiB), target, p.version, items, progress, onPart)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.checkCancels, row[0])
+	if err = saveStats(); err != nil {
+		return true, err
+	}
 	state, err := c.db.Query("SELECT state FROM archive_checks WHERE id=?", row[0])
 	if err != nil {
 		return true, err

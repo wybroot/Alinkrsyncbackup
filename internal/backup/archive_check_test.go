@@ -20,10 +20,28 @@ func TestArchiveCheckAcrossParts(t *testing.T) {
 	must(t, err)
 	paths := []string{"ac", "ab"}
 	check := func(first string) {
-		items, e := s.PreviewReplicaCheck(t.Context(), target, v, paths)
+		plan, e := s.PreviewReplicaCheck(t.Context(), target, v, paths, false)
 		must(t, e)
+		items := plan.Items
+		if plan.Parts != 2 || plan.ReadBytes != v.Bytes || plan.Bytes != 10 {
+			t.Fatal(plan)
+		}
+		var read int64
 		completed := 0
-		must(t, s.CheckReplicaFiles(t.Context(), target, v, items, func() error { completed++; return nil }))
+		must(t, s.CheckReplicaFiles(t.Context(), target, v, items, func() error { completed++; return nil }, func(size int64) error {
+			if completed == 0 && read == 0 && size != partSize {
+				t.Fatal(size)
+			}
+			read += size
+			return nil
+		}))
+		want := plan.ReadBytes
+		if first == "failed" {
+			want -= partSize
+		}
+		if read != want {
+			t.Fatal(read, want)
+		}
 		if completed != 2 || items[0].Path != "ab" || items[0].State != first || items[1].State != "passed" {
 			t.Fatal(items)
 		}

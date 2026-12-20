@@ -49,6 +49,7 @@ type action struct {
 	Path, Before           string
 	Base, Filter           string
 	Paths                  json.RawMessage
+	Recursive              bool
 	Dir, Query             string
 	Offset                 int
 	Origins                []string

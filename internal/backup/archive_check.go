@@ -40,12 +40,24 @@ func checkSelection(files []Entry, paths []string) ([]ArchiveCheckItem, error) {
 	return items, nil
 }
 
-func (s *Store) PreviewReplicaCheck(ctx context.Context, t Target, v Version, paths []string) ([]ArchiveCheckItem, error) {
+func (s *Store) PreviewReplicaCheck(ctx context.Context, t Target, v Version, paths []string, recursive bool) (ArchiveCheckPlan, error) {
+	var plan ArchiveCheckPlan
 	files, err := s.replicaEntries(ctx, t, v)
 	if err != nil {
-		return nil, err
+		return plan, err
 	}
-	return checkSelection(files, paths)
+	if recursive {
+		paths, err = expandCheckPaths(files, paths, &plan)
+		if err != nil {
+			return plan, err
+		}
+	}
+	plan.Items, err = checkSelection(files, paths)
+	if err != nil {
+		return plan, err
+	}
+	plan.estimate(v.Bytes)
+	return plan, nil
 }
 
 func (a *archiveReader) checkFile(pos, size int64, digest string) string {
@@ -64,7 +76,7 @@ func (a *archiveReader) checkFile(pos, size int64, digest string) string {
 
 // Rebuild offsets from the authenticated index. A bad part affects every
 // selected file sharing it, but later parts can still be checked independently.
-func (s *Store) CheckReplicaFiles(ctx context.Context, t Target, v Version, items []ArchiveCheckItem, progress func() error) error {
+func (s *Store) CheckReplicaFiles(ctx context.Context, t Target, v Version, items []ArchiveCheckItem, progress func() error, onPart func(int64) error) error {
 	if s.CheckTarget(t) != nil {
 		return ErrReplicaVerify
 	}
@@ -91,12 +103,22 @@ func (s *Store) CheckReplicaFiles(ctx context.Context, t Target, v Version, item
 			return ErrReplicaVerify
 		}
 	}
+	var progressErr error
 	a := archiveReader{ctx: ctx, o: o, r: r, idx: idx}
+	if onPart != nil {
+		a.onPart = func(size int64) error {
+			progressErr = onPart(size)
+			return progressErr
+		}
+	}
 	for i, e := range plan {
 		if err = ctx.Err(); err != nil {
 			return err
 		}
 		detail := a.checkFile(e.offset, e.Bytes, e.Digest)
+		if progressErr != nil {
+			return progressErr
+		}
 		if err = ctx.Err(); err != nil {
 			return err
 		}

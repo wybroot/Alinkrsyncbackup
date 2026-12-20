@@ -174,6 +174,7 @@ type archiveReader struct {
 	done     int64
 	files    int
 	progress ProgressFunc
+	onPart   func(int64) error
 }
 
 func (a *archiveReader) Read(p []byte) (int, error) {
@@ -196,6 +197,11 @@ func (a *archiveReader) Read(p []byte) (int, error) {
 		}
 		if int64(len(data)) != size || digest(data) != part.Sum {
 			return 0, fmt.Errorf("分卷 %d 内容摘要或长度不同", a.next+1)
+		}
+		if a.onPart != nil {
+			if err := a.onPart(size); err != nil {
+				return 0, err
+			}
 		}
 		a.buf = data
 		a.next++

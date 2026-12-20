@@ -12,15 +12,15 @@ import (
 
 type checkPreview struct {
 	Copy, Origin, Name, Pool, Destination, Token string
-	Expires, Bytes                               int64
-	Items                                        []backup.ArchiveCheckItem
-	binding                                      string
+	Expires                                      int64
+	backup.ArchiveCheckPlan
+	binding string
 }
 
 func (c *Console) previewCheck(r *http.Request, s session, id string, in action) (any, error) {
 	var paths []string
 	if json.Unmarshal(in.Paths, &paths) != nil || len(paths) == 0 || !(backup.Delivery{Paths: paths}).ValidSelection() {
-		return nil, problem("请选择 1 至 100 个普通文件")
+		return nil, problem("请选择 1 至 100 个有效路径")
 	}
 	p, err := c.archivePlan(s, id, in.Target)
 	if err != nil {
@@ -30,7 +30,7 @@ func (c *Console) previewCheck(r *http.Request, s session, id string, in action)
 	ctx, cancel := context.WithTimeout(backup.WithBandwidth(r.Context(), c.settings.Values.CopyKiB), 5*time.Minute)
 	defer cancel()
 	c.mu.Unlock()
-	items, err := c.store.PreviewReplicaCheck(ctx, t, p.version, paths)
+	plan, err := c.store.PreviewReplicaCheck(ctx, t, p.version, paths, in.Recursive)
 	c.mu.Lock()
 	current, ok := c.current(r)
 	if !ok || current.CSRF != s.CSRF {
@@ -40,8 +40,12 @@ func (c *Console) previewCheck(r *http.Request, s session, id string, in action)
 	if e != nil || live.binding != p.binding {
 		return nil, problem("副本或权限已变化，请重新预览")
 	}
+	switch err {
+	case backup.ErrCheckTooLarge, backup.ErrCheckPath, backup.ErrCheckEmpty:
+		return nil, problem(err.Error())
+	}
 	if err != nil || ctx.Err() != nil {
-		return nil, problem("无法核对签名清单，请检查副本并选择互不重复的普通文件")
+		return nil, problem("无法核对签名清单，请检查副本、重复路径及文件类型")
 	}
 	if c.checkPreviews == nil {
 		c.checkPreviews = map[string]checkPreview{}
@@ -51,10 +55,7 @@ func (c *Console) previewCheck(r *http.Request, s session, id string, in action)
 			delete(c.checkPreviews, k)
 		}
 	}
-	preview := checkPreview{Copy: id, Name: p.Name, Pool: p.Pool, Origin: p.Origin, Destination: p.Destination, Token: token(), Expires: now() + 300, Items: items, binding: p.binding}
-	for _, item := range items {
-		preview.Bytes += item.Bytes
-	}
+	preview := checkPreview{Copy: id, Name: p.Name, Pool: p.Pool, Origin: p.Origin, Destination: p.Destination, Token: token(), Expires: now() + 300, ArchiveCheckPlan: plan, binding: p.binding}
 	c.checkPreviews[s.CSRF] = preview
 	return preview, nil
 }
@@ -84,12 +85,15 @@ func (c *Console) enqueueCheck(s session, copyID, key string) (record, error) {
  VALUES(?,?,?,?,?,?,unixepoch(),'queued','等待副本队列及维护窗口',?,?)`, id, copyID, s.Name, s.revision, p.Destination, scopeBinding(p.binding, string(raw)), string(raw), strconv.Itoa(len(p.Items))); err != nil {
 		return nil, err
 	}
+	if err = c.db.Exec("INSERT INTO archive_check_stats(run,logical,parts,planned,dirs,links) VALUES(?,?,?,?,?,?)", id, stamp(p.Bytes), stamp(p.Parts), stamp(p.ReadBytes), strconv.Itoa(p.Directories), strconv.Itoa(p.SkippedLinks)); err != nil {
+		return nil, err
+	}
 	return record{"id": id}, audit(c.db, s.Name, fmt.Sprintf("提交副本批量读回 %s · %d 个文件", id, len(p.Items)), p.Origin)
 }
 
-const checkFields = "seq id copy name origin pool destination created ended state phase total passed failed"
-const checkColumns = `SELECT z.rowid,z.id,z.copy,p.name,c.origin,r.target,z.destination,z.created,z.ended,z.state,z.phase,z.total,z.passed,z.failed`
-const checkFrom = ` FROM archive_checks z JOIN copies c ON z.copy=c.id JOIN replicas r ON r.id=c.replica JOIN plans p ON r.job=p.id
+const checkFields = "seq id copy name origin pool destination created ended state phase total passed failed logicalBytes parts plannedBytes directories skippedLinks readParts readBytes"
+const checkColumns = `SELECT z.rowid,z.id,z.copy,p.name,c.origin,r.target,z.destination,z.created,z.ended,z.state,z.phase,z.total,z.passed,z.failed,b.logical,b.parts,b.planned,b.dirs,b.links,b.read_parts,b.read_bytes`
+const checkFrom = ` FROM archive_checks z LEFT JOIN archive_check_stats b ON b.run=z.id JOIN copies c ON z.copy=c.id JOIN replicas r ON r.id=c.replica JOIN plans p ON r.job=p.id
  WHERE z.actor=? AND (?='*' OR p.host=?)`
 
 func (c *Console) checkHistory(s session, before string) (any, error) {
