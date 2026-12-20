@@ -97,6 +97,8 @@ func (c *Console) Handler() http.Handler {
 		"GET /api/v1/archive-points/{id}/bases", "POST /api/v1/archive-points/{id}/compare", "POST /api/v1/archive-points/{id}/deleted",
 		"POST /api/v1/archive-points/{id}/explore", "POST /api/v1/archive-points/{id}/selection", "GET /api/v1/archive-restores/{id}",
 		"GET /api/v1/archive-points", "POST /api/v1/archive-points/{id}/preview", "POST /api/v1/archive-points/{id}/apply",
+		"POST /api/v1/archive-points/{id}/check-preview", "POST /api/v1/archive-points/{id}/check-apply",
+		"GET /api/v1/archive-checks", "GET /api/v1/archive-checks/{id}", "POST /api/v1/archive-checks/{id}/cancel",
 		"GET /api/v1/archive-restores", "POST /api/v1/archive-restores/{id}/cancel",
 		"GET /api/v1/replicas/{id}/coverage", "POST /api/v1/replicas/{id}/backfills/preview", "POST /api/v1/replicas/{id}/backfills/apply",
 		"GET /api/v1/replicas/{id}/backfills", "GET /api/v1/backfills/{id}", "POST /api/v1/backfills/{id}/retry",
@@ -128,7 +130,7 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 	var in action
 	if r.Method == "POST" || r.Method == "PUT" {
 		limit := int64(8192)
-		if r.Pattern == "POST /api/v1/diagnostic-groups/{op}" || r.Pattern == "POST /api/v1/archive-points/{id}/selection" || r.Pattern == "POST /api/v1/archive-points/{id}/deleted" || r.Pattern == "POST /api/v1/archive-points/{id}/previous" {
+		if r.Pattern == "POST /api/v1/archive-points/{id}/check-preview" || r.Pattern == "POST /api/v1/diagnostic-groups/{op}" || r.Pattern == "POST /api/v1/archive-points/{id}/selection" || r.Pattern == "POST /api/v1/archive-points/{id}/deleted" || r.Pattern == "POST /api/v1/archive-points/{id}/previous" {
 			limit = 256 << 10
 		}
 		if !decodeLimit(w, r, &in, limit) {
@@ -157,6 +159,12 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		return
 	case "GET /api/v1/jobs/{id}/lifecycle":
 		out, err = c.lifecycleView(s, id)
+	case "POST /api/v1/archive-points/{id}/check-preview":
+		out, err = c.previewCheck(r, s, id, in)
+	case "GET /api/v1/archive-checks":
+		out, err = c.checkHistory(s, r.URL.Query().Get("before"))
+	case "GET /api/v1/archive-checks/{id}":
+		out, err = c.checkReport(s, id)
 	case "GET /api/v1/archive-points":
 		out, err = c.archivePoints(s, r.URL.Query().Get("before"), r.URL.Query().Get("q"))
 	case "GET /api/v1/archive-points/{id}/bases":
@@ -314,6 +322,16 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 					out, e = c.replicaRetention(s, id, in)
 				} else {
 					e = c.replicaAction(s, id, r.PathValue("op"))
+				}
+			case "POST /api/v1/archive-points/{id}/check-apply":
+				out, e = c.enqueueCheck(s, id, in.Token)
+				after = func() { delete(c.checkPreviews, s.CSRF) }
+			case "POST /api/v1/archive-checks/{id}/cancel":
+				e = c.cancelCheck(s, id)
+				after = func() {
+					if cancel := c.checkCancels[id]; cancel != nil {
+						cancel()
+					}
 				}
 			case "POST /api/v1/archive-points/{id}/apply":
 				out, e = c.enqueueArchive(s, id, in.Token)

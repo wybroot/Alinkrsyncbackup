@@ -1,0 +1,115 @@
+package backup
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+
+	"golang.org/x/sys/unix"
+)
+
+type ArchiveCheckItem struct {
+	Path, Digest, State, Detail string
+	Bytes                       int64
+	offset                      int64
+}
+
+func checkSelection(files []Entry, paths []string) ([]ArchiveCheckItem, error) {
+	if len(paths) == 0 || !(Delivery{Paths: paths}).ValidSelection() {
+		return nil, ErrReplicaVerify
+	}
+	wanted := make(map[string]bool, len(paths))
+	for _, path := range paths {
+		wanted[path] = true
+	}
+	var offset int64
+	var items []ArchiveCheckItem
+	for _, e := range files {
+		if e.Mode&unix.S_IFMT != unix.S_IFREG {
+			continue
+		}
+		if wanted[string(e.Path)] {
+			items = append(items, ArchiveCheckItem{Path: string(e.Path), Digest: e.SHA256, Bytes: e.Size, State: "pending", offset: offset})
+		}
+		offset += e.Size
+	}
+	if len(items) != len(paths) {
+		return nil, ErrReplicaVerify
+	}
+	return items, nil
+}
+
+func (s *Store) PreviewReplicaCheck(ctx context.Context, t Target, v Version, paths []string) ([]ArchiveCheckItem, error) {
+	files, err := s.replicaEntries(ctx, t, v)
+	if err != nil {
+		return nil, err
+	}
+	return checkSelection(files, paths)
+}
+
+func (a *archiveReader) checkFile(pos, size int64, digest string) string {
+	if size < 0 || size > 0 && a.advanceTo(pos) != nil {
+		return "分卷不可读或校验失败"
+	}
+	h := sha256.New()
+	if _, err := io.CopyN(h, a, size); err != nil {
+		return "分卷不可读或校验失败"
+	}
+	if hex.EncodeToString(h.Sum(nil)) != digest {
+		return "文件 SHA-256 不一致"
+	}
+	return ""
+}
+
+// Rebuild offsets from the authenticated index. A bad part affects every
+// selected file sharing it, but later parts can still be checked independently.
+func (s *Store) CheckReplicaFiles(ctx context.Context, t Target, v Version, items []ArchiveCheckItem, progress func() error) error {
+	if s.CheckTarget(t) != nil {
+		return ErrReplicaVerify
+	}
+	raw, err := t.open(ctx)
+	if err != nil {
+		return ErrReplicaVerify
+	}
+	defer raw.close()
+	o := pacedObjects(ctx, raw)
+	r, idx, err := s.replicaIndex(o, t, v)
+	if err != nil {
+		return ErrReplicaVerify
+	}
+	paths := make([]string, len(items))
+	for i, item := range items {
+		paths[i] = item.Path
+	}
+	plan, err := checkSelection(idx.Files, paths)
+	if err != nil {
+		return err
+	}
+	for i, e := range plan {
+		if e.Path != items[i].Path || e.Digest != items[i].Digest || e.Bytes != items[i].Bytes {
+			return ErrReplicaVerify
+		}
+	}
+	a := archiveReader{ctx: ctx, o: o, r: r, idx: idx}
+	for i, e := range plan {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		detail := a.checkFile(e.offset, e.Bytes, e.Digest)
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		items[i].State, items[i].Detail = "passed", detail
+		if detail != "" {
+			items[i].State = "failed"
+		}
+		if err = progress(); err != nil {
+			return err
+		}
+	}
+	if checkID(o, t.ID) != nil {
+		return ErrReplicaVerify
+	}
+	return ctx.Err()
+}

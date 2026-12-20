@@ -896,3 +896,28 @@ test("previous restore report names each change",()=>{
  assert.match(view,/内容变化/);assert.match(view,/已删除/);
  assert.match(view,/&lt;v&gt;/);assert.match(view,/&lt;a&gt;/);
 });
+
+test("batch check progress counts completed files and offers cancellation while active",()=>{
+ const {run}=consoleUI();
+ const html=run(`checkHistoryHTML({Next:"4",Items:[{id:"a",state:"running",passed:"2",failed:"1",total:"6",phase:"<phase>"},{id:"b",state:"canceling",passed:"0",failed:"0",total:"2"}]},"")`);
+ assert.match(html,/value="3" max="6"/);
+ assert.match(html,/更早记录/);
+ assert.match(html,/&lt;phase&gt;/);
+ assert.equal(html.match(/archive-check-cancel/g).length,1);
+});
+test("batch report filters unresolved items and exports the complete report",async()=>{
+ const {run}=consoleUI();
+ const html=run(`const checked={Run:{id:"c",name:"<job>",state:"interrupted",passed:"1",failed:"1",total:"3"},Items:[
+ {Path:"done",State:"passed"},{Path:"<file>",State:"failed",Detail:"<note>",Digest:"<hash>"},{Path:"waiting",State:"pending"}]};
+ checkReportHTML(checked,"",true)`);
+ assert.match(html,/预览重试 2 项/);
+ assert.match(html,/&lt;file&gt;/);
+ assert.match(html,/未完成/);
+ assert.doesNotMatch(html,/done|<file>|<job>|<note>|<hash>/);
+ await run(`page="versions";dialog.open=true;archiveView={checked,seq:0};
+ let file,download;globalThis.URL={createObjectURL(b){file=b;return "blob:check"}};
+ document.createElement=()=>({click(){download=this.download}});globalThis.setTimeout=()=>{};
+ archiveCommand("archive-check-export","")`);
+ assert.equal(run("download"),"archive-check-c.json");
+ assert.equal(JSON.parse(await run("file.text()")).Items.length,3);
+});

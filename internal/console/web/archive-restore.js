@@ -7,7 +7,7 @@ function stopArchiveView(){
 }
 function archiveButtons(){
  const available=data.destinations?.some(d=>d.type==="隔离目录");
- return '<div class="pager">'+(available?button("archive-open","从异地副本恢复"):"")+button("archive-records","我的副本恢复记录")+"</div>";
+ return '<div class="pager">'+(available?button("archive-open","从异地副本恢复"):"")+button("archive-records","我的副本恢复记录")+button("archive-check-records","我的批量读回")+"</div>";
 }
 function archiveListHTML(v,q,before){
  const rows=v.Items.map(r=>[
@@ -42,23 +42,61 @@ function archiveHistoryHTML(v,before){
 
 async function archiveCommand(op,id=""){
  if(page!=="versions"||!["admin","restorer"].includes(data?.me.Role))return;
- const opening=op==="archive-open"||op==="archive-records";
+ const opening=op==="archive-open"||op==="archive-records"||op==="archive-check-records";
  if(opening){
   stopArchiveView();
   archiveView={csrf:data.me.CSRF,seq:0,q:""};
-  op=op==="archive-open"?"archive-first":"archive-history";
+  op=op==="archive-open"?"archive-first":op==="archive-check-records"?"archive-check-history":"archive-history";
  }
  const v=archiveView;
  if(!v||v.writing||(!opening&&!dialog.open))return;
  if(op==="archive-apply"&&(!v.plan||!confirm("确认从 "+v.plan.Pool+(v.plan.Scope?" 恢复选中的 "+v.plan.Scope.Paths.length+" 个路径到 ":" 恢复整个版本到 ")+v.plan.Destination+" 的新目录？")))return;
  if(op==="archive-cancel"&&!confirm("取消仍在排队的副本恢复？"))return;
+ if(op==="archive-check-apply"&&(!v.check||!confirm("确认读回 "+v.check.Items.length+" 个文件并核对 SHA-256？")))return;
+ if(op==="archive-check-cancel"&&!confirm("停止本次读回并保留已完成的明细？"))return;
  clearTimeout(v.timer);
  const seq=++v.seq;
  const current=()=>archiveView===v&&seq===v.seq&&v.csrf===data?.me.CSRF&&page==="versions";
  const valid=()=>current()&&Boolean(dialog.open)!==opening;
  $("#dialogError").textContent="";
  let html,watch=false;
- if(op==="archive-history"){
+ if(op==="archive-check-history"){
+  const list=await api("archive-checks"+(id?"?before="+encodeURIComponent(id):""));
+  if(!valid())return;
+  v.checkCursor=id;watch=list.Items.some(active);
+  html=checkHistoryHTML(list,id);
+ }else if(op==="archive-check-report"){
+  const report=await api("archive-checks/"+encodeURIComponent(id));
+  if(!valid())return;
+  if(v.checked?.Run.id!==id)v.failuresOnly=false;
+  v.checked=report;watch=active(report.Run);
+  html=checkReportHTML(report,v.checkCursor,v.failuresOnly);
+ }else if(op==="archive-check-filter"){
+  v.failuresOnly=!v.failuresOnly;
+  html=checkReportHTML(v.checked,v.checkCursor,v.failuresOnly);
+ }else if(op==="archive-check-preview"||op==="archive-check-retry"){
+  const retry=op==="archive-check-retry",run=retry?v.checked.Run:null;
+  const copy=retry?run.copy:v.files.copy;
+  const paths=retry?v.checked.Items.filter(x=>x.State!=="passed").map(x=>x.Path):[...v.files.chosen];
+  if(!paths.length)throw Error("请先选择普通文件");
+  const plan=await api("archive-points/"+encodeURIComponent(copy)+"/check-preview","POST",{Target:retry?run.destination:v.files.dest,Paths:paths});
+  if(!valid())return;
+  if(retry&&plan.Origin!==run.origin)throw Error("原版本已变化，请重新选择");
+  v.check=plan;
+  html=checkPreviewHTML(plan,run);
+ }else if(op==="archive-check-apply"||op==="archive-check-cancel"){
+  const apply=op==="archive-check-apply";
+  v.writing=true;
+  let result;
+  try{
+   if(apply)result=await api("archive-points/"+encodeURIComponent(v.check.Copy)+"/check-apply","POST",{Token:v.check.Token});
+   else await api("archive-checks/"+encodeURIComponent(id)+"/cancel","POST",{});
+  }finally{v.writing=false}
+  if(!valid())return;
+  if(apply){v.check=null;v.checkCursor=""}
+  $("#detail").innerHTML="<p>"+(apply?"批量读回已入队":"已请求取消")+"</p>"+button("archive-check-history","查看记录");
+  return archiveCommand("archive-check-report",apply?result.id:id);
+ }else if(op==="archive-history"){
   const result=await api("archive-restores"+(id?"?before="+encodeURIComponent(id):""));
   if(!valid())return;
   v.cursor=id;watch=result.Items.some(active);
@@ -68,10 +106,11 @@ async function archiveCommand(op,id=""){
   if(!valid())return;
   v.report=report;
   html=archiveReportHTML(report,v.cursor);
- }else if(op==="archive-export"){
+ }else if(op==="archive-export"||op==="archive-check-export"){
+  const check=op==="archive-check-export",report=check?v.checked:v.report;
   const a=document.createElement("a");
-  a.download="archive-restore-"+v.report.Run.id+".json";
-  a.href=URL.createObjectURL(new Blob([JSON.stringify(v.report,null,2)],{type:"application/json"}));
+  a.download=(check?"archive-check-":"archive-restore-")+report.Run.id+".json";
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:"application/json"}));
   a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
   return;
  }else if(op==="archive-bases"||op==="archive-morebases"){
@@ -179,15 +218,15 @@ async function archiveCommand(op,id=""){
   if(!valid())return;
   html=archiveListHTML(points,v.q,cursor);
  }
- if(opening)show("异地副本隔离恢复",html);
+ if(opening)show(op==="archive-check-history"?"我的批量读回":"异地副本恢复与读回",html);
  else {
   const scroll=op==="archive-pick"?$("#archiveRestore .scroll")?.scrollTop:0;
   $("#detail").innerHTML=html;
   if(scroll)$("#archiveRestore .scroll").scrollTop=scroll;
-  if(!["archive-pick","archive-remove","archive-history"].includes(op))dialog.scrollTop=0;
+  if(!["archive-pick","archive-remove","archive-history","archive-check-history","archive-check-report"].includes(op))dialog.scrollTop=0;
  }
  if(watch)v.timer=setTimeout(()=>{
-  if(current()&&dialog.open)archiveCommand("archive-history",id).catch(e=>{
+  if(current()&&dialog.open)archiveCommand(op,id).catch(e=>{
    if(v===archiveView&&v.seq===seq+1&&dialog.open)$("#dialogError").textContent=e.message;
   });
  },3000);
@@ -213,9 +252,9 @@ function archiveFilesHTML(f){
   (f.page.Hidden?'<p class="alert">有 '+f.page.Hidden+" 个非 UTF-8 路径无法显示，选择父目录会包含这些条目。</p>":"")+
   table(f.query?"搜索结果":"/"+f.dir,["选择","名称","类型或大小","修改时间","历史"],rows,"没有匹配的条目")+
   '<div class="pager">'+(f.offset?button("archive-filepage","上一页",String(f.offset-100)):"")+"第 "+(f.offset/100+1)+" 页"+(f.page.Next?button("archive-filepage","下一页",String(f.page.Next)):"")+"</div>"+
-  '<p class="hint">可跨页选择。选中目录会包括其全部内容，系统也会恢复所需的父目录。</p>'+
+  '<p class="hint">可跨页选择。恢复目录会包含全部子项。批量读回仅支持 1 至 100 个普通文件，不写入恢复目录。</p>'+
   (picked?'<ol class="selected-paths">'+picked+"</ol>":"")+
-  '<div class="pager">'+button("archive-first","返回副本列表")+(picked?button("archive-clear","清空选择"):"")+button("archive-selection","预览所选 · "+f.chosen.size,"","primary")+"</div></section>";
+  '<div class="pager">'+button("archive-first","返回副本列表")+(picked?button("archive-clear","清空选择")+button("archive-check-preview","批量读回"):"")+button("archive-selection","预览所选 · "+f.chosen.size,"","primary")+"</div></section>";
 }
 
 function archiveReportHTML({Run:r,Scope:s,Result:x},before){
@@ -287,4 +326,39 @@ function archiveTimelineHTML(t,before,checking=-1){
   '<p class="hint">同一复制任务按数据时间从新到旧排列，每行与上一份更早的副本比较。摘要来自签名清单。单文件读回会重新读取对应分卷，不写入恢复目录。</p>'+
   table("历史版本",["数据时间 / 源版本","变化","类型 / 修改时间","内容核对","操作"],rows,"暂无可用记录")+
   '<div class="pager">'+button("archive-edit","返回原列表")+(before?button("archive-timeline-page","最新记录"):"")+(t.Next?button("archive-timeline-page","更早记录",t.Next):"")+'</div></section>';
+}
+
+function checkPreviewHTML(p,run){
+ return '<section id="archiveRestore"><h3>核对批量读回范围</h3><p>'+esc(p.Name)+" · "+esc(p.Pool)+" · "+esc(p.Origin)+"</p>"+
+  "<p>"+p.Items.length+" 个文件 · "+size(p.Bytes)+" · 有效至 "+when(p.Expires)+"</p>"+
+  '<p class="hint">只读所需分卷，核对文件 SHA-256。不写入恢复目录，不更新整版复核时间。</p>'+
+  table("签名清单",["路径","大小","预期 SHA-256"],p.Items.map(x=>[esc(x.Path),size(x.Bytes),"<small>"+esc(x.Digest)+"</small>"]))+
+  '<div class="pager">'+(run?button("archive-check-report","返回原报告",run.id):button("archive-edit","修改选择"))+
+  button("archive-check-apply","确认批量读回","","primary")+"</div></section>";
+}
+function checkProgress(r){
+ const done=Number(r.passed)+Number(r.failed);
+ return '<progress aria-label="已处理文件数" value="'+done+'" max="'+Number(r.total)+'"></progress> '+done+"/"+esc(r.total)+
+  "<small>通过 "+esc(r.passed)+" · 失败 "+esc(r.failed)+"</small><small>"+esc(r.phase)+"</small>";
+}
+function checkCancel(r){
+ return ["queued","running"].includes(r.state)?button("archive-check-cancel","取消读回",r.id):"";
+}
+function checkHistoryHTML(list,before){
+ const rows=list.Items.map(r=>[when(r.created)+"<small>"+esc(r.name)+" · "+esc(r.pool)+"</small><small>"+esc(r.origin)+"</small>",
+  badge(r.state)+"<small>"+when(r.ended)+"</small>",checkProgress(r),button("archive-check-report","查看明细",r.id)+checkCancel(r)]);
+ return '<section id="archiveRestore">'+table("我的批量读回",["提交时间 / 版本","状态 / 结束时间","处理进度","操作"],rows,"尚无批量读回记录")+
+  '<div class="pager">'+button("archive-check-history","最新记录")+(before?button("archive-check-history","刷新本页",before):"")+
+  (list.Next?button("archive-check-history","更早记录",list.Next):"")+"</div></section>";
+}
+function checkReportHTML({Run:r,Items:items},before,filtered){
+ const pending=items.filter(x=>x.State!=="passed");
+ const rows=(filtered?pending:items).map(x=>[esc(x.Path),size(x.Bytes),"<small>"+esc(x.Digest)+"</small>",
+  (x.State==="passed"?'<span class="tag succeeded">通过</span>':x.State==="failed"?'<span class="tag failed">失败</span>':"未完成")+"<small>"+esc(x.Detail)+"</small>"]);
+ return '<section id="archiveRestore"><h3>批量读回 · '+esc(r.name)+"</h3><p>"+esc(r.pool)+" · "+esc(r.origin)+" · "+badge(r.state)+"</p>"+
+  "<p>"+when(r.created)+" 至 "+when(r.ended)+"</p>"+checkProgress(r)+
+  '<p class="hint">按文件数计进度。仅任务成功时确认整批所选文件通过。'+(active(r)?"每 3 秒刷新。":"导出包含所有文件路径和预期摘要。")+"</p>"+
+  '<div class="pager">'+button("archive-check-history","返回读回记录",before)+button("archive-check-report","刷新明细",r.id)+checkCancel(r)+
+  (!active(r)?button("archive-check-export","导出 JSON")+(pending.length?button("archive-check-filter",filtered?"显示全部":"仅失败和未完成")+button("archive-check-retry","预览重试 "+pending.length+" 项"):""):"")+"</div>"+
+  table("逐文件读回",["路径","大小","预期 SHA-256","结果"],rows)+"</section>";
 }

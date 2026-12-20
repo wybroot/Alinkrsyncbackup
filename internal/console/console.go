@@ -19,6 +19,8 @@ import (
 )
 
 type Console struct {
+	checkPreviews   map[string]checkPreview
+	checkCancels    map[string]context.CancelFunc
 	archivePreviews map[string]archivePreview
 	backfills       map[string]backfillPreview
 	staggers        map[string]staggerPreview
@@ -67,6 +69,9 @@ func openDB(state string) (*catalog.DB, error) {
 	err = db.Transaction(func() error {
 		for _, q := range []string{
 			"CREATE TABLE IF NOT EXISTS accounts(name TEXT PRIMARY KEY,role TEXT,scope TEXT,salt TEXT,hash TEXT,revision TEXT)",
+			`CREATE TABLE IF NOT EXISTS archive_checks(id TEXT PRIMARY KEY,copy INTEGER NOT NULL REFERENCES copies(id),actor TEXT NOT NULL,revision TEXT NOT NULL,destination TEXT NOT NULL,binding TEXT NOT NULL,created INTEGER NOT NULL,state TEXT NOT NULL,phase TEXT NOT NULL,ended INTEGER,items TEXT NOT NULL,total INTEGER NOT NULL,passed INTEGER DEFAULT 0,failed INTEGER DEFAULT 0)`,
+			"CREATE UNIQUE INDEX IF NOT EXISTS archive_check_active ON archive_checks(copy) WHERE state IN ('queued','running','canceling')",
+			"CREATE INDEX IF NOT EXISTS archive_check_actor ON archive_checks(actor,created)",
 			`CREATE TABLE IF NOT EXISTS replica_restores(id TEXT PRIMARY KEY,copy INTEGER NOT NULL REFERENCES copies(id),actor TEXT NOT NULL,revision TEXT NOT NULL,destination TEXT NOT NULL,binding TEXT NOT NULL,created INTEGER NOT NULL,state TEXT NOT NULL,phase TEXT NOT NULL,ended INTEGER,restored INTEGER DEFAULT 0,warnings INTEGER DEFAULT 0)`,
 			`CREATE TABLE IF NOT EXISTS replica_restore_details(run TEXT PRIMARY KEY REFERENCES replica_restores(id) ON DELETE CASCADE,scope TEXT NOT NULL,report TEXT NOT NULL DEFAULT '')`,
 			"CREATE UNIQUE INDEX IF NOT EXISTS replica_restore_active ON replica_restores(copy) WHERE state IN ('queued','running')",
@@ -287,6 +292,9 @@ func Open(ctx context.Context, state, path string, store *backup.Store) (*Consol
 			return e
 		}
 		if e = c.db.Exec("UPDATE inspections SET state='interrupted',phase='服务中断，未确认结果',ended=unixepoch() WHERE state='running'"); e != nil {
+			return e
+		}
+		if e = db.Exec("UPDATE archive_checks SET state='interrupted',phase='服务中断，保留已完成明细',ended=unixepoch() WHERE state IN ('running','canceling')"); e != nil {
 			return e
 		}
 		if e = db.Exec("UPDATE replica_restores SET state='interrupted',phase='服务中断，请核对隔离目录',ended=unixepoch() WHERE state='running'"); e != nil {

@@ -2,9 +2,6 @@ package backup
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"io"
 	"sort"
 
 	"golang.org/x/sys/unix"
@@ -72,11 +69,7 @@ func (s *Store) InspectReplicaPath(ctx context.Context, t Target, v Version, pat
 			}
 		}
 		a := archiveReader{ctx: ctx, o: o, r: r, idx: idx}
-		if e.Size > 0 && a.advanceTo(pos) != nil {
-			return empty, ErrReplicaVerify
-		}
-		h := sha256.New()
-		if _, err = io.CopyN(h, &a, e.Size); err != nil || hex.EncodeToString(h.Sum(nil)) != e.SHA256 {
+		if a.checkFile(pos, e.Size, e.SHA256) != "" {
 			return empty, ErrReplicaVerify
 		}
 		p.Verified = true

@@ -261,12 +261,12 @@ func (c *Console) copyAction(s session, id, op string, in action) error {
 	next, msg := "queued", "重试原版本"
 	switch op {
 	case "verify":
-		busy, e := c.db.Query("SELECT 1 FROM replica_restores WHERE copy=? AND state IN ('queued','running')", id)
+		busy, e := c.db.Query("SELECT 1 FROM replica_restores WHERE copy=? AND state IN ('queued','running') UNION ALL SELECT 1 FROM archive_checks WHERE copy=? AND state IN ('queued','running','canceling')", id, id)
 		if e != nil {
 			return e
 		}
 		if len(busy) > 0 {
-			return problem("副本正在等待或执行恢复")
+			return problem("副本正在等待或执行恢复、批量读回")
 		}
 		if state != "succeeded" {
 			return problem("只能复核已发布副本")
@@ -385,6 +385,9 @@ func (c *Console) copyWorker(ctx context.Context) error {
 			more, err = c.copyOne(ctx)
 		}
 		if err == nil && !more && ctx.Err() == nil {
+			more, err = c.checkArchiveOne(ctx)
+		}
+		if err == nil && !more && ctx.Err() == nil {
 			more, err = c.runDrillLane(ctx, copyLane)
 		}
 		if err != nil {
@@ -414,7 +417,7 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 	}
 	rows, err := c.db.Query(`SELECT c.id,c.origin,r.job,c.digest,r.target,r.config,b.status,b.digest,c.checked,c.replica,c.bytes,c.state,EXISTS(SELECT 1 FROM replica_differences WHERE id=c.id)
  FROM copies c JOIN replicas r ON r.id=c.replica LEFT JOIN snapshots b ON b.id=c.origin
- WHERE r.enabled=1 AND NOT EXISTS(SELECT 1 FROM replica_restores z WHERE z.copy=c.id AND z.state IN ('queued','running')) AND (c.state='queued' OR (r.recheck=1 AND c.state='succeeded' AND c.checked<=unixepoch()-86400*coalesce((SELECT days FROM inspection_plans WHERE job=r.job AND replica=r.id),30))) `+filter+` ORDER BY c.state='queued' DESC,c.checked,c.id LIMIT 1`, args...)
+ WHERE r.enabled=1 AND NOT EXISTS(SELECT 1 FROM replica_restores z WHERE z.copy=c.id AND z.state IN ('queued','running')) AND NOT EXISTS(SELECT 1 FROM archive_checks z WHERE z.copy=c.id AND z.state IN ('queued','running','canceling')) AND (c.state='queued' OR (r.recheck=1 AND c.state='succeeded' AND c.checked<=unixepoch()-86400*coalesce((SELECT days FROM inspection_plans WHERE job=r.job AND replica=r.id),30))) `+filter+` ORDER BY c.state='queued' DESC,c.checked,c.id LIMIT 1`, args...)
 	if err != nil || len(rows) == 0 {
 		c.mu.Unlock()
 		return false, err

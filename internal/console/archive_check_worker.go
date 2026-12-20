@@ -1,0 +1,121 @@
+package console
+
+import (
+	"alinkbackup/internal/backup"
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"time"
+)
+
+func (c *Console) checkPermission(row []string) (archivePreview, error) {
+	roles, err := c.db.Query("SELECT role,scope FROM accounts WHERE name=? AND revision=?", row[2], row[3])
+	if err != nil {
+		return archivePreview{}, err
+	}
+	if len(roles) != 1 {
+		return archivePreview{}, errArchiveChanged
+	}
+	p, err := c.archivePlan(session{Name: row[2], Role: roles[0][0], Scope: roles[0][1]}, row[1], row[4])
+	if err != nil || scopeBinding(p.binding, row[7]) != row[5] {
+		return archivePreview{}, errArchiveChanged
+	}
+	return p, nil
+}
+
+func (c *Console) finishCheck(row []string, state, msg string) error {
+	return c.db.Transaction(func() error {
+		if err := c.db.Exec("UPDATE archive_checks SET state=?,phase=?,ended=unixepoch() WHERE id=?", state, msg, row[0]); err != nil {
+			return err
+		}
+		return audit(c.db, row[2], "副本批量读回 "+row[0]+" · "+msg, row[6])
+	})
+}
+
+func (c *Console) checkArchiveOne(parent context.Context) (bool, error) {
+	c.mu.Lock()
+	filter, args, err := c.maintenanceFilter(now(), false, true)
+	if err != nil {
+		c.mu.Unlock()
+		return false, err
+	}
+	rows, err := c.db.Query(`SELECT z.id,z.copy,z.actor,z.revision,z.destination,z.binding,c.origin,z.items
+ FROM archive_checks z JOIN copies c ON c.id=z.copy JOIN replicas r ON r.id=c.replica
+ WHERE z.state='queued'`+filter+" ORDER BY z.rowid LIMIT 1", args...)
+	if err != nil || len(rows) == 0 {
+		c.mu.Unlock()
+		return false, err
+	}
+	row := rows[0]
+	p, err := c.checkPermission(row)
+	var items []backup.ArchiveCheckItem
+	if err != nil || json.Unmarshal([]byte(row[7]), &items) != nil || len(items) == 0 {
+		err = c.finishCheck(row, "failed", "授权、副本或文件清单已变化，请重新预览")
+		c.mu.Unlock()
+		return true, err
+	}
+	settings := c.settings.Values
+	c.transfers.waiting[copyLane] = false
+	if !c.transfers.claim(copyLane, settings.Concurrency) {
+		c.mu.Unlock()
+		return false, nil
+	}
+	defer c.releaseTransfer(copyLane)
+	if err = c.db.Exec("UPDATE archive_checks SET state='running',phase='核对目标池和签名清单' WHERE id=?", row[0]); err != nil {
+		c.mu.Unlock()
+		return false, err
+	}
+	target := c.targets[p.Pool]
+	ctx, cancel := context.WithTimeout(parent, time.Duration(settings.CopyHours)*time.Hour)
+	defer cancel()
+	if c.checkCancels == nil {
+		c.checkCancels = map[string]context.CancelFunc{}
+	}
+	c.checkCancels[row[0]] = cancel
+	c.mu.Unlock()
+
+	passed, failed := 0, 0
+	progress := func() error {
+		item := items[passed+failed]
+		if item.State == "passed" {
+			passed++
+		} else {
+			failed++
+		}
+		raw, e := json.Marshal(items)
+		if e != nil {
+			return e
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return c.db.Exec("UPDATE archive_checks SET items=?,passed=?,failed=?,phase=? WHERE id=?", string(raw), strconv.Itoa(passed), strconv.Itoa(failed), fmt.Sprintf("已读回 %d/%d 个文件", passed+failed, len(items)), row[0])
+	}
+	runErr := c.store.CheckReplicaFiles(backup.WithBandwidth(ctx, settings.CopyKiB), target, p.version, items, progress)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.checkCancels, row[0])
+	state, err := c.db.Query("SELECT state FROM archive_checks WHERE id=?", row[0])
+	if err != nil {
+		return true, err
+	}
+	if len(state) == 1 && state[0][0] == "canceling" {
+		return true, c.finishCheck(row, "canceled", "用户取消，保留已完成明细")
+	}
+	if ctx.Err() != nil {
+		return true, c.finishCheck(row, "interrupted", "读回中断或超时")
+	}
+	if _, err = c.checkPermission(row); err != nil {
+		return true, c.finishCheck(row, "failed", "副本或授权已变化，结果未确认")
+	}
+	if runErr != nil || passed+failed != len(items) {
+		return true, c.finishCheck(row, "failed", "读回未确认，请检查目标池、清单及任务记录")
+	}
+	if failed > 0 {
+		return true, c.finishCheck(row, "failed", fmt.Sprintf("%d 个文件读回失败", failed))
+	}
+	return true, c.finishCheck(row, "succeeded", "所选文件全部读回通过")
+}
