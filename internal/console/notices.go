@@ -150,10 +150,13 @@ func (c *Console) claimNotice(at int64) (p pendingNotice, err error) {
 		}
 		rows, err := c.db.Query(`SELECT o.id,coalesce(f.stage,o.event),coalesce(i.job,'@system'),coalesce(i.kind,'test'),o.created,o.route,o.attempts
   FROM outbox o LEFT JOIN notice_followups f ON f.id=o.id LEFT JOIN incidents i ON i.id=o.incident JOIN notice_routes r ON r.id=o.route AND r.fingerprint=o.fingerprint
-  WHERE o.state='queued' AND o.due<=? AND (?='0' OR f.id IS NULL) AND NOT EXISTS(
+  WHERE o.state='queued' AND o.due<=? AND (?='0' OR f.id IS NULL)
+  AND NOT EXISTS(SELECT 1 FROM diagnostic_members m JOIN diagnostic_groups g ON g.id=m.group_id
+   WHERE i.job='@system' AND m.kind=i.kind AND g.starts<=? AND g.ends>?)
+  AND NOT EXISTS(
    SELECT 1 FROM outbox prior JOIN incidents old ON old.id=prior.incident
    WHERE prior.route=o.route AND old.job=i.job AND old.kind=i.kind AND prior.rowid<o.rowid AND prior.state IN ('queued','sending'))
-  ORDER BY o.rowid LIMIT 1`, stamp(at), quiet)
+  ORDER BY o.rowid LIMIT 1`, stamp(at), quiet, stamp(at), stamp(at))
 		if err != nil || len(rows) == 0 {
 			return err
 		}

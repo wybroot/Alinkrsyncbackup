@@ -25,6 +25,7 @@ type diagnosticState struct {
 	progress                     diagnosticProgress
 }
 type diagnosticProgress struct {
+	slots          diagnosticSlots
 	Mode, Actor    string
 	Running        bool
 	Started, Ended int64
@@ -81,12 +82,27 @@ func (c *Console) runDiagnostics(ctx context.Context, connections bool) {
 	var targets map[string]backup.Target
 	var err error
 	c.mu.Lock()
+	members := map[string]diagnosticGroup{}
 	if connections {
-		hosts, err = c.db.Query("SELECT id,fingerprint,name FROM hosts ORDER BY id")
-		targets = maps.Clone(c.targets)
-		for id, t := range targets {
-			if t.ID == "" {
-				delete(targets, id)
+		var groups []diagnosticGroup
+		groups, err = c.diagnosticGroups()
+		for _, g := range groups {
+			for _, kind := range g.Members {
+				members[kind] = g
+			}
+		}
+		if err == nil {
+			hosts, err = c.db.Query("SELECT id,fingerprint,name FROM hosts ORDER BY id")
+		}
+		if err == nil {
+			hosts = slices.DeleteFunc(hosts, func(h []string) bool {
+				return !d.progress.includes(members[diagnosticKind("source", h[0])], d.progress.Started)
+			})
+			targets = maps.Clone(c.targets)
+			for id, t := range targets {
+				if t.ID == "" || !d.progress.includes(members[diagnosticKind("target", id)], d.progress.Started) {
+					delete(targets, id)
+				}
 			}
 		}
 	}
@@ -100,6 +116,9 @@ func (c *Console) runDiagnostics(ctx context.Context, connections bool) {
 			d.lastAuto = d.progress.Ended
 		}
 		if err == nil && ctx.Err() == nil {
+			checks = slices.DeleteFunc(checks, func(r record) bool {
+				return members[diagnosticKind(r["group"], r["subject"])].paused(d.progress.Ended)
+			})
 			err = c.saveDiagnostics(d.progress, checks)
 		}
 		if err != nil {
@@ -135,6 +154,11 @@ func (c *Console) runDiagnostics(ctx context.Context, connections bool) {
 		if ctx.Err() != nil {
 			return
 		}
+		group := members[diagnosticKind("source", h[0])]
+		if group.paused(now()) {
+			step()
+			continue
+		}
 		check, cancel = context.WithTimeout(ctx, 20*time.Second)
 		src, e := c.source(h[0], h[1])
 		if e == nil {
@@ -143,6 +167,10 @@ func (c *Console) runDiagnostics(ctx context.Context, connections bool) {
 		cancel()
 		if ctx.Err() != nil {
 			return
+		}
+		if group.paused(now()) {
+			step()
+			continue
 		}
 		r := record{"group": "source", "subject": h[0], "name": h[2], "state": "ok", "checked": stamp(now()), "message": "连接正常"}
 		if e != nil {
@@ -160,6 +188,11 @@ func (c *Console) runDiagnostics(ctx context.Context, connections bool) {
 		if ctx.Err() != nil {
 			return
 		}
+		group := members[diagnosticKind("target", id)]
+		if group.paused(now()) {
+			step()
+			continue
+		}
 		t := targets[id]
 		check, cancel = context.WithTimeout(ctx, 20*time.Second)
 		ok := t.CheckIdentity(check) == nil
@@ -168,6 +201,10 @@ func (c *Console) runDiagnostics(ctx context.Context, connections bool) {
 			return
 		}
 		at := now()
+		if group.paused(at) {
+			step()
+			continue
+		}
 		r := record{"group": "target", "subject": id, "name": id, "state": "ok", "checked": stamp(at), "message": targetOK}
 		if !ok {
 			r["state"], r["message"], r["advice"] = "failed", targetFailure, targetAdvice

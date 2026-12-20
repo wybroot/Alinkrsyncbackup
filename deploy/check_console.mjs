@@ -60,6 +60,18 @@ run("globalThis.confirm=()=>true");
 await policy.onsubmit({preventDefault(){}});
 assert.deepEqual(JSON.parse(run('JSON.stringify(calls.find(c=>c.path==="diagnostics/policy"))')),
  {path:"diagnostics/policy",method:"PUT",body:{Token:"rev",Diagnostics:{LocalMinutes:10,ConnectionMinutes:30,Failures:2,KeepDays:90}}});
+run('Object.assign(data.diagnostics.Schedule,{Groups:[],Objects:[{kind:"s",name:"docs",category:"source",id:"docs"}]});render()');
+const group=element("#diagnosticGroup");
+group.elements.Mode={value:"interval"};
+await press("diagnostic-group");
+group.querySelectorAll=()=>[{value:"s"}];
+for(const [key,value] of Object.entries({Name:"files",Minutes:"15",Start:"",End:""}))group.elements[key]={value};
+await group.onsubmit({preventDefault(){}});
+assert.deepEqual(JSON.parse(run('JSON.stringify(calls.find(c=>c.path==="diagnostic-groups/save").body.DiagnosticGroup)')),
+ {ID:"",Token:"",Name:"files",Minutes:15,Start:0,End:0,Members:["s"]});
+run('data.diagnostics.Schedule.Groups=[{ID:"g",Token:"rev1",Name:"files",Members:["s"],Minutes:15}]');
+await press("diagnostic-remove","g");
+assert.equal(run('calls.find(c=>c.path==="diagnostic-groups/delete").body.DiagnosticGroup.Token'),"rev1");
 await press("diagnostic-detail","9");
 assert.match(element("#detail").innerHTML,/已恢复/);
 run("dialog.close()");
@@ -124,4 +136,4 @@ assert.doesNotMatch(body(),/浏览 \/ 恢复/);
 run('data.me.Role="restorer";render()');
 assert.match(body(),/浏览 \/ 恢复/);
 assert.doesNotMatch(body(),/读回校验/);
-console.log("首页筛选、本机巡检、巡检策略确认、巡检历史对比、风险跳转、提醒策略、告警备注、历史翻页、计划确认、备份与副本时效、角色操作与阶段进度的离线渲染检查通过。");
+console.log("首页筛选、本机巡检、巡检策略确认、分组增删、巡检历史对比、风险跳转、提醒策略、告警备注、历史翻页、计划确认、备份与副本时效、角色操作与阶段进度的离线渲染检查通过。");

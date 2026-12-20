@@ -490,6 +490,26 @@ test("system diagnostic results, roles, progress and explicit remote checks",asy
  run('data.me.Role="restorer";render()');
  assert.doesNotMatch(nav(),/系统诊断/);
 });
+test("diagnostic group maintenance, membership and rights",()=>{
+ const {run,html}=consoleUI();
+ run(`page="diagnostics";data.diagnostics={Checks:[],Schedule:{At:100,Policy:{LocalMinutes:20,ConnectionMinutes:0,Failures:1,KeepDays:0},
+ Objects:[{category:"source",name:"<host>",kind:"s",id:"files"},{category:"target",name:"vault",kind:"t",id:"vault"}],
+ Groups:[{ID:"g",Name:"<group>",Minutes:15,Start:75,End:125,Members:["s"],Due:96}]}};render()`);
+ assert.match(html(),/维护中/);
+ assert.match(html(),/已暂停/);
+ assert.match(html(),/&lt;host&gt;/);
+ assert.match(html(),/&lt;group&gt;/);
+ assert.match(html(),/新建巡检分组/);
+ const form=run('groupForm(data.diagnostics.Schedule,{ID:"",Minutes:-1,Members:[]})');
+ assert.doesNotMatch(form,/host/);
+ assert.match(form,/vault/);
+ assert.equal(run('Date.parse(maintenanceInput(1758607939))/1000'),1758607939);
+ run('data.diagnostics.Schedule.At=125;render()');
+ assert.doesNotMatch(html(),/维护中/);
+ assert.match(html(),/已结束/);
+ run('data.me.Role="operator";render()');
+ assert.doesNotMatch(html(),/巡检分组|&lt;group&gt;/);
+});
 test("diagnostic policy, due times, pending checks and roles",()=>{
  const {run,html}=consoleUI();
  run(`page="diagnostics";data.diagnostics={Checks:[],Progress:{Mode:"auto-connections",Started:1,Ended:3},

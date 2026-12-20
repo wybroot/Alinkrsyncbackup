@@ -44,26 +44,118 @@ const diagnosticFields=[
  ["KeepDays","历史保留（天）",0,3650]
 ];
 
+function groupInterval(n){
+ return n===-1?"继承全局":n===0?"仅手动":"每 "+esc(n)+" 分钟";
+}
+
+function diagnosticGroupPanel(v,busy){
+ if(!v.Groups)return "";
+ const names=new Map(v.Objects.map(o=>[o.kind,diagnosticGroups[o.category]+" · "+o.name]));
+ const rows=v.Groups.map(g=>{
+  const active=g.Start<=v.At&&v.At<g.End;
+  let due=g.Minutes===-1?v.NextConnections:g.Due;
+  if(due&&g.Start<=due&&due<g.End){
+   if(g.Minutes>0)due=g.End;
+   else if(v.Policy.ConnectionMinutes){
+    const period=v.Policy.ConnectionMinutes*60;
+    due+=Math.ceil((g.End-due)/period)*period;
+   }
+  }
+  const window=g.End?(active?'<strong class="bad">维护中</strong>':v.At<g.Start?"待维护":"已结束")+
+   "<small>"+when(g.Start)+" 至 "+when(g.End)+"</small>":"未设置";
+  return [esc(g.Name),g.Members.map(k=>esc(names.get(k)||"已移除的成员")).join("<br>"),
+   groupInterval(g.Minutes),window,active?"已暂停":when(due),
+   busy?"—":button("diagnostic-group","编辑",g.ID)+button("diagnostic-remove","删除",g.ID)];
+ });
+ return table("巡检分组与维护窗口",["分组","成员","连接间隔","维护窗口","计划时间","操作"],rows,"未分组的来源与目标池沿用全局策略")+
+  '<div class="pager">'+(busy?"":button("diagnostic-group","新建巡检分组"))+'</div>';
+}
+
+function maintenanceInput(at){
+ if(!at)return "";
+ const d=new Date(at*1000);
+ return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,19);
+}
+
+function groupForm(v,g){
+ const taken=new Set(v.Groups.filter(x=>x.ID!==g.ID).flatMap(x=>x.Members));
+ const choices=v.Objects.filter(o=>!taken.has(o.kind)).map(o=>
+  `<label class="batch-item"><input type="checkbox" name="Member" value="${esc(o.kind)}" ${g.Members.includes(o.kind)?"checked":""}>${esc(diagnosticGroups[o.category])} · ${esc(o.name)}（${esc(o.id)}）</label>`);
+ return `<form id="diagnosticGroup">
+ <label>分组名称<input name="Name" required maxlength="48" value="${esc(g.Name)}"></label>
+ <label>连接巡检方式<select name="Mode">
+ <option value="global" ${g.Minutes===-1?"selected":""}>继承全局间隔</option>
+ <option value="manual" ${g.Minutes===0?"selected":""}>仅手动检查</option>
+ <option value="interval" ${g.Minutes>0?"selected":""}>使用独立间隔</option></select></label>
+ <label>独立间隔（分钟）<input type="number" name="Minutes" min="15" max="10080" required value="${esc(g.Minutes>0?g.Minutes:60)}" ${g.Minutes>0?"":"disabled"}></label>
+ <p class="hint">独立间隔可设为 15 至 10080 分钟。全局连接关闭时，独立分组仍会定时检查。</p>
+ <fieldset><legend>来源和目标池</legend>${choices.join("")||"暂无可用成员"}</fieldset>
+ <p class="hint">每个对象可加入一个分组。移出的成员将沿用全局策略。</p>
+ <div class="rules"><label>维护开始<input type="datetime-local" step="1" name="Start" value="${maintenanceInput(g.Start)}"></label>
+ <label>维护结束<input type="datetime-local" step="1" name="End" value="${maintenanceInput(g.End)}"></label></div>
+ <p class="hint">按浏览器时区设置一次性维护，两个时间都清空即可取消。维护期间跳过组内巡检，暂停对应巡检通知，备份和复制继续运行。</p>
+ <button class="primary">保存分组</button></form>`;
+}
+
+function groupValues(form,g){
+ const f=form.elements,Name=f.Name.value.trim();
+ const Minutes=f.Mode.value==="global"?-1:f.Mode.value==="manual"?0:Number(f.Minutes.value);
+ const Members=Array.from(form.querySelectorAll('input[name="Member"]:checked'),x=>x.value);
+ if(!Name||!Members.length)throw Error("请填写名称并选择成员");
+ if(f.Mode.value==="interval"&&(!Number.isInteger(Minutes)||Minutes<15||Minutes>10080))throw Error("请填 15 至 10080 的整数");
+ const unix=k=>f[k].value?Date.parse(f[k].value)/1000:0;
+ const Start=unix("Start"),End=unix("End");
+ if(!(Start===0&&End===0)&&!(Start>0&&End>Start))throw Error("请填写有效的维护起止时间，或同时清空");
+ return {ID:g.ID,Token:g.Token,Name,Minutes,Members,Start,End};
+}
+
+async function diagnosticGroupEditor(id,remove){
+ const v=data.diagnostics.Schedule;
+ const g=id?v.Groups.find(x=>x.ID===id):{ID:"",Token:"",Name:"",Minutes:-1,Members:[]};
+ if(!g)throw Error("分组已变化，请刷新后重试");
+ if(remove){
+  if(!id||!confirm("删除分组「"+g.Name+"」并取消维护窗口？成员将沿用全局策略。"))return;
+  await api("diagnostic-groups/delete","POST",{DiagnosticGroup:{ID:id,Token:g.Token}});
+  await refresh();toast("已删除巡检分组");return;
+ }
+ show(id?"编辑巡检分组":"新建巡检分组",groupForm(v,g));
+ const form=$("#diagnosticGroup"),submit=form.querySelector("button");
+ form.elements.Mode.onchange=()=>{form.elements.Minutes.disabled=form.elements.Mode.value!=="interval"};
+ form.onsubmit=async e=>{
+  e.preventDefault();
+  if(submit.disabled)return;
+  submit.disabled=true;
+  try{
+   const DiagnosticGroup=groupValues(form,g);
+   if(!confirm("确认将 "+DiagnosticGroup.Members.length+" 个对象设为"+groupInterval(DiagnosticGroup.Minutes)+"？移出成员将恢复全局策略。"))return;
+   await api("diagnostic-groups/save","POST",{DiagnosticGroup});
+   if(form.isConnected&&dialog.open){dialog.close();await refresh();toast("巡检分组已保存")}
+  }catch(err){if(form.isConnected)$("#dialogError").textContent=err.message}
+  finally{submit.disabled=false}
+ };
+}
+
 function diagnosticSchedule(report){
  const v=report.Schedule;
  if(!v)return "";
  const p=v.Policy;
- const local=v.NextLocal&&v.NextConnections?Math.min(v.NextLocal,v.NextConnections):v.NextLocal;
+ const times=[v.NextLocal,v.NextConnections,...(v.Groups||[]).map(g=>g.Due?Math.max(g.Due,g.Start<=g.Due?g.End:0):0)].filter(Boolean);
+ const local=times.length?Math.min(...times):0;
  const pending=(v.Pending||[]).map(r=>esc(r.name)+"（连续失败 "+esc(r.failures)+" 次）");
  return '<article class="panel"><div class="title"><h2>自动巡检策略</h2>'+
   (report.Progress?.Running?"":button("diagnostic-policy","设置巡检策略"))+'</div>'+
   '<p class="reminderSummary">本机每 '+esc(p.LocalMinutes)+" 分钟 · "+
-  (p.ConnectionMinutes?"连接每 "+esc(p.ConnectionMinutes)+" 分钟":"自动检查连接已关闭")+
+  (p.ConnectionMinutes?"全局连接每 "+esc(p.ConnectionMinutes)+" 分钟":"全局自动检查连接已关闭")+
   " · 连续失败 "+esc(p.Failures)+" 次告警 · "+(p.KeepDays?"历史保留 "+esc(p.KeepDays)+" 天":"历史不自动清理")+"</p>"+
-  (report.Progress?.Running?"":'<p class="hint">下次本机检查 '+when(local)+(p.ConnectionMinutes?" · 下次检查连接 "+when(v.NextConnections):"")+"</p>")+
-  (pending.length?'<p class="reminderSummary">等待复查 · '+pending.join("、")+"</p>":"")+"</article>";
+  (report.Progress?.Running?"":'<p class="hint">下次本机检查 '+when(local)+(p.ConnectionMinutes?" · 下次检查连接（全局） "+when(v.NextConnections):"")+"</p>")+
+  (pending.length?'<p class="reminderSummary">等待复查 · '+pending.join("、")+"</p>":"")+"</article>"+diagnosticGroupPanel(v,report.Progress?.Running);
 }
 
 function diagnosticPolicyForm(p){
  const fields=diagnosticFields.map(([key,label,min,max])=>
   `<label>${label}<input type="number" name="${key}" min="${min}" max="${max}" value="${esc(p[key])}" required></label>`);
  return '<form id="diagnosticPolicy"><div class="rules">'+fields.join("")+'</div>'+
-  '<p class="hint">本机间隔 5 至 1440 分钟。连接间隔填 0 关闭，或填 15 至 10080 分钟。连接巡检同时检查本机，并访问所有已登记来源与目标池。</p>'+
+  '<p class="hint">本机间隔 5 至 1440 分钟。连接间隔填 0 关闭，或填 15 至 10080 分钟。连接巡检同时检查本机，并访问未分组和继承全局的对象，维护中的成员除外。</p>'+
   '<p class="hint">手动和自动巡检共同计数，连续失败 1 至 10 次告警。容量沿用独立告警规则。历史保留 1 至 3650 天，填 0 不自动清理。每次完成巡检最多清理 100 轮过期记录。</p>'+
   '<button class="primary">保存巡检策略</button></form>';
 }
@@ -91,7 +183,7 @@ function diagnosticPolicyEditor(){
    const Diagnostics=diagnosticPolicyValues(form.elements);
    const warnings=[];
    if(Diagnostics.ConnectionMinutes&&Diagnostics.ConnectionMinutes!==Policy.ConnectionMinutes)
-    warnings.push("将每 "+Diagnostics.ConnectionMinutes+" 分钟访问所有已登记来源和目标池。");
+    warnings.push("将每 "+Diagnostics.ConnectionMinutes+" 分钟访问未分组和继承全局的对象，维护中的成员除外。");
    if(Diagnostics.KeepDays&&(!Policy.KeepDays||Diagnostics.KeepDays<Policy.KeepDays))
     warnings.push("下次巡检完成后开始永久删除超过 "+Diagnostics.KeepDays+" 天的巡检记录。备份文件不受影响。");
    if(warnings.length&&!confirm(warnings.join("\n")+"\n确认保存？"))return;
@@ -129,6 +221,7 @@ function diagnosticsPage(d){
 }
 
 async function diagnosticCommand(op,id){
+ if(op==="diagnostic-group"||op==="diagnostic-remove")return diagnosticGroupEditor(id,op==="diagnostic-remove");
  if(op==="diagnostic-policy"){diagnosticPolicyEditor();return}
  if(op==="diagnostic-detail"){
   const csrf=data.me.CSRF;
@@ -150,7 +243,7 @@ async function diagnosticCommand(op,id){
   a.download="system-diagnostics.json";a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href),1000);return;
  }
- if(id==="connections"&&!confirm("将依次检查所有已登记来源和目标池，包括连接业务服务器及读取目标池标识。确认开始？"))return;
+ if(id==="connections"&&!confirm("将依次检查所有未处于维护窗口的已登记来源和目标池，包括连接业务服务器及读取目标池标识。确认开始？"))return;
  await api("diagnostics/"+id,"POST",{});
  diagnosticFilter="";diagnosticCursors=[];
  await refresh();

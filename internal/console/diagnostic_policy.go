@@ -13,6 +13,9 @@ type diagnosticPolicy struct {
 }
 
 type diagnosticSchedule struct {
+	Groups                     []diagnosticGroup
+	Objects                    []record
+	At                         int64
 	Policy                     diagnosticPolicy
 	Token                      string
 	NextLocal, NextConnections int64
@@ -61,6 +64,15 @@ func (c *Console) diagnosticPlan() (diagnosticSchedule, error) {
 
 func (c *Console) diagnosticScheduleView() (*diagnosticSchedule, error) {
 	v, err := c.diagnosticPlan()
+	if err != nil {
+		return nil, err
+	}
+	v.At = now()
+	v.Groups, err = c.diagnosticGroups()
+	if err != nil {
+		return nil, err
+	}
+	v.Objects, err = c.diagnosticObjects()
 	if err != nil {
 		return nil, err
 	}
@@ -114,11 +126,11 @@ func (c *Console) automaticDiagnostics(ctx context.Context, at int64) {
 		return
 	}
 	v, err := c.diagnosticPlan()
-	remote := err == nil && v.Policy.ConnectionMinutes > 0 && v.NextConnections > 0 && at >= v.NextConnections
-	if remote {
-		// Reserve the slot before network I/O. A restart must not replay it.
-		err = c.db.Exec("UPDATE diagnostic_policy SET due=? WHERE id=1", stamp(at+int64(v.Policy.ConnectionMinutes)*60))
+	var slots diagnosticSlots
+	if err == nil {
+		slots, err = c.reserveDiagnostics(v, at)
 	}
+	remote := len(slots) > 0
 	if err != nil {
 		d.progress = diagnosticProgress{Mode: "auto", Actor: "@system", Started: at, Ended: at, Error: "无法读取或更新巡检策略，请检查控制库"}
 		c.mu.Unlock()
@@ -132,7 +144,7 @@ func (c *Console) automaticDiagnostics(ctx context.Context, at int64) {
 	if remote {
 		mode = "auto-connections"
 	}
-	d.progress = diagnosticProgress{Mode: mode, Actor: "@system", Started: at, Running: true}
+	d.progress = diagnosticProgress{Mode: mode, slots: slots, Actor: "@system", Started: at, Running: true}
 	c.mu.Unlock()
 	c.runDiagnostics(ctx, remote)
 }

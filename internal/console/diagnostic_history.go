@@ -52,10 +52,8 @@ func (c *Console) saveDiagnostics(p diagnosticProgress, checks []record) error {
 				}
 			}
 		}
-		if p.Mode == "auto-connections" {
-			if err := c.db.Exec("UPDATE diagnostic_policy SET due=? WHERE id=1", stamp(p.Ended+int64(policy.ConnectionMinutes)*60)); err != nil {
-				return err
-			}
+		if err := c.moveDiagnosticSlots(p.slots, p.Ended); err != nil {
+			return err
 		}
 		if policy.KeepDays > 0 {
 			// Bound each batch and cascade only to diagnostic_results.
