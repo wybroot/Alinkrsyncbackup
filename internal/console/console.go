@@ -19,6 +19,7 @@ import (
 )
 
 type Console struct {
+	archivePreviews map[string]archivePreview
 	backfills       map[string]backfillPreview
 	staggers        map[string]staggerPreview
 	staggerBatches  map[string]staggerBatch
@@ -66,6 +67,9 @@ func openDB(state string) (*catalog.DB, error) {
 	err = db.Transaction(func() error {
 		for _, q := range []string{
 			"CREATE TABLE IF NOT EXISTS accounts(name TEXT PRIMARY KEY,role TEXT,scope TEXT,salt TEXT,hash TEXT,revision TEXT)",
+			`CREATE TABLE IF NOT EXISTS replica_restores(id TEXT PRIMARY KEY,copy INTEGER NOT NULL REFERENCES copies(id),actor TEXT NOT NULL,revision TEXT NOT NULL,destination TEXT NOT NULL,binding TEXT NOT NULL,created INTEGER NOT NULL,state TEXT NOT NULL,phase TEXT NOT NULL,ended INTEGER,restored INTEGER DEFAULT 0,warnings INTEGER DEFAULT 0)`,
+			"CREATE UNIQUE INDEX IF NOT EXISTS replica_restore_active ON replica_restores(copy) WHERE state IN ('queued','running')",
+			"CREATE INDEX IF NOT EXISTS replica_restore_history ON replica_restores(actor,created)",
 			`CREATE TABLE IF NOT EXISTS backfills(id INTEGER PRIMARY KEY,replica TEXT NOT NULL REFERENCES replicas(id),actor TEXT NOT NULL,created INTEGER NOT NULL,mode TEXT NOT NULL)`,
 			"CREATE INDEX IF NOT EXISTS backfill_replica ON backfills(replica,id)",
 			"CREATE TABLE IF NOT EXISTS backfill_items(batch INTEGER NOT NULL REFERENCES backfills(id),copy INTEGER PRIMARY KEY REFERENCES copies(id))",
@@ -282,6 +286,9 @@ func Open(ctx context.Context, state, path string, store *backup.Store) (*Consol
 			return e
 		}
 		if e = c.db.Exec("UPDATE inspections SET state='interrupted',phase='服务中断，未确认结果',ended=unixepoch() WHERE state='running'"); e != nil {
+			return e
+		}
+		if e = db.Exec("UPDATE replica_restores SET state='interrupted',phase='服务中断，请核对隔离目录',ended=unixepoch() WHERE state='running'"); e != nil {
 			return e
 		}
 		if e = c.recoverDrills(); e != nil {

@@ -1,0 +1,182 @@
+package console
+
+import (
+	"alinkbackup/internal/backup"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+type archivePreview struct {
+	ID, Copy, Name, Pool, Origin, Time, Checked, Destination, Token string
+	Bytes, Expires                                                  int64
+	Owners                                                          bool
+	binding                                                         string
+	version                                                         backup.Version
+}
+
+func (c *Console) archiveDestinations(s session) []string {
+	var ds []string
+	if s.Role != "admin" && s.Role != "restorer" {
+		return ds
+	}
+	for id, d := range c.destinations {
+		if d.Isolated && d.Host == "" && d.Original == "" && slices.Contains(d.Allow, s.Name) {
+			ds = append(ds, id)
+		}
+	}
+	slices.Sort(ds)
+	return ds
+}
+
+// The primary may have expired. Use only the persisted replica identity,
+// successful readback and the plan's source scope to select a restore point.
+const archiveEligible = ` FROM copies c JOIN replicas r ON c.replica=r.id JOIN plans p ON p.id=r.job
+ WHERE c.state='succeeded' AND c.checked>0 AND (?='*' OR p.host=?)
+ AND NOT EXISTS(SELECT 1 FROM replica_differences d WHERE d.id=c.id)
+ AND NOT EXISTS(SELECT 1 FROM replica_cleanup x WHERE x.copy=c.id AND x.state IN ('waiting','deleting'))`
+
+func (c *Console) archivePoints(s session, before, search string) (any, error) {
+	ds := c.archiveDestinations(s)
+	if len(ds) == 0 {
+		return nil, problem("未授权本地隔离恢复目录")
+	}
+	cursor, err := backfillCursor(before)
+	if err != nil {
+		return nil, err
+	}
+	search = strings.TrimSpace(search)
+	if len(search) > 200 {
+		return nil, problem("检索条件过长")
+	}
+	rows, err := c.records("id name pool origin time bytes checked busy", `SELECT c.id,p.name,r.target,c.origin,c.data_time,c.bytes,c.checked,
+ EXISTS(SELECT 1 FROM replica_restores z WHERE z.copy=c.id AND z.state IN ('queued','running'))`+archiveEligible+` AND c.id<?
+ AND (instr(p.name,?)>0 OR instr(r.target,?)>0 OR instr(c.origin,?)>0)
+ ORDER BY c.id DESC LIMIT 51`, s.Scope, s.Scope, cursor, search, search, search)
+	if err != nil {
+		return nil, err
+	}
+	next := ""
+	if len(rows) > 50 {
+		rows = rows[:50]
+		next = rows[49]["id"]
+	}
+	return map[string]any{"Items": rows, "Next": next, "Destinations": ds}, nil
+}
+
+func (c *Console) archivePlan(s session, copyID, dest string) (archivePreview, error) {
+	var p archivePreview
+	if !slices.Contains(c.archiveDestinations(s), dest) {
+		return p, problem("无权使用该隔离目录")
+	}
+	rows, err := c.db.Query(`SELECT c.id,p.name,r.target,c.origin,c.data_time,c.checked,c.bytes,r.job,c.digest,r.config,r.pool,p.host,r.id`+archiveEligible+" AND c.id=?", s.Scope, s.Scope, copyID)
+	if err != nil {
+		return p, err
+	}
+	if len(rows) != 1 || rows[0][0] != copyID {
+		return p, problem("副本不可恢复，请检查来源授权、读回结果及清理申请")
+	}
+	r := rows[0]
+	t, ok := c.targets[r[2]]
+	if !ok || t.Fingerprint() != r[9] || t.ID != r[10] {
+		return p, problem("副本池配置已变化，请联系管理员核对")
+	}
+	n, err := strconv.ParseInt(r[6], 10, 64)
+	if err != nil || n < 0 {
+		return p, problem("副本大小异常")
+	}
+	d := c.destinations[dest]
+	data, _ := json.Marshal([]any{r, dest, configDigest(d)})
+	p = archivePreview{Copy: copyID, Name: r[1], Pool: r[2], Origin: r[3], Time: r[4], Checked: r[5], Bytes: n, Destination: dest, Owners: d.Owners,
+		binding: fmt.Sprintf("%x", sha256.Sum256(data)), version: backup.Version{ID: r[3], Job: r[7], Digest: r[8], Bytes: n}}
+	return p, nil
+}
+
+func (c *Console) availableArchive(s session, copyID, dest string) (archivePreview, error) {
+	p, err := c.archivePlan(s, copyID, dest)
+	if err != nil {
+		return p, err
+	}
+	rows, err := c.db.Query("SELECT 1 FROM replica_restores WHERE copy=? AND state IN ('queued','running')", copyID)
+	if err == nil && len(rows) > 0 {
+		err = problem("该副本已有恢复任务")
+	}
+	return p, err
+}
+
+func (c *Console) previewArchive(s session, copyID, dest string) (archivePreview, error) {
+	p, err := c.availableArchive(s, copyID, dest)
+	if err != nil {
+		return archivePreview{}, err
+	}
+	if c.archivePreviews == nil {
+		c.archivePreviews = map[string]archivePreview{}
+	}
+	for k, v := range c.archivePreviews {
+		if v.Expires <= now() {
+			delete(c.archivePreviews, k)
+		}
+	}
+	p.ID, p.Token, p.Expires = token(), token(), now()+300
+	c.archivePreviews[s.CSRF] = p
+	return p, nil
+}
+
+func (c *Console) enqueueArchive(s session, copyID, key string) (record, error) {
+	p, ok := c.archivePreviews[s.CSRF]
+	if !ok || key == "" || key != p.Token || copyID != p.Copy || now() >= p.Expires {
+		return nil, problem("恢复预览已失效，请重新核对")
+	}
+	live, err := c.availableArchive(s, copyID, p.Destination)
+	if err != nil {
+		return nil, err
+	}
+	if live.binding != p.binding {
+		return nil, problem("副本或隔离目标已变化，请重新预览")
+	}
+	if err = c.db.Exec(`INSERT INTO replica_restores(id,copy,actor,revision,destination,binding,created,state,phase)
+ VALUES(?,?,?,?,?,?,unixepoch(),'queued','等待副本队列及维护窗口')`, p.ID, p.Copy, s.Name, s.revision, p.Destination, p.binding); err != nil {
+		return nil, err
+	}
+	return record{"id": p.ID}, audit(c.db, s.Name, "提交副本隔离恢复 "+p.ID+" → "+p.Destination, p.Origin)
+}
+
+func (c *Console) archiveHistory(s session, before string) (any, error) {
+	if s.Role != "admin" && s.Role != "restorer" {
+		return nil, problem("无恢复权限")
+	}
+	cursor, err := backfillCursor(before)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := c.records("seq id name origin pool destination created ended state phase restored warnings", `SELECT z.rowid,z.id,p.name,c.origin,r.target,z.destination,z.created,z.ended,z.state,z.phase,z.restored,z.warnings
+ FROM replica_restores z JOIN copies c ON z.copy=c.id JOIN replicas r ON r.id=c.replica JOIN plans p ON r.job=p.id
+ WHERE z.actor=? AND (?='*' OR p.host=?) AND z.rowid<? ORDER BY z.rowid DESC LIMIT 51`, s.Name, s.Scope, s.Scope, cursor)
+	next := ""
+	if len(rows) > 50 {
+		rows = rows[:50]
+		next = rows[49]["seq"]
+	}
+	return map[string]any{"Items": rows, "Next": next}, err
+}
+
+func (c *Console) cancelArchive(s session, id string) error {
+	if s.Role != "admin" && s.Role != "restorer" {
+		return problem("无恢复权限")
+	}
+	rows, err := c.db.Query(`SELECT c.origin FROM replica_restores z JOIN copies c ON z.copy=c.id JOIN replicas r ON r.id=c.replica JOIN plans p ON r.job=p.id
+ WHERE z.id=? AND z.actor=? AND z.state='queued' AND (?='*' OR p.host=?)`, id, s.Name, s.Scope, s.Scope)
+	if err != nil {
+		return err
+	}
+	if len(rows) != 1 {
+		return problem("仅能取消本人仍在排队的恢复任务")
+	}
+	if err = c.db.Exec("UPDATE replica_restores SET state='canceled',phase='用户取消',ended=unixepoch() WHERE id=?", id); err != nil {
+		return err
+	}
+	return audit(c.db, s.Name, "取消副本隔离恢复 "+id, rows[0][0])
+}

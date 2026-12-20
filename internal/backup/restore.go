@@ -127,8 +127,12 @@ func (s *Store) Restore(ctx context.Context, id, selection, to string, owners bo
 }
 
 func restoreTree(ctx context.Context, id string, entries []Entry, selection, dest string, owners bool, copyEntry func(string, Entry) error) (result RestoreResult, err error) {
+	return restoreTreeFrom(ctx, id, entries, selection, dest, filepath.Dir(dest), owners, copyEntry, nil)
+}
+
+func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection, dest, work string, owners bool, copyEntry func(string, Entry) error, beforePublish func() error) (result RestoreResult, err error) {
 	result = RestoreResult{ID: id, Destination: dest, State: "failed"}
-	stage, err := os.MkdirTemp(filepath.Dir(dest), ".alink-restore-")
+	stage, err := os.MkdirTemp(work, ".alink-restore-")
 	if err != nil {
 		return result, err
 	}
@@ -177,6 +181,11 @@ func restoreTree(ctx context.Context, id string, entries []Entry, selection, des
 	}
 	if err = ctx.Err(); err != nil {
 		return result, err
+	}
+	if beforePublish != nil {
+		if err = beforePublish(); err != nil {
+			return result, err
+		}
 	}
 	if err = renameNew(stage, dest); err != nil {
 		return result, err

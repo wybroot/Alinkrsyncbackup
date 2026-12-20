@@ -11,7 +11,7 @@ function consoleUI(){
  }
  const ctx=vm.createContext({URLSearchParams,Blob,document:{querySelector:element,addEventListener(){}},fetch:()=>new Promise(()=>{}),clearTimeout(){},AbortSignal});
  const run=s=>vm.runInContext(s,ctx);
- for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-freshness","backfill","replica-retention","health","incidents","reminders","diagnostics","task-calendar","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
+ for(const name of ["restore","archive-restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-freshness","backfill","replica-retention","health","incidents","reminders","diagnostics","task-calendar","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
  run(`data={me:{Role:"admin",Name:"owner"},runs:[],versions:[],jobs:[{id:"first",name:"<demo>",host:"files",due:"0"}],replicas:[],alarms:[],
  operations:{at:2000000,completed:[],failedCopies:[],runs:[{state:"succeeded",count:"3"},{state:"failed",count:"1"},{state:"canceled",count:"2"}],
  trend:[{at:"1999999",poolTotal:"100",poolFree:"5",controlTotal:"0",controlFree:"0"}],config:{version:"preview"},controlBackup:[]}}`);
@@ -813,4 +813,24 @@ test("a delayed coverage response cannot open a dialog after leaving copies",asy
  await run(`page="copies";let resolveCoverage;api=()=>new Promise(r=>resolveCoverage=r);
  const opening=backfillCommand("backfill-open","r");page="home";resolveCoverage({});opening`);
  assert.ok(!run("dialog.open"));
+});
+
+test("replica restore escapes names, limits destination choices and suppresses busy submissions",()=>{
+ const {run}=consoleUI();
+ const html=run(`const point={name:"<job>",pool:"<pool>",id:"22",busy:"1"};
+ archiveListHTML({Items:[point],Destinations:["<safe>"],Next:"9"},"<tag>","")`);
+ assert.match(html,/&lt;safe&gt;/);
+ assert.match(html,/更早副本/);
+ assert.doesNotMatch(html,/<job>|<pool>|<tag>|archive-preview/);
+ assert.doesNotMatch(run('data.destinations=[{type:"原服务器"}];archiveButtons()'),/archive-open/);
+});
+
+test("replica restore history shows progress but only queued items offer cancel",()=>{
+ const {run}=consoleUI();
+ const html=run(`archiveHistoryHTML({Items:[{id:"x",state:"running",phase:"恢复并读回文件 35% · 35/100 B"},
+ {id:"y",state:"queued"},{id:"z",state:"partial",phase:"<note>",warnings:"1"}]},"")`);
+ assert.match(html,/value="35"/);
+ assert.equal(html.match(/archive-cancel/g).length,1);
+ assert.match(html,/&lt;note&gt;/);
+ assert.match(html,/部分完成/);
 });

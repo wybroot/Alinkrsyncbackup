@@ -88,6 +88,8 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/jobs/{id}/drills/{op}",
 		"POST /api/v1/replicas/{id}/drills/{op}",
 		"GET /api/v1/incidents/{id}", "POST /api/v1/incidents/{id}/notes",
+		"GET /api/v1/archive-points", "POST /api/v1/archive-points/{id}/preview", "POST /api/v1/archive-points/{id}/apply",
+		"GET /api/v1/archive-restores", "POST /api/v1/archive-restores/{id}/cancel",
 		"GET /api/v1/replicas/{id}/coverage", "POST /api/v1/replicas/{id}/backfills/preview", "POST /api/v1/replicas/{id}/backfills/apply",
 		"GET /api/v1/replicas/{id}/backfills", "GET /api/v1/backfills/{id}", "POST /api/v1/backfills/{id}/retry",
 		"POST /api/v1/stagger-batches/preview", "POST /api/v1/stagger-batches/apply", "POST /api/v1/stagger-batches/{id}/restore", "GET /api/v1/stagger-batches", "GET /api/v1/stagger-batches/{id}",
@@ -147,6 +149,12 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		return
 	case "GET /api/v1/jobs/{id}/lifecycle":
 		out, err = c.lifecycleView(s, id)
+	case "GET /api/v1/archive-points":
+		out, err = c.archivePoints(s, r.URL.Query().Get("before"), r.URL.Query().Get("q"))
+	case "POST /api/v1/archive-points/{id}/preview":
+		out, err = c.previewArchive(s, id, in.Target)
+	case "GET /api/v1/archive-restores":
+		out, err = c.archiveHistory(s, r.URL.Query().Get("before"))
 	case "GET /api/v1/replicas/{id}/coverage":
 		out, err = c.replicaCoverage(s, id, r.URL.Query().Get("before"), r.URL.Query().Get("filter"))
 	case "GET /api/v1/replicas/{id}/backfills":
@@ -293,6 +301,11 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 				} else {
 					e = c.replicaAction(s, id, r.PathValue("op"))
 				}
+			case "POST /api/v1/archive-points/{id}/apply":
+				out, e = c.enqueueArchive(s, id, in.Token)
+				after = func() { delete(c.archivePreviews, s.CSRF) }
+			case "POST /api/v1/archive-restores/{id}/cancel":
+				e = c.cancelArchive(s, id)
 			case "POST /api/v1/replicas/{id}/backfills/apply":
 				out, e = c.applyBackfill(s, id, in.Token)
 				after = func() { delete(c.backfills, s.CSRF); c.notify() }

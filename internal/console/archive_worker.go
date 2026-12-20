@@ -1,0 +1,121 @@
+package console
+
+import (
+	"alinkbackup/internal/backup"
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+)
+
+var errArchiveChanged = errors.New("恢复授权、目标或副本已变化")
+
+// Check the persisted account revision at dispatch and again just before
+// publication. A queued restore can outlive the browser session.
+func (c *Console) authorizeArchive(row []string) (archivePreview, error) {
+	roles, err := c.db.Query("SELECT role,scope FROM accounts WHERE name=? AND revision=?", row[2], row[3])
+	if err != nil {
+		return archivePreview{}, err
+	}
+	if len(roles) != 1 {
+		return archivePreview{}, errArchiveChanged
+	}
+	p, err := c.archivePlan(session{Name: row[2], Role: roles[0][0], Scope: roles[0][1]}, row[1], row[4])
+	if err != nil || p.binding != row[5] {
+		return archivePreview{}, errArchiveChanged
+	}
+	return p, nil
+}
+
+func (c *Console) finishArchive(row []string, result backup.RestoreResult, runErr error) error {
+	state, msg := result.State, "已恢复并逐文件读回通过"
+	if runErr != nil {
+		state, msg = "failed", "恢复失败，请核对副本完整性、目标空间和目录权限"
+		switch {
+		case errors.Is(runErr, errArchiveChanged):
+			msg = errArchiveChanged.Error()
+		case errors.Is(runErr, backup.ErrArchiveSpace):
+			msg = backup.ErrArchiveSpace.Error()
+		case errors.Is(runErr, backup.ErrReplicaVerify):
+			msg = backup.ErrReplicaVerify.Error()
+		case errors.Is(runErr, context.Canceled), errors.Is(runErr, context.DeadlineExceeded):
+			state, msg = "interrupted", "恢复中断或超时，请核对隔离目录"
+		}
+	} else if state == "partial" {
+		msg = "已发布，部分属性有差异或链接被跳过"
+	}
+	return c.db.Transaction(func() error {
+		if err := c.db.Exec("UPDATE replica_restores SET state=?,phase=?,ended=unixepoch(),restored=?,warnings=? WHERE id=?", state, msg, strconv.Itoa(result.Restored), strconv.Itoa(len(result.Warnings)), row[0]); err != nil {
+			return err
+		}
+		return audit(c.db, row[2], "副本隔离恢复 "+row[0]+" · "+msg, row[6])
+	})
+}
+
+// Runs on the copy worker. No filesystem or remote reads under c.mu.
+func (c *Console) restoreArchiveOne(parent context.Context) (bool, error) {
+	c.mu.Lock()
+	filter, args, err := c.maintenanceFilter(now(), false, true)
+	if err != nil {
+		c.mu.Unlock()
+		return false, err
+	}
+	rows, err := c.db.Query(`SELECT z.id,z.copy,z.actor,z.revision,z.destination,z.binding,c.origin
+ FROM replica_restores z JOIN copies c ON c.id=z.copy JOIN replicas r ON r.id=c.replica
+ WHERE z.state='queued'`+filter+" ORDER BY z.rowid LIMIT 1", args...)
+	if err != nil || len(rows) == 0 {
+		c.mu.Unlock()
+		return false, err
+	}
+	row := rows[0]
+	p, err := c.authorizeArchive(row)
+	if err != nil {
+		err = c.finishArchive(row, backup.RestoreResult{}, err)
+		c.mu.Unlock()
+		return true, err
+	}
+	settings := c.settings.Values
+	c.transfers.waiting[copyLane] = false
+	if !c.transfers.claim(copyLane, settings.Concurrency) {
+		c.mu.Unlock()
+		return false, nil
+	}
+	defer c.releaseTransfer(copyLane)
+	dest, target := c.destinations[p.Destination], c.targets[p.Pool]
+	err = c.db.Exec("UPDATE replica_restores SET state='running',phase='核对目标池、签名清单和可用空间' WHERE id=?", row[0])
+	c.mu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(parent, time.Duration(settings.CopyHours)*time.Hour)
+	defer cancel()
+	ctx = backup.WithBandwidth(ctx, settings.CopyKiB)
+	var last time.Time
+	var progressErr error
+	progress := func(v backup.CopyProgress) {
+		if progressErr != nil || time.Since(last) < time.Second {
+			return
+		}
+		last = time.Now()
+		msg := "恢复并读回文件"
+		if v.Total > 0 {
+			msg += fmt.Sprintf(" %d%% · %d/%d B", int(100*float64(v.Done)/float64(v.Total)), v.Done, v.Total)
+		}
+		c.mu.Lock()
+		progressErr = c.db.Exec("UPDATE replica_restores SET phase=? WHERE id=?", msg, row[0])
+		c.mu.Unlock()
+		if progressErr != nil {
+			cancel()
+		}
+	}
+	result, runErr := c.store.RestoreReplica(ctx, target, dest, row[0], p.version, progress, func() error {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		_, e := c.authorizeArchive(row)
+		return e
+	})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return true, c.finishArchive(row, result, runErr)
+}

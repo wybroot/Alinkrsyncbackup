@@ -145,7 +145,7 @@ dialog:has(#taskCalendar){width:min(96%,1100px);max-height:92dvh;overflow:auto}
 .taskFilters{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
 @media(max-width:760px){.taskHours{grid-template-columns:repeat(12,minmax(36px,1fr))}}
 
-dialog:has(#backfill){width:min(96%,1050px);max-height:92dvh;overflow:auto}
+dialog:has(#archiveRestore),dialog:has(#backfill){width:min(96%,1050px);max-height:92dvh;overflow:auto}
 #backfill .pager{flex-wrap:wrap;gap:8px}
 #backfill .summary{padding:12px 0;line-height:1.8}
 #backfill label{display:inline-flex;align-items:center;gap:8px;margin:0}

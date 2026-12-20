@@ -113,7 +113,7 @@ async function refreshHistory(){
  await refresh();
 }
 const dialog=$("dialog");
-dialog.onclose=()=>{logID="";if(!dialog.open)stopBackfill();if(!dialog.open&&$("#accountForm,#settingsForm,#connectionForm,#restoreForm,#applyRestore,.incident"))$("#detail").replaceChildren()};
+dialog.onclose=()=>{logID="";if(!dialog.open){stopBackfill();stopArchiveView()}if(!dialog.open&&$("#accountForm,#settingsForm,#connectionForm,#restoreForm,#applyRestore,.incident"))$("#detail").replaceChildren()};
 function signedOut(){
  taskCalendarView=null;taskCalendarRequest++;
  diagnosticFilter="";diagnosticCursors=[];
@@ -205,7 +205,7 @@ function render(){
  case "incidents":html=incidentHistoryPage(data);break;
  case "hosts":html=table("已登记来源",["名称","来源标识","类型","最近检查","检查时间",...(admin?["操作"]:[])],hosts.map(h=>[esc(h.name),esc(h.id),esc(h.type),esc(h.probe||"未检查"),when(h.checked),...(admin?[button("probe","测试连接",h.id)]:[])]),"暂无已登记来源");break;
  case "runs":html=(focusList?button("page","进行中 · 显示全部记录","runs"):"")+runTable(focusList==="active"?runs.filter(active):runs);break;
- case "versions":html=table("备份版本 · 第 "+historyCursors.length+" 页",["任务 / 版本 ID","数据时间 / 批次","状态 / 最近校验","条目 / 大小","保护状态",...(restore?["恢复"]:[]),...(write?["操作"]:[])],versions.map(v=>[
+ case "versions":html=(restore?archiveButtons():"")+table("备份版本 · 第 "+historyCursors.length+" 页",["任务 / 版本 ID","数据时间 / 批次","状态 / 最近校验","条目 / 大小","保护状态",...(restore?["恢复"]:[]),...(write?["操作"]:[])],versions.map(v=>[
   esc(v.name)+"<small>"+esc(v.id)+"</small>",when(v.dataTime)+"<small>"+esc(v.batch||"文件采集")+"</small>",
   badge(v.status)+"<small>"+(v.requested==="1"?"等待校验":when(v.checked))+"</small>",
   esc(v.entries)+"<small>"+size(v.bytes)+"</small>",
@@ -433,6 +433,7 @@ document.addEventListener("click",async e=>{
  const {do:op,id}=btn.dataset;
  btn.disabled=true;
  try{
+  if(op.startsWith("archive-")){await archiveCommand(op,id);return}
   if(op.startsWith("backfill-")){await backfillCommand(op,id);return}
   if(op.startsWith("task-")){await taskCalendarCommand(op,id);return}
   if(op==="diagnose"||op.startsWith("diagnostic-")){await diagnosticCommand(op,id);return}
@@ -522,7 +523,7 @@ document.addEventListener("click",async e=>{
   toast(result.message||(op==="run"?"已提交，重复触发将合并":"已请求取消"));
   await refresh();
  }catch(err){
-  if(dialog.open&&(op.startsWith("incident-")||op.startsWith("task-")||op.startsWith("backfill-")))$("#dialogError").textContent=err.message;
+  if(dialog.open&&(op.startsWith("archive-")||op.startsWith("incident-")||op.startsWith("task-")||op.startsWith("backfill-")))$("#dialogError").textContent=err.message;
   else toast(err.message);
  }finally{btn.disabled=false}
 });
