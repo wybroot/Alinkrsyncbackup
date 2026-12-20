@@ -15,11 +15,11 @@ type taskCalendar struct {
 	Truncated          bool
 }
 type taskSlot struct {
-	Task, Kind, Target, Origin string
-	Start, Seconds             int64
-	Samples                    int
-	Maintenance                string
-	Conflict, Peer             string
+	Job, Task, Kind, Target, Origin string
+	Start, Seconds                  int64
+	Samples                         int
+	Maintenance                     string
+	Conflict, Peer                  string
 }
 type taskInputs struct {
 	view      taskCalendar
@@ -116,7 +116,7 @@ func (in taskInputs) project() taskCalendar {
 	}
 	var q taskHeap
 	for i, r := range in.plans {
-		slot := taskSlot{Origin: r["origin"], Task: r["name"], Kind: r["kind"], Target: r["target"]}
+		slot := taskSlot{Job: r["job"], Origin: r["origin"], Task: r["name"], Kind: r["kind"], Target: r["target"]}
 		if slot.Kind == "copy" && r["cron"] == "" {
 			v.OnPublish = append(v.OnPublish, slot)
 			continue

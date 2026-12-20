@@ -510,6 +510,18 @@ test("diagnostic group maintenance, membership and rights",()=>{
  run('data.me.Role="operator";render()');
  assert.doesNotMatch(html(),/巡检分组|&lt;group&gt;/);
 });
+test("stagger preview compares counts, hides apply when not eligible, and escapes configuration",()=>{
+ const {run}=consoleUI();
+ const view=run(`const suggestion={Task:"<scheduled>",Target:"<vault>",Zone:"Asia/Shanghai",Shift:-5,Token:"abc",Before:{Cron:"<expr>",Runs:7,Conflicts:7},After:{Cron:"55 1 * * *",Runs:7,Conflicts:0},Samples:4,Seconds:300};staggerHTML(suggestion)`);
+ assert.match(view,/提前 5 分钟/);
+ assert.match(view,/近 4 次成功/);
+ assert.match(view,/确认应用建议/);
+ assert.match(view,/&lt;vault&gt;/);
+ assert.match(view,/&lt;expr&gt;/);
+ const refused=run('staggerHTML({...suggestion,Token:"",Reason:"需要核对<时间>"})');
+ assert.doesNotMatch(refused,/确认应用建议/);
+ assert.match(refused,/需要核对&lt;时间&gt;/);
+});
 test("task calendar shows load, pagination, estimates and role limits",()=>{
  const {run,html}=consoleUI();
  run(`page="jobs";render();const slots=Array.from({length:31},(_,i)=>({Task:"<job>"+i,Kind:"backup",Start:1800000000,Seconds:60,Samples:0,Target:"",Maintenance:"",Conflict:i===0?"主队列重叠":"",Peer:"<peer>"}));

@@ -85,7 +85,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/jobs/{id}/drills/{op}",
 		"POST /api/v1/replicas/{id}/drills/{op}",
 		"GET /api/v1/incidents/{id}", "POST /api/v1/incidents/{id}/notes",
-		"GET /api/v1/task-calendar", "GET /api/v1/maintenance-calendar", "GET /api/v1/diagnostics/{id}", "POST /api/v1/diagnostics/{op}", "PUT /api/v1/diagnostics/policy", "POST /api/v1/diagnostic-groups/{op}", "PUT /api/v1/reminders", "POST /api/v1/notices/{id}/{op}",
+		"POST /api/v1/jobs/{id}/stagger/preview", "POST /api/v1/jobs/{id}/stagger/apply", "GET /api/v1/task-calendar", "GET /api/v1/maintenance-calendar", "GET /api/v1/diagnostics/{id}", "POST /api/v1/diagnostics/{op}", "PUT /api/v1/diagnostics/policy", "POST /api/v1/diagnostic-groups/{op}", "PUT /api/v1/reminders", "POST /api/v1/notices/{id}/{op}",
 		"POST /api/v1/targets/{id}/register",
 		"PUT /api/v1/jobs/{id}/freshness", "PUT /api/v1/jobs/{id}/flow", "POST /api/v1/jobs/preview", "PUT /api/v1/jobs/{id}/notifications",
 		"POST /api/v1/targets/{id}/probe", "POST /api/v1/jobs/{id}/replicas", "POST /api/v1/copies/{id}/{op}", "POST /api/v1/replicas/{id}/{op}",
@@ -141,6 +141,18 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		return
 	case "GET /api/v1/jobs/{id}/lifecycle":
 		out, err = c.lifecycleView(s, id)
+	case "POST /api/v1/jobs/{id}/stagger/preview":
+		var input staggerInput
+		input, err = c.staggerInputs(s, id, in.Target, now())
+		if err == nil {
+			c.mu.Unlock()
+			preview := input.recommend()
+			c.mu.Lock()
+			if preview.Token != "" {
+				c.rememberStagger(s, preview)
+			}
+			out = preview
+		}
 	case "GET /api/v1/task-calendar":
 		if s.Role != "admin" {
 			err = problem("仅管理员可查看全局任务日历")
@@ -253,6 +265,9 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 				} else {
 					e = c.replicaAction(s, id, r.PathValue("op"))
 				}
+			case "POST /api/v1/jobs/{id}/stagger/apply":
+				e = c.applyStagger(s, id, in)
+				after = func() { delete(c.staggers, s.CSRF); c.notify() }
 			case "POST /api/v1/jobs/{id}/lifecycle/{op}":
 				out, e = c.lifecycleAction(s, id, r.PathValue("op"), in)
 				after = c.notify

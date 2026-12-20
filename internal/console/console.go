@@ -19,6 +19,7 @@ import (
 )
 
 type Console struct {
+	staggers        map[string]staggerPreview
 	diagnostics     diagnosticState
 	batches         map[string]batchPreview
 	profiles        map[string]profile

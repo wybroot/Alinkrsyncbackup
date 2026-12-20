@@ -521,7 +521,7 @@ document.addEventListener("click",async e=>{
   toast(result.message||(op==="run"?"已提交，重复触发将合并":"已请求取消"));
   await refresh();
  }catch(err){
-  if(dialog.open&&op.startsWith("incident-"))$("#dialogError").textContent=err.message;
+  if(dialog.open&&(op.startsWith("incident-")||op.startsWith("task-")))$("#dialogError").textContent=err.message;
   else toast(err.message);
  }finally{btn.disabled=false}
 });
