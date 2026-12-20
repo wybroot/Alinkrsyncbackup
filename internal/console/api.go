@@ -102,7 +102,7 @@ func (c *Console) Handler() http.Handler {
 		"GET /api/v1/archive-points", "POST /api/v1/archive-points/{id}/preview", "POST /api/v1/archive-points/{id}/apply",
 		"POST /api/v1/archive-points/{id}/check-preview", "POST /api/v1/archive-points/{id}/check-apply",
 		"POST /api/v1/archive-checks/{id}/retry-preview", "GET /api/v1/archive-checks", "GET /api/v1/archive-checks/{id}", "POST /api/v1/archive-checks/{id}/cancel",
-		"POST /api/v1/archive-restores/{id}/retry-preview", "POST /api/v1/archive-restores/{id}/reviews", "POST /api/v1/restore-reviews/{id}/repair-preview", "GET /api/v1/restore-reviews/{id}", "GET /api/v1/restore-reviews/{id}/export", "POST /api/v1/restore-reviews/{id}/cancel",
+		"POST /api/v1/archive-restores/{id}/retry-preview", "POST /api/v1/archive-restores/{id}/reviews", "POST /api/v1/restore-reviews/{id}/repair-preview", "GET /api/v1/restore-reviews/{id}", "GET /api/v1/restore-reviews/{id}/export", "GET /api/v1/restore-reviews/{id}/selection", "POST /api/v1/restore-reviews/{id}/cancel",
 		"GET /api/v1/archive-restores", "POST /api/v1/archive-restores/{id}/cancel", "POST /api/v1/archive-restores/{id}/stop",
 		"GET /api/v1/replicas/{id}/coverage", "POST /api/v1/replicas/{id}/backfills/preview", "POST /api/v1/replicas/{id}/backfills/apply",
 		"GET /api/v1/replicas/{id}/backfills", "GET /api/v1/backfills/{id}", "POST /api/v1/backfills/{id}/retry",
@@ -134,6 +134,9 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 	var in action
 	if r.Method == "POST" || r.Method == "PUT" {
 		limit := int64(8192)
+		if r.Pattern == "POST /api/v1/restore-reviews/{id}/repair-preview" {
+			limit = 32 << 10
+		}
 		if r.Pattern == "POST /api/v1/archive-points/{id}/alternative-preview" || r.Pattern == "POST /api/v1/archive-points/{id}/check-preview" || r.Pattern == "POST /api/v1/diagnostic-groups/{op}" || r.Pattern == "POST /api/v1/archive-points/{id}/selection" || r.Pattern == "POST /api/v1/archive-points/{id}/deleted" || r.Pattern == "POST /api/v1/archive-points/{id}/previous" {
 			limit = 256 << 10
 		}
@@ -185,6 +188,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		out, err = c.archiveFiles(r, s, id, in)
 	case "GET /api/v1/restore-reviews/{id}":
 		out, err = c.reviewPage(s, id, r.URL.Query())
+	case "GET /api/v1/restore-reviews/{id}/selection":
+		out, err = c.selectReviewFiles(s, id, r.URL.Query())
 	case "GET /api/v1/restore-reviews/{id}/export":
 		c.mu.Unlock()
 		c.exportReview(w, r, s, id)

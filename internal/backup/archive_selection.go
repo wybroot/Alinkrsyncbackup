@@ -9,6 +9,22 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const MaxRepairFiles = 1000
+
+// Only the server-resolved review selection and its retries can exceed the
+// normal delivery limit. The manifest check below rules out directory expansion.
+func ValidArchivePaths(paths []string) bool {
+	if len(paths) == 0 || len(paths) > MaxRepairFiles {
+		return false
+	}
+	for _, path := range paths {
+		if !validRelative(path) {
+			return false
+		}
+	}
+	return true
+}
+
 type ArchiveScope struct {
 	ComparedWith   string   `json:",omitempty"`
 	Changes        []string `json:",omitempty"`
@@ -81,8 +97,8 @@ func visibleEntries(entries []Entry) indexedManifest {
 }
 
 func (s *Store) PreviewReplica(ctx context.Context, t Target, want Version, paths []string) (ArchiveScope, error) {
-	if paths == nil || !(Delivery{Paths: paths}).ValidSelection() {
-		return ArchiveScope{}, errors.New("请选择 1 至 100 个有效路径")
+	if !ValidArchivePaths(paths) {
+		return ArchiveScope{}, errors.New("恢复路径无效或超过上限")
 	}
 	entries, err := s.replicaEntries(ctx, t, want)
 	if err != nil {
@@ -94,12 +110,15 @@ func (s *Store) PreviewReplica(ctx context.Context, t Target, want Version, path
 
 func archiveSelection(all []Entry, paths []string) (ArchiveScope, []Entry, map[string]int64, error) {
 	var scope ArchiveScope
-	if !(Delivery{Paths: paths}).ValidSelection() {
+	if paths != nil && !ValidArchivePaths(paths) {
 		return scope, nil, nil, errors.New("恢复范围无效")
 	}
 	selected, err := selectEntries(all, "", paths)
 	if err != nil {
 		return scope, nil, nil, err
+	}
+	if len(paths) > 100 && !exactRegularFiles(selected, paths) {
+		return scope, nil, nil, ErrReplicaVerify
 	}
 	scope.Paths = paths
 	scope.Entries = len(selected)
@@ -145,4 +164,25 @@ func (a *archiveReader) advanceTo(pos int64) error {
 	}
 	_, err := io.CopyN(io.Discard, a, pos-a.done)
 	return err
+}
+
+// Every requested path must itself be a regular file. Parent directories
+// may be included in the selected tree solely to restore their metadata.
+func exactRegularFiles(entries []Entry, paths []string) bool {
+	wanted := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		wanted[p] = true
+	}
+	if len(wanted) != len(paths) {
+		return false
+	}
+	for _, e := range entries {
+		if e.Mode&unix.S_IFMT == unix.S_IFREG {
+			if !wanted[string(e.Path)] {
+				return false
+			}
+			delete(wanted, string(e.Path))
+		}
+	}
+	return len(wanted) == 0
 }

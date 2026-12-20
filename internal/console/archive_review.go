@@ -37,7 +37,7 @@ func (c *Console) reviewSource(s session, id string) (archivePreview, error) {
 	if row[3] == "" {
 		valid = row[4] == scopeBinding(p.binding, row[2])
 	}
-	if !valid || json.Unmarshal([]byte(row[2]), &p.Scope) != nil || p.Scope == nil && row[2] != "null" || p.Scope != nil && (len(p.Scope.Paths) == 0 || !(backup.Delivery{Paths: p.Scope.Paths}).ValidSelection()) {
+	if !valid || json.Unmarshal([]byte(row[2]), &p.Scope) != nil || p.Scope == nil && row[2] != "null" || p.Scope != nil && !backup.ValidArchivePaths(p.Scope.Paths) {
 		return empty, problem("无法确认原隔离目标或恢复范围")
 	}
 	return p, nil
@@ -63,8 +63,9 @@ func (c *Console) startReview(s session, id string) (record, error) {
 }
 
 type reviewReport struct {
-	Next      string `json:",omitempty"`
-	Truncated bool   `json:",omitempty"`
+	Repairs   []record `json:",omitempty"`
+	Next      string   `json:",omitempty"`
+	Truncated bool     `json:",omitempty"`
 	Stored    int
 	Run       record
 	Result    *backup.RestoreReview

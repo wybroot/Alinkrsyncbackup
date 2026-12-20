@@ -253,6 +253,19 @@ async function archiveCommand(op,id=""){
   if(!valid())return;
   v.review=report;v.reviewPage=page;watch=active(report.Run);
   html=reviewHTML(report,page);
+ }else if(["archive-review-page-add","archive-review-page-remove","archive-review-add-all"].includes(op)){
+  const page=v.reviewPage;
+  if($("#reviewQuery").value!==page.query)throw Error("请先点击搜索路径，确认筛选结果");
+  const items=v.review.Result.Issues.filter(x=>x.Recoverable);
+  if(op==="archive-review-add-all"){
+   const params=new URLSearchParams({kind:page.filter,q:page.query});
+   const files=await api("restore-reviews/"+encodeURIComponent(v.review.Run.id)+"/selection?"+params);
+   if(!valid())return;
+   if(!files.length)throw Error("当前筛选范围内没有可恢复的普通文件");
+   page.chosen=addReviewFiles(page.chosen,files);
+  }else if(op==="archive-review-page-add")page.chosen=addReviewFiles(page.chosen,items);
+  else for(const item of items)page.chosen.delete(item.Index);
+  html=reviewHTML(v.review,page);
  }else if(op==="archive-review-clear"||op==="archive-review-remove"){
   if(op==="archive-review-clear")v.reviewPage.chosen.clear();
   else v.reviewPage.chosen.delete(Number(id));

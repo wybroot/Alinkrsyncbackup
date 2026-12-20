@@ -1101,17 +1101,32 @@ test("review paging keeps global indices and flags truncated legacy reports",()=
  {Index:151,Path:"<file>",Kinds:["missing"],Recoverable:true}]}},{pages:["","101"],query:'"<tag>',chosen:new Map([[151,"<file>"],[4,"<other>"]])})`);
  assert.match(html,/旧报告仅保存 100 条差异/);
  assert.match(html,/value="151" checked/);
- assert.match(html,/已选 2 \/ 100/);
+ assert.match(html,/已选 2 \/ 1000/);
  assert.match(html,/上一页/);
  assert.match(html,/下一页/);
  assert.doesNotMatch(html,/<file>|<other>|<tag>/);
 });
-test("review selection enforces the 100-file limit across pages",()=>{
+test("review selection enforces the 1000-file limit across pages",()=>{
  const {run}=consoleUI();
- run(`globalThis.picks=new Map();for(let i=0;i<100;i++) toggleReviewFile(picks,{Index:i,Path:String(i),Recoverable:true},true)`);
- assert.equal(run(`toggleReviewFile(picks,{Index:122,Recoverable:true},true)`),false);
+ run(`globalThis.picks=new Map();for(let i=0;i<1000;i++) toggleReviewFile(picks,{Index:i,Path:String(i),Recoverable:true},true)`);
+ assert.equal(run(`toggleReviewFile(picks,{Index:1220,Recoverable:true},true)`),false);
  assert.equal(run(`toggleReviewFile(picks,{Index:1,Recoverable:true},false)`),true);
- assert.equal(run(`toggleReviewFile(picks,{Index:123,Recoverable:false},true)`),false);
- assert.equal(run(`toggleReviewFile(picks,{Index:122,Recoverable:true},true)`),true);
- assert.equal(run("picks.size"),100);
+ assert.equal(run(`toggleReviewFile(picks,{Index:1230,Recoverable:false},true)`),false);
+ assert.equal(run(`toggleReviewFile(picks,{Index:1220,Recoverable:true},true)`),true);
+ assert.equal(run("picks.size"),1000);
+});
+
+test("review bulk operations merge without partial selection on overflow",()=>{
+ const {run}=consoleUI();
+ run(`globalThis.keep=new Map([[7,"a"]]);globalThis.more=addReviewFiles(keep,[{Index:7,Path:"a"},{Index:9,Path:"b"}])`);
+ assert.equal(run("more.size"),2);
+ assert.throws(()=>run(`addReviewFiles(keep,Array.from({length:1000},(_,i)=>({Index:i+10,Path:"b"})))`),/超过 1000/);
+ assert.equal(run("keep.size"),1);
+});
+test("review repair history escapes labels and incomplete reports disable select-all",()=>{
+ const {run}=consoleUI();
+ const html=run(`reviewHTML({Run:{state:"partial"},Truncated:true,Stored:1,Result:{Differences:150,Issues:[{Path:"合同",Kinds:["size"],Recoverable:true}],Counts:{}},Repairs:[{id:"<x>",pool:"<bad>",destination:"safe",state:"queued"}]})`);
+ assert.match(html,/查看恢复结果/);
+ assert.match(html,/选中本页文件/);
+ assert.doesNotMatch(html,/选中全部匹配文件|<bad>|<x>/);
 });

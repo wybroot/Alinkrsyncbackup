@@ -43,27 +43,15 @@ func (c *Console) archiveFiles(r *http.Request, s session, id string, in action)
 		if e != nil {
 			return nil, e
 		}
-		if report.Result == nil || report.Run["state"] != "partial" || len(in.Issues) == 0 || len(in.Issues) > 100 || in.Paths != nil || in.Target != "" || in.Copy != "" {
+		if report.Result == nil || report.Run["state"] != "partial" || len(in.Issues) == 0 || len(in.Issues) > backup.MaxRepairFiles || in.Paths != nil || in.Target != "" || in.Copy != "" {
 			return nil, problem("请选择复查报告中的普通文件")
 		}
 		if _, e = c.reviewSource(s, report.Run["run"]); e != nil {
 			return nil, e
 		}
-		paths := make([]string, 0, len(in.Issues))
-		seen := map[int]bool{}
-		for _, idx := range in.Issues {
-			if idx < 0 || idx >= report.Stored || seen[idx] {
-				return nil, problem("差异条目不可恢复")
-			}
-			seen[idx] = true
-			items, e := c.reviewIssues(report, idx, 1, "", "")
-			if e != nil {
-				return nil, e
-			}
-			if len(items) != 1 || items[0].Index != idx || !items[0].Recoverable {
-				return nil, problem("差异条目不可恢复")
-			}
-			paths = append(paths, items[0].Path)
+		paths, e := c.repairPaths(report, in.Issues)
+		if e != nil {
+			return nil, e
 		}
 		in.Paths, e = json.Marshal(paths)
 		if e != nil {
@@ -107,7 +95,7 @@ func (c *Console) archiveFiles(r *http.Request, s session, id string, in action)
 	selectPaths := fromBase || op == "selection"
 	var paths []string
 	if selectPaths {
-		if json.Unmarshal(in.Paths, &paths) != nil || len(paths) == 0 || !(backup.Delivery{Paths: paths}).ValidSelection() {
+		if json.Unmarshal(in.Paths, &paths) != nil || !backup.ValidArchivePaths(paths) || (reviewID == "" && retryID == "" && !(backup.Delivery{Paths: paths}).ValidSelection()) {
 			return nil, problem("请选择 1 至 100 个有效相对路径")
 		}
 	} else if in.Paths != nil {
@@ -165,6 +153,9 @@ func (c *Console) archiveFiles(r *http.Request, s session, id string, in action)
 		scope, err = c.store.PreviewReplica(ctx, point.Target, p.version, paths)
 	case "preview":
 		scope, err = c.store.ReplicaTotals(ctx, point.Target, p.version)
+	}
+	if err == nil && reviewID != "" && scope.Files != len(paths) {
+		err = backup.ErrReplicaVerify
 	}
 	if err == nil && !checkOnly && (selectPaths || op == "preview") {
 		budget, checkErr = c.store.CheckArchiveDestination(dest, scope)

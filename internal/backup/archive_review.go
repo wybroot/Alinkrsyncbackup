@@ -71,11 +71,11 @@ func (s *Store) ReviewRestore(ctx context.Context, t Target, d Destination, run 
 	if err != nil {
 		return empty, err
 	}
-	if !(Delivery{Paths: paths}).ValidSelection() {
+	if paths != nil && !ValidArchivePaths(paths) {
 		return empty, ErrReplicaVerify
 	}
 	selected, err := selectEntries(entries, "", paths)
-	if err != nil || len(selected) == 0 {
+	if err != nil || len(selected) == 0 || len(paths) > 100 && !exactRegularFiles(selected, paths) {
 		return empty, ErrReplicaVerify
 	}
 	root, err := unix.Open(d.Root, unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_RDONLY|unix.O_CLOEXEC, 0)

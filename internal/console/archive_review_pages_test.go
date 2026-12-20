@@ -89,9 +89,78 @@ func TestArchiveReviewPages(t *testing.T) {
 	for _, bad := range []string{`{"Issues":[205,205]}`, `{"Issues":[0,100]}`, `{"Issues":[206]}`} {
 		a.call(t, "POST", url, bad, 403)
 	}
+	other.call(t, "GET", path+"/selection", "", 403)
+	a.call(t, "GET", path+"/selection?kind=bad", "", 403)
+	selected := func(query string) []repairFile {
+		var files []repairFile
+		must(t, json.Unmarshal([]byte(a.call(t, "GET", path+"/selection"+query, "", 200)), &files))
+		return files
+	}
+	if len(selected("?kind=extra")) != 0 || len(selected("?kind=missing&q=合同%25_20")) != 5 {
+		t.Fatal("unmatched selection")
+	}
+	files := selected("")
+	if len(files) != 205 {
+		t.Fatal(len(files))
+	}
+	var indices []int
+	var paths []string
+	for i, item := range files {
+		if item.Index != i+1 || item.Path != name(i) {
+			t.Fatal(item)
+		}
+		indices = append(indices, item.Index)
+		paths = append(paths, item.Path)
+	}
+	manual, _ := json.Marshal(map[string]any{"Target": "safe", "Paths": paths})
+	a.call(t, "POST", point+"selection", string(manual), 403)
+	batch, _ := json.Marshal(map[string]any{"Issues": indices})
+	var plan archivePreview
+	must(t, json.Unmarshal([]byte(a.call(t, "POST", url, string(batch), 200)), &plan))
+	if plan.Scope == nil || plan.Scope.Files != 205 || plan.Scope.Bytes != 410 {
+		t.Fatal(plan.Scope)
+	}
+	child := a.post(t, point+"apply", `{"Token":"`+plan.Token+`"}`)
+	queued := get("")
+	if len(queued.Repairs) != 1 || queued.Repairs[0]["id"] != child || queued.Repairs[0]["state"] != "queued" {
+		t.Fatal(queued.Repairs)
+	}
+	_, err = c.restoreArchiveOne(t.Context())
+	must(t, err)
+	if get("").Repairs[0]["state"] != "succeeded" {
+		t.Fatal("restore failed")
+	}
+	restored, err := os.ReadDir(filepath.Join(root, "archive-"+child))
+	must(t, err)
+	if len(restored) != 205 {
+		t.Fatal(len(restored))
+	}
+	check := a.post(t, "archive-restores/"+child+"/reviews", "{}")
+	_, err = c.reviewOne(t.Context())
+	must(t, err)
+	if raw := a.call(t, "GET", "restore-reviews/"+check, "", 200); !strings.Contains(raw, `"VerifiedFiles":205`) || !strings.Contains(raw, `"Differences":0`) {
+		t.Fatal(raw)
+	}
+	// Force a failed attempt to exercise the same scope on retry.
+	must(t, json.Unmarshal([]byte(a.call(t, "POST", url, string(batch), 200)), &plan))
+	failed := a.post(t, point+"apply", `{"Token":"`+plan.Token+`"}`)
+	must(t, c.db.Exec("UPDATE replica_restores SET state='failed' WHERE id=?", failed))
+	var retry archivePreview
+	must(t, json.Unmarshal([]byte(a.call(t, "POST", "archive-restores/"+failed+"/retry-preview", `{"Copy":"1","Target":"safe"}`, 200)), &retry))
+	if retry.Scope == nil || retry.Scope.Files != 205 || retry.RetryOf != failed {
+		t.Fatal("lost retry scope")
+	}
+	must(t, c.db.Exec(`WITH RECURSIVE nums(n) AS (VALUES(206) UNION ALL SELECT n+1 FROM nums WHERE n<1001)
+    INSERT INTO restore_review_issues(review,seq,path,kinds,recoverable) SELECT ?,n,'batch/'||n,'missing',1 FROM nums`, key))
+	must(t, c.db.Exec("UPDATE restore_reviews SET body=? WHERE id=?", `{"Differences":1002,"Indexed":true}`, key))
+	a.call(t, "GET", path+"/selection", "", 403)
+	if len(selected("?q=batch")) != 796 {
+		t.Fatal("narrow filter failed")
+	}
 	// Simulate a pre-index report with a truncated embedded list.
 	const old = `{"Differences":500,"Counts":{"missing":500},"Issues":[{"Path":"合同%_000","Kinds":["missing"],"Recoverable":true}]}`
 	must(t, c.db.Exec("UPDATE restore_reviews SET body=? WHERE id=?", old, key))
+	a.call(t, "GET", path+"/selection", "", 403)
 	for _, suffix := range []string{"?kind=missing", "/export"} {
 		legacy := get(suffix)
 		if !legacy.Truncated || legacy.Stored != 1 || legacy.Result.Issues[0].Index != 0 {
@@ -105,9 +174,9 @@ func TestArchiveReviewPages(t *testing.T) {
 	path = "restore-reviews/" + key
 	_, err = c.reviewOne(t.Context())
 	must(t, err)
-	failed := get("")
-	if failed.Run["state"] != "failed" || failed.Result != nil {
-		t.Fatal(failed)
+	failedReport := get("")
+	if failedReport.Run["state"] != "failed" || failedReport.Result != nil {
+		t.Fatal(failedReport)
 	}
 	rows, err := c.db.Query("SELECT count(*) FROM restore_review_issues WHERE review=?", key)
 	must(t, err)

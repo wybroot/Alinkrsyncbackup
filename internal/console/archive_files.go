@@ -86,7 +86,7 @@ func (c *Console) archiveReport(s session, id string) (*archiveReportData, error
 		return nil, problem("恢复报告异常")
 	}
 	// Missing legacy detail rows cannot establish the original selection.
-	knownScope := row["scope"] == "null" || (scope != nil && len(scope.Paths) > 0 && (backup.Delivery{Paths: scope.Paths}).ValidSelection())
+	knownScope := row["scope"] == "null" || (scope != nil && backup.ValidArchivePaths(scope.Paths))
 	retry := knownScope && (row["state"] == "failed" || row["state"] == "interrupted" || row["state"] == "stopped")
 	delete(row, "scope")
 	delete(row, "report")

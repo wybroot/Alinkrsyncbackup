@@ -11,8 +11,25 @@ function reviewHistoryHTML(r,reviews,canReview){
   (rows.length?table("最近 20 次复查",["提交时间","状态","阶段","报告"],rows):"");
 }
 
+const maxReviewFiles=1000;
+
+function addReviewFiles(chosen,files){
+ const merged=new Map(chosen);
+ for(const item of files)merged.set(item.Index,item.Path);
+ if(merged.size>maxReviewFiles)throw Error("合并后超过 1000 个普通文件，请缩小筛选范围或清空选择");
+ return merged;
+}
+
+function reviewRepairsHTML(repairs){
+ if(!repairs?.length)return "";
+ return table("从本报告提交的最近 20 次恢复",["提交时间","来源池 / 隔离目标","状态和进度","结果"],repairs.map(r=>[
+  when(r.created),esc(r.pool)+" → "+esc(r.destination)+"<small>archive-"+esc(r.id)+"</small>",
+  badge(r.state)+" "+progress(r),button("archive-report","查看恢复结果",r.id)
+ ]));
+}
+
 function reviewChoices(chosen){
- return '<span aria-live="polite">已选 '+chosen.size+' / 100</span>'+
+ return '<span aria-live="polite">已选 '+chosen.size+' / '+maxReviewFiles+'</span>'+
   (chosen.size?button("archive-review-clear","清空选择")+'<details><summary>核对已选路径</summary><ol class="selected-paths">'+
    Array.from(chosen,([index,path])=>"<li>"+esc(path)+button("archive-review-remove","移除",index)+"</li>").join("")+"</ol></details>":"");
 }
@@ -20,7 +37,7 @@ function reviewChoices(chosen){
 function toggleReviewFile(chosen,item,checked){
  if(!item?.Recoverable)return false;
  if(!checked)chosen.delete(item.Index);
- else if(chosen.size>=100&&!chosen.has(item.Index))return false;
+ else if(chosen.size>=maxReviewFiles&&!chosen.has(item.Index))return false;
  else chosen.set(item.Index,item.Path);
  return true;
 }
@@ -32,14 +49,14 @@ document.addEventListener("change",e=>{
  const item=v.review.Result.Issues.find(x=>x.Index===Number(e.target.value));
  if(!toggleReviewFile(v.reviewPage.chosen,item,e.target.checked)){
   e.target.checked=false;
-  $("#dialogError").textContent="每次最多选择 100 个普通文件";
+  $("#dialogError").textContent="每次最多选择 1000 个普通文件";
   return;
  }
  $("#dialogError").textContent="";
  $("#reviewChoices").innerHTML=reviewChoices(v.reviewPage.chosen);
 });
 
-function reviewHTML({Run:r,Result:x,Next,Stored,Truncated},{filter="all",query="",pages=[""],chosen=new Map()}={}){
+function reviewHTML({Run:r,Result:x,Next,Stored,Truncated,Repairs},{filter="all",query="",pages=[""],chosen=new Map()}={}){
  let body="";
  if(x){
   const rows=[];
@@ -57,16 +74,18 @@ function reviewHTML({Run:r,Result:x,Next,Stored,Truncated},{filter="all",query="
     button("archive-review-search","搜索路径")+button("archive-review-reset","重置筛选")+"</div>"+
     '<div class="pager">'+button("archive-review-filter","全部","all",filter==="all"?"primary":"")+
     Object.entries(x.Counts).map(([k,n])=>button("archive-review-filter",esc(reviewKinds[k]||k)+" · "+esc(n),k,filter===k?"primary":"")).join("")+"</div>"+
+    '<div class="pager">'+(x.Issues.some(i=>i.Recoverable)?button("archive-review-page-add","选中本页文件")+button("archive-review-page-remove","取消本页选择"):"")+
+    (Truncated?"":button("archive-review-add-all","选中全部匹配文件"))+"</div>"+
     table("差异明细",["相对路径","差异","重新恢复"],rows,"当前明细中没有该类条目")+
     '<div class="pager">'+(pages.length>1?button("archive-review-prev","上一页"):"")+"第 "+pages.length+" 页 · 本页 "+rows.length+" 条"+
     (Next?button("archive-review-next","下一页",Next):"")+"</div>"+
-    '<p class="hint">分类计数覆盖整份报告，同一路径可能有多种差异。跨页勾选会保留，导出包含全部已保存明细。</p>'+
+    '<p class="hint">批量选择只加入可恢复的普通文件，保留已有选择并去重。分类计数和导出覆盖整份报告。</p>'+
     '<div class="pager" id="reviewChoices">'+reviewChoices(chosen)+"</div>"+
     (chosen.size||x.Issues.some(i=>i.Recoverable) ? button("archive-review-repair","预览重新恢复",r.id,"primary") : "");
   }
  }
  return '<section id="archiveRestore"><h3>隔离目录复查</h3><p>'+esc(r.pool)+" · "+esc(r.origin)+" → "+esc(r.destination)+" / archive-"+esc(r.run)+"</p>"+
-  "<p>"+when(r.created)+" · "+badge(r.state)+" "+progress(r)+"</p>"+body+
+  "<p>"+when(r.created)+" · "+badge(r.state)+" "+progress(r)+"</p>"+body+reviewRepairsHTML(Repairs)+
   '<div class="pager">'+button("archive-report","返回恢复详情",r.run)+
   (["running","queued"].includes(r.state)?button("archive-review-cancel","取消复查",r.id):"")+
   (!active(r)?button("archive-review-export","导出复查 JSON"):"")+"</div></section>";

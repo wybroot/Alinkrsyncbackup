@@ -81,6 +81,7 @@ func openDB(state string) (*catalog.DB, error) {
 			`CREATE TABLE IF NOT EXISTS restore_reviews(id TEXT PRIMARY KEY,run TEXT NOT NULL REFERENCES replica_restores(id) ON DELETE CASCADE,revision TEXT NOT NULL,state TEXT NOT NULL,created INTEGER NOT NULL,ended INTEGER,phase TEXT NOT NULL,body TEXT NOT NULL DEFAULT '')`,
 			`CREATE TABLE IF NOT EXISTS restore_review_issues(review TEXT NOT NULL REFERENCES restore_reviews(id) ON DELETE CASCADE,seq INTEGER NOT NULL,path TEXT NOT NULL,kinds TEXT NOT NULL,recoverable INTEGER NOT NULL,PRIMARY KEY(review,seq)) WITHOUT ROWID`,
 			`CREATE TABLE IF NOT EXISTS restore_repairs(run TEXT PRIMARY KEY REFERENCES replica_restores(id) ON DELETE CASCADE,review TEXT NOT NULL REFERENCES restore_reviews(id))`,
+			"CREATE INDEX IF NOT EXISTS restore_repairs_review ON restore_repairs(review)",
 			"CREATE UNIQUE INDEX IF NOT EXISTS restore_review_active ON restore_reviews(run) WHERE state IN ('queued','running','canceling')",
 			"CREATE INDEX IF NOT EXISTS restore_review_history ON restore_reviews(run,created)",
 			`CREATE TABLE IF NOT EXISTS replica_restore_progress(run TEXT PRIMARY KEY REFERENCES replica_restores(id) ON DELETE CASCADE,body TEXT NOT NULL)`,

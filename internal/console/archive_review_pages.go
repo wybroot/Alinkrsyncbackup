@@ -65,24 +65,35 @@ func (c *Console) reviewIssues(report reviewReport, from, limit int, kind, query
 	return items, nil
 }
 
-func (c *Console) reviewPage(s session, key string, q url.Values) (reviewReport, error) {
-	out, err := c.reviewReport(s, key)
-	if err != nil {
-		return out, err
-	}
+func reviewFilter(q url.Values) (string, string, error) {
 	kind, query := q.Get("kind"), q.Get("q")
 	switch kind {
 	case "all":
 		kind = ""
 	case "", "missing", "extra", "size", "content", "type", "link", "mode", "owner", "mtime":
 	default:
-		return out, problem("请选择有效差异分类")
+		return "", "", problem("请选择有效差异分类")
+	}
+	if len(query) > 4096 || strings.ContainsRune(query, 0) {
+		return "", "", problem("复查查询范围无效")
+	}
+	return kind, query, nil
+}
+
+func (c *Console) reviewPage(s session, key string, q url.Values) (reviewReport, error) {
+	out, err := c.reviewReport(s, key)
+	if err != nil {
+		return out, err
+	}
+	kind, query, err := reviewFilter(q)
+	if err != nil {
+		return out, err
 	}
 	from := 0
 	if q.Get("from") != "" {
 		from, err = strconv.Atoi(q.Get("from"))
 	}
-	if err != nil || from < 0 || from > out.Stored || len(query) > 4096 || strings.ContainsRune(query, 0) {
+	if err != nil || from < 0 || from > out.Stored {
 		return out, problem("复查查询范围无效")
 	}
 	if out.Result == nil {
@@ -95,6 +106,18 @@ func (c *Console) reviewPage(s session, key string, q url.Values) (reviewReport,
 	if len(items) > reviewPageSize {
 		out.Next = strconv.Itoa(items[reviewPageSize].Index)
 		items = items[:reviewPageSize]
+	}
+	out.Repairs, err = c.records("id created ended state phase restored destination pool", `SELECT z.id,z.created,z.ended,z.state,z.phase,z.restored,z.destination,r.target
+ FROM restore_repairs a JOIN replica_restores z ON z.id=a.run JOIN copies c ON c.id=z.copy
+ JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
+ WHERE a.review=? AND z.actor=? AND (?='*' OR p.host=?) ORDER BY z.rowid DESC LIMIT 20`, key, s.Name, s.Scope, s.Scope)
+	if err != nil {
+		return out, err
+	}
+	for _, row := range out.Repairs {
+		if run := c.archiveRuns[row["id"]]; run != nil {
+			run.describe(row)
+		}
 	}
 	out.Result.Issues = items
 	return out, nil

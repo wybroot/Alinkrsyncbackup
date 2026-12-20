@@ -245,7 +245,7 @@ async function main() {
     await page.locator("#reviewQuery").fill("合同_103");
     await action("archive-review-search").click();
     await row(series[103]).getByRole("checkbox").waitFor();
-    await page.getByText("已选 2 / 100", {exact:true}).waitFor();
+    await page.getByText("已选 2 / 1000", {exact:true}).waitFor();
     const bulkDownload = page.waitForEvent("download");
     await action("archive-review-export").click();
     const exported = JSON.parse(fs.readFileSync(await (await bulkDownload).path(),"utf8"));
@@ -260,10 +260,36 @@ async function main() {
     assert.deepEqual(fs.readdirSync(recovered).sort(), [series[0],series[104]]);
     for(const name of [series[0],series[104]])assert.equal(fs.readFileSync(path.join(recovered,name),"utf8"),name);
     assert.deepEqual(fs.readdirSync(bulkDir),[]);
+    await page.getByRole("button", { name:"来源复查报告" }).click();
+    await action("archive-review-reset").click();
+    await page.locator('[data-do="archive-review-filter"][data-id="all"].primary').waitFor();
+    await action("archive-review-clear").click();
+    await page.getByRole("button", { name:"缺失 · 105" }).click();
+    await page.locator('[data-do="archive-review-filter"][data-id="missing"].primary').waitFor();
+    await action("archive-review-page-add").click();
+    await page.getByText("已选 100 / 1000", {exact:true}).waitFor();
+    await action("archive-review-page-remove").click();
+    await page.getByText("已选 0 / 1000", {exact:true}).waitFor();
+    await action("archive-review-add-all").click();
+    await page.getByText("已选 105 / 1000", {exact:true}).waitFor();
+    await action("archive-review-repair").click();
+    await page.getByText(/选中 105 个路径/).waitFor();
+    await action("archive-apply").click();
+    await page.getByText(/读回通过 105 个文件/).waitFor();
+    const batch = (await request("archive-restores")).Items[0];
+    const batchDir = path.join(dest,"archive-"+batch.id,"合同目录");
+    assert.deepEqual(fs.readdirSync(batchDir).sort(),series);
+    for(const name of series)assert.equal(fs.readFileSync(path.join(batchDir,name),"utf8"), name);
+    assert.deepEqual(fs.readdirSync(bulkDir),[]);
+    await page.getByRole("button", { name:"来源复查报告" }).click();
+    await page.getByRole("button", {name:"查看恢复结果"}).nth(1).waitFor();
+    await row(batch.id).getByRole("button",{name:"查看恢复结果"}).click();
+    await action("archive-review-start").click();
+    await page.getByText(/所选条目复查通过/).waitFor();
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ chromium: browser.version(), original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
-      exportedIssues: exported.Stored, crossPageFiles: 2,
+      exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded",
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,
       stop: stopped.Run.state, retryAfterStop: child.state, otherFilesRestored: 0, pageErrors: errors.length }));
   } catch (error) {
