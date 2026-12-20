@@ -23,7 +23,7 @@ func TestArchiveReviewTree(t *testing.T) {
 	must(t, err)
 	defer dir.Close()
 	fd := int(dir.Fd())
-	result, err := reviewTree(t.Context(), fd, entries, nil)
+	result, err := reviewTree(t.Context(), fd, entries, nil, nil)
 	must(t, err)
 	if result.Matched != len(entries) || result.Differences != 0 {
 		t.Fatal(result)
@@ -36,7 +36,7 @@ func TestArchiveReviewTree(t *testing.T) {
 	must(t, os.Remove(path("链接")))
 	must(t, os.Symlink("../other", path("链接")))
 	must(t, unix.Mkfifo(path("管道"), 0600))
-	result, err = reviewTree(t.Context(), fd, entries, nil)
+	result, err = reviewTree(t.Context(), fd, entries, nil, nil)
 	must(t, err)
 	for _, kind := range []string{"missing", "mode", "size", "type", "extra", "link"} {
 		if result.Counts[kind] == 0 {
@@ -48,7 +48,7 @@ func TestArchiveReviewTree(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err = reviewTree(ctx, fd, entries, nil); !errors.Is(err, context.Canceled) {
+	if _, err = reviewTree(ctx, fd, entries, nil, nil); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }

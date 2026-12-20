@@ -16,12 +16,14 @@ import (
 )
 
 type ReviewIssue struct {
+	Index       int
 	Path        string
 	Kinds       []string
 	Recoverable bool
 }
 
 type RestoreReview struct {
+	Indexed                                                 bool `json:",omitempty"`
 	Expected, Checked, Matched, Skipped, Extra, Differences int
 	VerifiedFiles                                           int
 	VerifiedBytes                                           int64
@@ -29,24 +31,38 @@ type RestoreReview struct {
 	Issues                                                  []ReviewIssue
 }
 
-func (r *RestoreReview) issue(path string, regular bool, kinds ...string) {
+type IssueSink func([]ReviewIssue) error
+
+func (r *RestoreReview) issue(sink IssueSink, path string, regular bool, kinds ...string) error {
 	r.Differences++
 	for _, kind := range kinds {
 		r.Counts[kind]++
-	}
-	if len(r.Issues) >= 100 {
-		return
 	}
 	if !utf8.ValidString(path) {
 		path = strconv.Quote(path)
 		regular = false
 	}
-	r.Issues = append(r.Issues, ReviewIssue{path, kinds, regular && validRelative(path)})
+	r.Issues = append(r.Issues, ReviewIssue{r.Differences - 1, path, kinds, regular && validRelative(path)})
+	if sink != nil && len(r.Issues) >= 100 {
+		return r.flushIssues(sink)
+	}
+	return nil
+}
+
+func (r *RestoreReview) flushIssues(sink IssueSink) error {
+	if sink == nil || len(r.Issues) == 0 {
+		return nil
+	}
+	if err := sink(r.Issues); err != nil {
+		return err
+	}
+	r.Issues = []ReviewIssue{}
+	return nil
 }
 
 // Inspect only the original selection. Follow neither substituted links nor
 // unexpected directories. All descendants are opened relative to held dirfds.
-func (s *Store) ReviewRestore(ctx context.Context, t Target, d Destination, run string, v Version, paths []string, progress func(int, int)) (RestoreReview, error) {
+func (s *Store) ReviewRestore(ctx context.Context, t Target, d Destination, run string, v Version, paths []string, progress func(int, int), sink IssueSink) (RestoreReview, error) {
 	var empty RestoreReview
 	if !idPattern.MatchString(run) || !d.Isolated || d.Host != "" || d.Original != "" || s.ValidateDestination(d) != nil || t.CheckPaths(d.Root, d.Work) != nil {
 		return empty, errors.New("隔离恢复目录无效")
@@ -77,7 +93,7 @@ func (s *Store) ReviewRestore(ctx context.Context, t Target, d Destination, run 
 	if err = unix.Fstat(fd, &start); err != nil {
 		return empty, err
 	}
-	result, err := reviewTree(ctx, fd, selected, progress)
+	result, err := reviewTree(ctx, fd, selected, progress, sink)
 	if err != nil {
 		return empty, err
 	}
@@ -91,8 +107,8 @@ func openReviewDir(parent int, name string) (int, error) {
 	return unix.Openat(parent, name, unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_RDONLY|unix.O_CLOEXEC, 0)
 }
 
-func reviewTree(ctx context.Context, root int, entries []Entry, progress func(int, int)) (RestoreReview, error) {
-	r := RestoreReview{Expected: len(entries), Counts: map[string]int{}, Issues: []ReviewIssue{}}
+func reviewTree(ctx context.Context, root int, entries []Entry, progress func(int, int), sink IssueSink) (RestoreReview, error) {
+	r := RestoreReview{Indexed: sink != nil, Expected: len(entries), Counts: map[string]int{}, Issues: []ReviewIssue{}}
 	expected := make(map[string]*Entry, len(entries))
 	for i := range entries {
 		expected[string(entries[i].Path)] = &entries[i]
@@ -124,7 +140,9 @@ func reviewTree(ctx context.Context, root int, entries []Entry, progress func(in
 				e := expected[path]
 				if e == nil {
 					r.Extra++
-					r.issue(path, false, "extra")
+					if err := r.issue(sink, path, false, "extra"); err != nil {
+						return err
+					}
 					continue
 				}
 				delete(expected, path)
@@ -134,7 +152,9 @@ func reviewTree(ctx context.Context, root int, entries []Entry, progress func(in
 					return err
 				}
 				if len(kinds) > 0 {
-					r.issue(path, regular, kinds...)
+					if err := r.issue(sink, path, regular, kinds...); err != nil {
+						return err
+					}
 				} else {
 					r.Matched++
 				}
@@ -160,12 +180,17 @@ func reviewTree(ctx context.Context, root int, entries []Entry, progress func(in
 			r.Skipped++
 			continue
 		}
-		r.issue(string(e.Path), e.Mode&unix.S_IFMT == unix.S_IFREG, "missing")
+		if err := r.issue(sink, string(e.Path), e.Mode&unix.S_IFMT == unix.S_IFREG, "missing"); err != nil {
+			return r, err
+		}
 	}
 	if progress != nil {
 		progress(r.Checked, r.Expected)
 	}
-	return r, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return r, err
+	}
+	return r, r.flushIssues(sink)
 }
 
 func unsafeRestoreLink(link string) bool {

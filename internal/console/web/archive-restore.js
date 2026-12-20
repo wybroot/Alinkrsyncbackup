@@ -234,19 +234,36 @@ async function archiveCommand(op,id=""){
   }finally{v.writing=false}
   if(!valid())return;
   return archiveCommand("archive-review-show",start?result.id:id);
- }else if(op==="archive-review-show"){
-  const report=await api("restore-reviews/"+encodeURIComponent(id));
+ }else if(["archive-review-show","archive-review-filter","archive-review-search","archive-review-reset","archive-review-next","archive-review-prev"].includes(op)){
+  const key=op==="archive-review-show"?id:v.review.Run.id;
+  const page=v.review?.Run.id===key?{...v.reviewPage,pages:[...v.reviewPage.pages]}:{filter:"all",query:"",pages:[""],chosen:new Map()};
+  if(op==="archive-review-next")page.pages.push(id);
+  if(op==="archive-review-prev"&&page.pages.length>1)page.pages.pop();
+  if(op==="archive-review-search"||op==="archive-review-filter"||op==="archive-review-reset"){
+   page.pages=[""];
+   page.query=op==="archive-review-reset"?"":$("#reviewQuery").value;
+   if(op==="archive-review-filter")page.filter=id;
+   if(op==="archive-review-reset")page.filter="all";
+  }
+  const params=new URLSearchParams();
+  if(page.filter!=="all")params.set("kind",page.filter);
+  if(page.query)params.set("q",page.query);
+  if(page.pages.at(-1))params.set("from",page.pages.at(-1));
+  const report=await api("restore-reviews/"+encodeURIComponent(key)+(params.size?"?"+params:""));
   if(!valid())return;
-  v.review=report;watch=active(report.Run);
-  html=reviewHTML(report);
- }else if(op==="archive-review-filter"){
-  html=reviewHTML(v.review,id);
+  v.review=report;v.reviewPage=page;watch=active(report.Run);
+  html=reviewHTML(report,page);
+ }else if(op==="archive-review-clear"||op==="archive-review-remove"){
+  if(op==="archive-review-clear")v.reviewPage.chosen.clear();
+  else v.reviewPage.chosen.delete(Number(id));
+  html=reviewHTML(v.review,v.reviewPage);
  }else if(op==="archive-review-repair"){
-  const issues=Array.from(document.querySelectorAll("#archiveRestore .review-file:checked"),e=>Number(e.value));
+  const issues=[...v.reviewPage.chosen.keys()];
+  const expected=[...v.reviewPage.chosen.values()];
   if(!issues.length)throw Error("请选择需要恢复的差异文件");
   const plan=await api("restore-reviews/"+encodeURIComponent(id)+"/repair-preview","POST",{Issues:issues});
   if(!valid())return;
-  const expected=issues.map(i=>v.review.Result.Issues[i].Path);
+
   if(!plan.Scope||plan.Review!==id||plan.Copy!==v.review.Run.copy||plan.Origin!==v.review.Run.origin||plan.Destination!==v.review.Run.destination||JSON.stringify(plan.Scope.Paths)!==JSON.stringify(expected))throw Error("复查范围已变化，请重新核对");
   v.plan=plan;html=archivePreviewHTML(plan);
  }else if(op==="archive-filter"){
@@ -265,10 +282,16 @@ async function archiveCommand(op,id=""){
   if(!valid())return;
   v.report=report;watch=active(report.Run)||Boolean(report.NextRetry&&active(report.NextRetry))||report.Reviews?.some(active);
   html=archiveReportHTML(report,v.cursor);
- }else if(op==="archive-export"||op==="archive-check-export"||op==="archive-review-export"){
-  const check=op==="archive-check-export",review=op==="archive-review-export",report=review?v.review:check?v.checked:v.report;
+ }else if(op==="archive-review-export"){
   const a=document.createElement("a");
-  a.download=(review?"restore-review-":check?"archive-check-":"archive-restore-")+report.Run.id+".json";
+  a.href="/api/v1/restore-reviews/"+encodeURIComponent(v.review.Run.id)+"/export";
+  a.download="restore-review-"+v.review.Run.id+".json";
+  a.click();
+  return;
+ }else if(op==="archive-export"||op==="archive-check-export"){
+  const check=op==="archive-check-export",report=check?v.checked:v.report;
+  const a=document.createElement("a");
+  a.download=(check?"archive-check-":"archive-restore-")+report.Run.id+".json";
   a.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:"application/json"}));
   a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
   return;

@@ -1094,3 +1094,24 @@ test("directory review entry requires a published restore and current authorizat
  assert.match(run(`reviewHistoryHTML({state:"succeeded"},[],true)`),/复查恢复目录/);
  assert.doesNotMatch(run(`reviewHistoryHTML({state:"succeeded"},[],false)`),/复查恢复目录/);
 });
+
+test("review paging keeps global indices and flags truncated legacy reports",()=>{
+ const {run}=consoleUI();
+ const html=run(`reviewHTML({Run:{state:"partial"},Stored:100,Truncated:true,Next:"152",Result:{Differences:205,Counts:{missing:200},Issues:[
+ {Index:151,Path:"<file>",Kinds:["missing"],Recoverable:true}]}},{pages:["","101"],query:'"<tag>',chosen:new Map([[151,"<file>"],[4,"<other>"]])})`);
+ assert.match(html,/旧报告仅保存 100 条差异/);
+ assert.match(html,/value="151" checked/);
+ assert.match(html,/已选 2 \/ 100/);
+ assert.match(html,/上一页/);
+ assert.match(html,/下一页/);
+ assert.doesNotMatch(html,/<file>|<other>|<tag>/);
+});
+test("review selection enforces the 100-file limit across pages",()=>{
+ const {run}=consoleUI();
+ run(`globalThis.picks=new Map();for(let i=0;i<100;i++) toggleReviewFile(picks,{Index:i,Path:String(i),Recoverable:true},true)`);
+ assert.equal(run(`toggleReviewFile(picks,{Index:122,Recoverable:true},true)`),false);
+ assert.equal(run(`toggleReviewFile(picks,{Index:1,Recoverable:true},false)`),true);
+ assert.equal(run(`toggleReviewFile(picks,{Index:123,Recoverable:false},true)`),false);
+ assert.equal(run(`toggleReviewFile(picks,{Index:122,Recoverable:true},true)`),true);
+ assert.equal(run("picks.size"),100);
+});

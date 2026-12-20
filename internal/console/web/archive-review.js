@@ -11,24 +11,58 @@ function reviewHistoryHTML(r,reviews,canReview){
   (rows.length?table("最近 20 次复查",["提交时间","状态","阶段","报告"],rows):"");
 }
 
-function reviewHTML({Run:r,Result:x},filter="all"){
+function reviewChoices(chosen){
+ return '<span aria-live="polite">已选 '+chosen.size+' / 100</span>'+
+  (chosen.size?button("archive-review-clear","清空选择")+'<details><summary>核对已选路径</summary><ol class="selected-paths">'+
+   Array.from(chosen,([index,path])=>"<li>"+esc(path)+button("archive-review-remove","移除",index)+"</li>").join("")+"</ol></details>":"");
+}
+
+function toggleReviewFile(chosen,item,checked){
+ if(!item?.Recoverable)return false;
+ if(!checked)chosen.delete(item.Index);
+ else if(chosen.size>=100&&!chosen.has(item.Index))return false;
+ else chosen.set(item.Index,item.Path);
+ return true;
+}
+
+document.addEventListener("change",e=>{
+ if(!e.target.matches?.("#archiveRestore .review-file"))return;
+ const v=archiveView;
+ if(!v?.review?.Result)return;
+ const item=v.review.Result.Issues.find(x=>x.Index===Number(e.target.value));
+ if(!toggleReviewFile(v.reviewPage.chosen,item,e.target.checked)){
+  e.target.checked=false;
+  $("#dialogError").textContent="每次最多选择 100 个普通文件";
+  return;
+ }
+ $("#dialogError").textContent="";
+ $("#reviewChoices").innerHTML=reviewChoices(v.reviewPage.chosen);
+});
+
+function reviewHTML({Run:r,Result:x,Next,Stored,Truncated},{filter="all",query="",pages=[""],chosen=new Map()}={}){
  let body="";
  if(x){
   const rows=[];
   x.Issues.forEach((item,i)=>{
-   if(filter!=="all"&&!item.Kinds.includes(filter))return;
+   const index=item.Index??i;
    rows.push([esc(item.Path),item.Kinds.map(k=>esc(reviewKinds[k]||k)).join("、"),
-    item.Recoverable?'<label><input type="checkbox" class="review-file" value="'+i+'"> 选择</label>':"仅核对"]);
+    item.Recoverable?'<label><input type="checkbox" class="review-file" value="'+index+'"'+(chosen.has(index)?" checked":"")+'> 选择</label>':"仅核对"]);
   });
   body=table("复查结果",["一致 / 预期条目","差异条目（含额外）","跳过链接","内容校验通过"],[
    [esc(x.Matched)+" / "+esc(x.Expected),esc(x.Differences),esc(x.Skipped),esc(x.VerifiedFiles)+" 个文件 · "+size(x.VerifiedBytes)]
   ]);
   if(x.Differences){
-   body+='<div class="pager">'+button("archive-review-filter","全部","all",filter==="all"?"primary":"")+
+   if(Truncated)body+='<p class="alert">旧报告仅保存 '+esc(Stored)+' 条差异，重新复查可生成完整明细。</p>';
+   body+='<div class="pager"><label>相对路径包含<input id="reviewQuery" type="search" value="'+esc(query)+'"></label>'+
+    button("archive-review-search","搜索路径")+button("archive-review-reset","重置筛选")+"</div>"+
+    '<div class="pager">'+button("archive-review-filter","全部","all",filter==="all"?"primary":"")+
     Object.entries(x.Counts).map(([k,n])=>button("archive-review-filter",esc(reviewKinds[k]||k)+" · "+esc(n),k,filter===k?"primary":"")).join("")+"</div>"+
     table("差异明细",["相对路径","差异","重新恢复"],rows,"当前明细中没有该类条目")+
-    '<p class="hint">最多保存 100 条差异明细，分类计数覆盖全部。同一条目可有多种差异。切换分类会清空选择。</p>'+
-    (x.Issues.some(i=>i.Recoverable) ? button("archive-review-repair","预览重新恢复",r.id,"primary") : "");
+    '<div class="pager">'+(pages.length>1?button("archive-review-prev","上一页"):"")+"第 "+pages.length+" 页 · 本页 "+rows.length+" 条"+
+    (Next?button("archive-review-next","下一页",Next):"")+"</div>"+
+    '<p class="hint">分类计数覆盖整份报告，同一路径可能有多种差异。跨页勾选会保留，导出包含全部已保存明细。</p>'+
+    '<div class="pager" id="reviewChoices">'+reviewChoices(chosen)+"</div>"+
+    (chosen.size||x.Issues.some(i=>i.Recoverable) ? button("archive-review-repair","预览重新恢复",r.id,"primary") : "");
   }
  }
  return '<section id="archiveRestore"><h3>隔离目录复查</h3><p>'+esc(r.pool)+" · "+esc(r.origin)+" → "+esc(r.destination)+" / archive-"+esc(r.run)+"</p>"+

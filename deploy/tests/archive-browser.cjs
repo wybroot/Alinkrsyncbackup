@@ -41,6 +41,10 @@ async function main() {
     const src = dir("src"), dest = dir("out");
     fs.writeFileSync(path.join(src, "报告"), "only this file");
     fs.writeFileSync(path.join(src, "不选"), Buffer.alloc(256 * 1024, 42));
+    const series = Array.from({length:105}, (_,i) => "合同_" + String(i).padStart(3,"0"));
+    const seriesDir = path.join(src, "合同目录");
+    fs.mkdirSync(seriesDir);
+    for(const name of series) fs.writeFileSync(path.join(seriesDir,name), name);
     cli(args("init", "-pool", file("primary")));
     cli(args("user", "-name", "boss", "-role", "admin", "-scope", "*"), password + "\n");
     const sources = config("sources.json", { web: { Local: src } });
@@ -220,9 +224,46 @@ async function main() {
     await page.locator('#detail [data-do="archive-filter"][data-id="differences"].primary').waitFor();
     assert.equal(await page.locator("#detail tbody tr").count(), 1);
     assert.equal(await row(child.id).count(), 1);
+    // Restore a separate directory and remove all 105 files in the disposable copy.
+    const mirror = "archive-points/" + report.Run.copy;
+    const plan = await request(mirror + "/selection", { Target: "safe", Paths: ["合同目录"] });
+    const bulk = await request(mirror + "/apply", { Token: plan.Token });
+    await waitUntil(async () => (await request("archive-restores/" + bulk.id)).Run.state === "succeeded", "bulk restore");
+    const bulkDir = path.join(dest, "archive-" + bulk.id, "合同目录");
+    for(const name of series) fs.unlinkSync(path.join(bulkDir,name));
+    await page.locator('[data-do="archive-filter"][data-id="all"]').click();
+    await action("archive-report", row(bulk.id)).click();
+    await action("archive-review-start").click();
+    await page.getByRole("button", {name:"缺失 · 105"}).click();
+    await page.locator('[data-do="archive-review-filter"][data-id="missing"].primary').waitFor();
+    await row(series[0]).getByRole("checkbox").check();
+    await action("archive-review-next").click();
+    await row(series[104]).getByRole("checkbox").check();
+    await action("archive-review-prev").click();
+    await row(series[0]).getByRole("checkbox").waitFor();
+    assert.equal(await row(series[0]).getByRole("checkbox").isChecked(),true);
+    await page.locator("#reviewQuery").fill("合同_103");
+    await action("archive-review-search").click();
+    await row(series[103]).getByRole("checkbox").waitFor();
+    await page.getByText("已选 2 / 100", {exact:true}).waitFor();
+    const bulkDownload = page.waitForEvent("download");
+    await action("archive-review-export").click();
+    const exported = JSON.parse(fs.readFileSync(await (await bulkDownload).path(),"utf8"));
+    assert.equal(exported.Result.Issues.length, exported.Result.Differences);
+    assert.equal(exported.Result.Counts.missing, 105);
+    assert.deepEqual(exported.Result.Issues.map(i=>i.Index),Array.from({length:exported.Stored},(_,i)=>i));
+    await action("archive-review-repair").click();
+    await action("archive-apply").click();
+    await page.getByText(/读回通过 2 个文件/).waitFor();
+    const selected = (await request("archive-restores")).Items[0];
+    const recovered = path.join(dest, "archive-" + selected.id, "合同目录");
+    assert.deepEqual(fs.readdirSync(recovered).sort(), [series[0],series[104]]);
+    for(const name of [series[0],series[104]])assert.equal(fs.readFileSync(path.join(recovered,name),"utf8"),name);
+    assert.deepEqual(fs.readdirSync(bulkDir),[]);
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ chromium: browser.version(), original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
+      exportedIssues: exported.Stored, crossPageFiles: 2,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,
       stop: stopped.Run.state, retryAfterStop: child.state, otherFilesRestored: 0, pageErrors: errors.length }));
   } catch (error) {

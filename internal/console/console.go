@@ -79,6 +79,7 @@ func openDB(state string) (*catalog.DB, error) {
 			`CREATE TABLE IF NOT EXISTS replica_restores(id TEXT PRIMARY KEY,copy INTEGER NOT NULL REFERENCES copies(id),actor TEXT NOT NULL,revision TEXT NOT NULL,destination TEXT NOT NULL,binding TEXT NOT NULL,created INTEGER NOT NULL,state TEXT NOT NULL,phase TEXT NOT NULL,ended INTEGER,restored INTEGER DEFAULT 0,warnings INTEGER DEFAULT 0)`,
 			`CREATE TABLE IF NOT EXISTS restore_locations(run TEXT PRIMARY KEY REFERENCES replica_restores(id) ON DELETE CASCADE,binding TEXT NOT NULL)`,
 			`CREATE TABLE IF NOT EXISTS restore_reviews(id TEXT PRIMARY KEY,run TEXT NOT NULL REFERENCES replica_restores(id) ON DELETE CASCADE,revision TEXT NOT NULL,state TEXT NOT NULL,created INTEGER NOT NULL,ended INTEGER,phase TEXT NOT NULL,body TEXT NOT NULL DEFAULT '')`,
+			`CREATE TABLE IF NOT EXISTS restore_review_issues(review TEXT NOT NULL REFERENCES restore_reviews(id) ON DELETE CASCADE,seq INTEGER NOT NULL,path TEXT NOT NULL,kinds TEXT NOT NULL,recoverable INTEGER NOT NULL,PRIMARY KEY(review,seq)) WITHOUT ROWID`,
 			`CREATE TABLE IF NOT EXISTS restore_repairs(run TEXT PRIMARY KEY REFERENCES replica_restores(id) ON DELETE CASCADE,review TEXT NOT NULL REFERENCES restore_reviews(id))`,
 			"CREATE UNIQUE INDEX IF NOT EXISTS restore_review_active ON restore_reviews(run) WHERE state IN ('queued','running','canceling')",
 			"CREATE INDEX IF NOT EXISTS restore_review_history ON restore_reviews(run,created)",
@@ -308,6 +309,9 @@ func Open(ctx context.Context, state, path string, store *backup.Store) (*Consol
 			return e
 		}
 		if e = db.Exec("UPDATE archive_checks SET state='interrupted',phase='服务中断，保留已完成明细',ended=unixepoch() WHERE state IN ('running','canceling')"); e != nil {
+			return e
+		}
+		if e = db.Exec("DELETE FROM restore_review_issues WHERE review IN (SELECT id FROM restore_reviews WHERE state IN ('running','canceling'))"); e != nil {
 			return e
 		}
 		if e = db.Exec("UPDATE restore_reviews SET state='interrupted',phase='服务中断，请重新复查',ended=unixepoch() WHERE state IN ('running','canceling')"); e != nil {

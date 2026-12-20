@@ -52,11 +52,18 @@ func (c *Console) archiveFiles(r *http.Request, s session, id string, in action)
 		paths := make([]string, 0, len(in.Issues))
 		seen := map[int]bool{}
 		for _, idx := range in.Issues {
-			if idx < 0 || idx >= len(report.Result.Issues) || seen[idx] || !report.Result.Issues[idx].Recoverable {
+			if idx < 0 || idx >= report.Stored || seen[idx] {
 				return nil, problem("差异条目不可恢复")
 			}
 			seen[idx] = true
-			paths = append(paths, report.Result.Issues[idx].Path)
+			items, e := c.reviewIssues(report, idx, 1, "", "")
+			if e != nil {
+				return nil, e
+			}
+			if len(items) != 1 || items[0].Index != idx || !items[0].Recoverable {
+				return nil, problem("差异条目不可恢复")
+			}
+			paths = append(paths, items[0].Path)
 		}
 		in.Paths, e = json.Marshal(paths)
 		if e != nil {

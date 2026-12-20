@@ -63,8 +63,11 @@ func (c *Console) startReview(s session, id string) (record, error) {
 }
 
 type reviewReport struct {
-	Run    record
-	Result *backup.RestoreReview
+	Next      string `json:",omitempty"`
+	Truncated bool   `json:",omitempty"`
+	Stored    int
+	Run       record
+	Result    *backup.RestoreReview
 }
 
 func (c *Console) reviewReport(s session, key string) (reviewReport, error) {
@@ -87,6 +90,16 @@ func (c *Console) reviewReport(s session, key string) (reviewReport, error) {
 	delete(out.Run, "body")
 	if raw != "" && json.Unmarshal([]byte(raw), &out.Result) != nil {
 		return out, problem("复查明细异常")
+	}
+	if x := out.Result; x != nil {
+		out.Stored = x.Differences
+		if !x.Indexed {
+			out.Stored = len(x.Issues)
+			out.Truncated = out.Stored < x.Differences
+			for i := range x.Issues {
+				x.Issues[i].Index = i
+			}
+		}
 	}
 	return out, nil
 }
@@ -143,6 +156,11 @@ func (c *Console) reviewOne(parent context.Context) (bool, error) {
 	}
 	finish := func(state, phase, body string) error {
 		return c.db.Transaction(func() error {
+			if body == "" {
+				if e := c.db.Exec("DELETE FROM restore_review_issues WHERE review=?", key); e != nil {
+					return e
+				}
+			}
 			if e := c.db.Exec("UPDATE restore_reviews SET state=?,phase=?,body=?,ended=unixepoch() WHERE id=?", state, phase, body, key); e != nil {
 				return e
 			}
@@ -192,6 +210,13 @@ func (c *Console) reviewOne(parent context.Context) (bool, error) {
 		if progressErr != nil {
 			cancel()
 		}
+	}, func(batch []backup.ReviewIssue) error {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return c.saveIssues(key, batch)
 	})
 	c.mu.Lock()
 	defer c.mu.Unlock()
