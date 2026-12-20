@@ -48,6 +48,7 @@ func decodeLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) b
 type action struct {
 	Path, Before           string
 	Issues                 []int
+	Limit                  int
 	Base, Filter           string
 	Paths                  json.RawMessage
 	Recursive              bool
@@ -102,7 +103,7 @@ func (c *Console) Handler() http.Handler {
 		"GET /api/v1/archive-points", "POST /api/v1/archive-points/{id}/preview", "POST /api/v1/archive-points/{id}/apply",
 		"POST /api/v1/archive-points/{id}/check-preview", "POST /api/v1/archive-points/{id}/check-apply",
 		"POST /api/v1/archive-checks/{id}/retry-preview", "GET /api/v1/archive-checks", "GET /api/v1/archive-checks/{id}", "POST /api/v1/archive-checks/{id}/cancel",
-		"POST /api/v1/archive-restores/{id}/retry-preview", "POST /api/v1/archive-restores/{id}/reviews", "POST /api/v1/restore-reviews/{id}/repair-preview", "GET /api/v1/restore-reviews/{id}", "GET /api/v1/restore-reviews/{id}/export", "GET /api/v1/restore-reviews/{id}/selection", "POST /api/v1/restore-reviews/{id}/cancel",
+		"POST /api/v1/archive-restores/{id}/retry-preview", "POST /api/v1/archive-restores/{id}/reviews", "POST /api/v1/restore-reviews/{id}/next-preview", "POST /api/v1/restore-reviews/{id}/repair-preview", "GET /api/v1/restore-reviews/{id}", "GET /api/v1/restore-reviews/{id}/export", "GET /api/v1/restore-reviews/{id}/selection", "POST /api/v1/restore-reviews/{id}/cancel",
 		"GET /api/v1/archive-restores", "POST /api/v1/archive-restores/{id}/cancel", "POST /api/v1/archive-restores/{id}/stop",
 		"GET /api/v1/replicas/{id}/coverage", "POST /api/v1/replicas/{id}/backfills/preview", "POST /api/v1/replicas/{id}/backfills/apply",
 		"GET /api/v1/replicas/{id}/backfills", "GET /api/v1/backfills/{id}", "POST /api/v1/backfills/{id}/retry",
@@ -178,7 +179,7 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		out, err = c.archivePoints(s, r.URL.Query().Get("before"), r.URL.Query().Get("q"))
 	case "GET /api/v1/archive-points/{id}/alternatives":
 		out, err = c.archiveAlternatives(s, id)
-	case "POST /api/v1/restore-reviews/{id}/repair-preview", "POST /api/v1/archive-restores/{id}/retry-preview", "POST /api/v1/archive-points/{id}/alternative-preview", "POST /api/v1/archive-points/{id}/alternative-check":
+	case "POST /api/v1/restore-reviews/{id}/next-preview", "POST /api/v1/restore-reviews/{id}/repair-preview", "POST /api/v1/archive-restores/{id}/retry-preview", "POST /api/v1/archive-points/{id}/alternative-preview", "POST /api/v1/archive-points/{id}/alternative-check":
 		out, err = c.archiveFiles(r, s, id, in)
 	case "GET /api/v1/archive-points/{id}/bases":
 		out, err = c.archiveBases(s, id, r.URL.Query().Get("target"), r.URL.Query().Get("before"))

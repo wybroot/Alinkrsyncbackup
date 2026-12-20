@@ -49,6 +49,7 @@ function archivePreviewHTML(p){
   (p.WarningSince?'<p class="alert">此副本存在文件读回失败记录。建议优先选择其他已复核版本。继续隔离恢复时，涉及异常分卷的文件可能无法恢复。</p>'+readbackWarning(p.WarningSince):"")+
   (p.Reference?"<p>原副本 #"+esc(p.Reference)+" · 本次从副本 #"+esc(p.Copy)+" 恢复</p>":"")+
   (p.RetryOf?"<p>重试原任务 archive-"+esc(p.RetryOf)+"，沿用原恢复范围。</p>":"")+
+  (p.Batch?"<p>待恢复 "+p.Batch.Pending+" 个文件，本批 "+p.Scope.Files+" 个，成功后预计剩余 "+(p.Batch.Pending-p.Scope.Files)+" 个。</p>":"")+
   (p.Review?"<p>仅恢复所选差异文件到新目录，保留原目录全部内容。</p>":"")+
   archiveScopeHTML(p.Scope)+archiveBudgetHTML(p.Budget)+
   '<p>隔离目标 · '+esc(p.Destination)+"<small>新目录 archive-"+esc(p.ID)+"</small></p>"+
@@ -234,18 +235,22 @@ async function archiveCommand(op,id=""){
   }finally{v.writing=false}
   if(!valid())return;
   return archiveCommand("archive-review-show",start?result.id:id);
- }else if(["archive-review-show","archive-review-filter","archive-review-search","archive-review-reset","archive-review-next","archive-review-prev"].includes(op)){
+ }else if(["archive-review-show","archive-review-pending","archive-review-filter","archive-review-search","archive-review-reset","archive-review-next","archive-review-prev"].includes(op)){
   const key=op==="archive-review-show"?id:v.review.Run.id;
   const page=v.review?.Run.id===key?{...v.reviewPage,pages:[...v.reviewPage.pages]}:{filter:"all",query:"",pages:[""],chosen:new Map()};
+  if(op==="archive-review-pending"){
+   page.pages=[""];page.pending=!page.pending;
+  }
   if(op==="archive-review-next")page.pages.push(id);
   if(op==="archive-review-prev"&&page.pages.length>1)page.pages.pop();
   if(op==="archive-review-search"||op==="archive-review-filter"||op==="archive-review-reset"){
    page.pages=[""];
    page.query=op==="archive-review-reset"?"":$("#reviewQuery").value;
    if(op==="archive-review-filter")page.filter=id;
-   if(op==="archive-review-reset")page.filter="all";
+   if(op==="archive-review-reset"){page.filter="all";page.pending=false}
   }
   const params=new URLSearchParams();
+  if(page.pending)params.set("pending","1");
   if(page.filter!=="all")params.set("kind",page.filter);
   if(page.query)params.set("q",page.query);
   if(page.pages.at(-1))params.set("from",page.pages.at(-1));
@@ -270,6 +275,18 @@ async function archiveCommand(op,id=""){
   if(op==="archive-review-clear")v.reviewPage.chosen.clear();
   else v.reviewPage.chosen.delete(Number(id));
   html=reviewHTML(v.review,v.reviewPage);
+ }else if(op==="archive-review-batch"){
+  const page=v.reviewPage;
+  if($("#reviewQuery").value!==page.query)throw Error("请先搜索路径，确认筛选范围");
+  const limit=Number($("#reviewLimit").value);
+  if(!Number.isInteger(limit)||limit<1||limit>1000)throw Error("每批文件数应为 1 至 1000 的整数");
+  if(page.chosen.size&&!confirm("下一批会按当前筛选自动选择待恢复文件，保留手动勾选供稍后使用。继续预览？"))return;
+  const plan=await api("restore-reviews/"+encodeURIComponent(id)+"/next-preview","POST",{Limit:limit,Filter:page.filter,Query:page.query});
+  if(!valid())return;
+  if(!plan.Batch||plan.Batch.Limit!==limit||plan.Review!==id||plan.Copy!==v.review.Run.copy||plan.Origin!==v.review.Run.origin||plan.Destination!==v.review.Run.destination||
+    !plan.Scope?.Paths.length||plan.Scope.Files!==plan.Scope.Paths.length||plan.Scope.Files>limit)throw Error("复查范围已变化，请刷新进度");
+  page.limit=limit;
+  v.plan=plan;html=archivePreviewHTML(plan);
  }else if(op==="archive-review-repair"){
   const issues=[...v.reviewPage.chosen.keys()];
   const expected=[...v.reviewPage.chosen.values()];
@@ -418,6 +435,7 @@ async function archiveCommand(op,id=""){
   $("#detail").innerHTML="<p>"+(apply?"副本恢复已入队":"已取消排队")+"</p>"+button("archive-history","查看记录");
   if(apply){
    const retry=v.plan.RetryOf||v.plan.Review;
+   if(v.plan.Review&&v.reviewPage?.pending)v.reviewPage.pages=[""];
    v.plan=null;
    if(retry)return archiveCommand("archive-report",result.id);
    v.historyFilter="all";

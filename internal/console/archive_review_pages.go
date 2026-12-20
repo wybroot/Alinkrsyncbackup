@@ -99,7 +99,24 @@ func (c *Console) reviewPage(s session, key string, q url.Values) (reviewReport,
 	if out.Result == nil {
 		return out, nil
 	}
-	items, err := c.reviewIssues(out, from, reviewPageSize+1, kind, query)
+	if out.Result.Indexed && out.Run["state"] == "partial" {
+		out.Coverage, err = c.repairCounts(s, key, kind, query)
+		if err != nil {
+			return out, err
+		}
+	}
+	var items []backup.ReviewIssue
+	switch q.Get("pending") {
+	case "1":
+		if out.Coverage == nil {
+			return out, problem("当前报告无法检查待恢复文件")
+		}
+		items, err = c.pendingIssues(s, key, kind, query, from, reviewPageSize+1)
+	case "", "0":
+		items, err = c.reviewIssues(out, from, reviewPageSize+1, kind, query)
+	default:
+		return out, problem("请选择有效的恢复进度筛选")
+	}
 	if err != nil {
 		return out, err
 	}
@@ -107,10 +124,10 @@ func (c *Console) reviewPage(s session, key string, q url.Values) (reviewReport,
 		out.Next = strconv.Itoa(items[reviewPageSize].Index)
 		items = items[:reviewPageSize]
 	}
-	out.Repairs, err = c.records("id created ended state phase restored destination pool", `SELECT z.id,z.created,z.ended,z.state,z.phase,z.restored,z.destination,r.target
- FROM restore_repairs a JOIN replica_restores z ON z.id=a.run JOIN copies c ON c.id=z.copy
+	out.Repairs, err = c.records("id created ended state phase restored destination pool", repairChain+`SELECT z.id,z.created,z.ended,z.state,z.phase,z.restored,z.destination,r.target
+ FROM chain a JOIN replica_restores z ON z.id=a.run JOIN copies c ON c.id=z.copy
  JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
- WHERE a.review=? AND z.actor=? AND (?='*' OR p.host=?) ORDER BY z.rowid DESC LIMIT 20`, key, s.Name, s.Scope, s.Scope)
+ WHERE z.actor=?2 AND (?3='*' OR p.host=?3) ORDER BY z.rowid DESC LIMIT 20`, key, s.Name, s.Scope)
 	if err != nil {
 		return out, err
 	}

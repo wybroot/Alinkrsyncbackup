@@ -66,7 +66,8 @@ func (c *Console) archiveReport(s session, id string) (*archiveReportData, error
 	if s.Role != "admin" && s.Role != "restorer" {
 		return nil, problem("无恢复权限")
 	}
-	rows, err := c.records("id name origin pool destination created ended state phase restored warnings scope report copy reference retryOf review", `SELECT z.id,p.name,c.origin,r.target,z.destination,z.created,z.ended,z.state,z.phase,z.restored,z.warnings,d.scope,d.report,z.copy,(SELECT reference FROM replica_restore_sources WHERE run=z.id),(SELECT parent FROM replica_restore_retries WHERE run=z.id),(SELECT review FROM restore_repairs WHERE run=z.id)
+	rows, err := c.records("id name origin pool destination created ended state phase restored warnings scope report copy reference retryOf review", `SELECT z.id,p.name,c.origin,r.target,z.destination,z.created,z.ended,z.state,z.phase,z.restored,z.warnings,d.scope,d.report,z.copy,(SELECT reference FROM replica_restore_sources WHERE run=z.id),(SELECT parent FROM replica_restore_retries WHERE run=z.id),(WITH RECURSIVE lineage(id) AS (SELECT z.id UNION SELECT t.parent FROM replica_restore_retries t JOIN lineage l ON t.run=l.id)
+ SELECT a.review FROM restore_repairs a JOIN lineage l ON a.run=l.id LIMIT 1)
  FROM replica_restores z JOIN copies c ON z.copy=c.id JOIN replicas r ON r.id=c.replica JOIN plans p ON r.job=p.id
  LEFT JOIN replica_restore_details d ON d.run=z.id
  WHERE z.id=? AND z.actor=? AND (?='*' OR p.host=?)`, id, s.Name, s.Scope, s.Scope)

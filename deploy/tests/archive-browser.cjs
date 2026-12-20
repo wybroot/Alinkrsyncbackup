@@ -270,6 +270,23 @@ async function main() {
     await page.getByText("已选 100 / 1000", {exact:true}).waitFor();
     await action("archive-review-page-remove").click();
     await page.getByText("已选 0 / 1000", {exact:true}).waitFor();
+    // Two paths have already been published in an earlier manual recovery.
+    await action("archive-review-pending").click();
+    await page.getByRole("button", {name:"显示全部差异"}).waitFor();
+    assert.equal(await row(series[0]).count(),0);
+    await page.locator("#reviewLimit").fill("3");
+    await action("archive-review-batch").click();
+    await page.getByText(/待恢复 103 个文件，本批 3 个，成功后预计剩余 100 个/).waitFor();
+    await action("archive-apply").click();
+    await page.getByText(/读回通过 3 个文件/).waitFor();
+    const nextBatch=(await request("archive-restores")).Items[0];
+    const nextDir=path.join(dest,"archive-"+nextBatch.id,"合同目录");
+    assert.deepEqual(fs.readdirSync(nextDir).sort(),series.slice(1,4));
+    await page.getByRole("button", { name:"来源复查报告" }).click();
+    await page.getByRole("button", {name:"显示全部差异"}).waitFor();
+    assert.equal(await row(series[1]).count(),0);
+    assert.equal((await request("restore-reviews/"+exported.Run.id)).Coverage.Pending,100);
+    await action("archive-review-pending").click();
     await action("archive-review-add-all").click();
     await page.getByText("已选 105 / 1000", {exact:true}).waitFor();
     await action("archive-review-repair").click();
@@ -283,13 +300,17 @@ async function main() {
     assert.deepEqual(fs.readdirSync(bulkDir),[]);
     await page.getByRole("button", { name:"来源复查报告" }).click();
     await page.getByRole("button", {name:"查看恢复结果"}).nth(1).waitFor();
+    assert.equal(await action("archive-review-batch").count(),0);
+    const complete=(await request("restore-reviews/"+exported.Run.id)).Coverage;
+    assert.equal(complete.Completed,105);
+    assert.equal(complete.Pending,0);
     await row(batch.id).getByRole("button",{name:"查看恢复结果"}).click();
     await action("archive-review-start").click();
     await page.getByText(/所选条目复查通过/).waitFor();
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ chromium: browser.version(), original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
-      exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded",
+      exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", nextBatchFiles: 3, pending: complete.Pending,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,
       stop: stopped.Run.state, retryAfterStop: child.state, otherFilesRestored: 0, pageErrors: errors.length }));
   } catch (error) {

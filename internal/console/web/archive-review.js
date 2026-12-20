@@ -20,9 +20,20 @@ function addReviewFiles(chosen,files){
  return merged;
 }
 
+function reviewCoverageHTML(c,pending,id,limit){
+ if(!c)return "";
+ return table("当前筛选范围的恢复进度",["可恢复文件","恢复成功","已发布有提示","排队或执行中","待恢复"],[
+  [c.Total,c.Completed,c.Partial,c.Active,c.Pending].map(esc)
+ ])+'<div class="pager">'+button("archive-review-pending",pending?"显示全部差异":"仅看待恢复文件")+
+ button("archive-review-show","刷新进度",id)+
+ (c.Pending?'<label>每批文件数<input type="number" min="1" max="1000" id="reviewLimit" value="'+esc(limit)+'"></label>'+
+ button("archive-review-batch","预览下一批",id,"primary"):"")+
+ '</div><p class="hint">进度按本报告关联的恢复和重试记录去重。下一批按当前筛选自动选择待恢复文件，与手动勾选分开。每批写入独立目录。</p>';
+}
+
 function reviewRepairsHTML(repairs){
  if(!repairs?.length)return "";
- return table("从本报告提交的最近 20 次恢复",["提交时间","来源池 / 隔离目标","状态和进度","结果"],repairs.map(r=>[
+ return table("关联的最近 20 次恢复和重试",["提交时间","来源池 / 隔离目标","状态和进度","结果"],repairs.map(r=>[
   when(r.created),esc(r.pool)+" → "+esc(r.destination)+"<small>archive-"+esc(r.id)+"</small>",
   badge(r.state)+" "+progress(r),button("archive-report","查看恢复结果",r.id)
  ]));
@@ -56,7 +67,7 @@ document.addEventListener("change",e=>{
  $("#reviewChoices").innerHTML=reviewChoices(v.reviewPage.chosen);
 });
 
-function reviewHTML({Run:r,Result:x,Next,Stored,Truncated,Repairs},{filter="all",query="",pages=[""],chosen=new Map()}={}){
+function reviewHTML({Run:r,Result:x,Next,Stored,Truncated,Repairs,Coverage},{filter="all",query="",pending=false,limit=1000,pages=[""],chosen=new Map()}={}){
  let body="";
  if(x){
   const rows=[];
@@ -74,9 +85,10 @@ function reviewHTML({Run:r,Result:x,Next,Stored,Truncated,Repairs},{filter="all"
     button("archive-review-search","搜索路径")+button("archive-review-reset","重置筛选")+"</div>"+
     '<div class="pager">'+button("archive-review-filter","全部","all",filter==="all"?"primary":"")+
     Object.entries(x.Counts).map(([k,n])=>button("archive-review-filter",esc(reviewKinds[k]||k)+" · "+esc(n),k,filter===k?"primary":"")).join("")+"</div>"+
+    reviewCoverageHTML(Coverage,pending,r.id,limit)+
     '<div class="pager">'+(x.Issues.some(i=>i.Recoverable)?button("archive-review-page-add","选中本页文件")+button("archive-review-page-remove","取消本页选择"):"")+
-    (Truncated?"":button("archive-review-add-all","选中全部匹配文件"))+"</div>"+
-    table("差异明细",["相对路径","差异","重新恢复"],rows,"当前明细中没有该类条目")+
+    (Truncated||pending?"":button("archive-review-add-all","选中全部匹配文件"))+"</div>"+
+    table(pending?"待恢复文件":"差异明细",["相对路径","差异","重新恢复"],rows,"当前明细中没有该类条目")+
     '<div class="pager">'+(pages.length>1?button("archive-review-prev","上一页"):"")+"第 "+pages.length+" 页 · 本页 "+rows.length+" 条"+
     (Next?button("archive-review-next","下一页",Next):"")+"</div>"+
     '<p class="hint">批量选择只加入可恢复的普通文件，保留已有选择并去重。分类计数和导出覆盖整份报告。</p>'+

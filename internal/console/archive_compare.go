@@ -38,16 +38,26 @@ func (c *Console) archiveBases(s session, id, dest, before string) (any, error) 
 func (c *Console) archiveFiles(r *http.Request, s session, id string, in action) (any, error) {
 	op := path.Base(r.Pattern)
 	var retryID, retryStamp, reviewID string
-	if op == "repair-preview" {
+	var batch *repairBatch
+	if op == "next-preview" || op == "repair-preview" {
 		report, e := c.reviewReport(s, id)
 		if e != nil {
 			return nil, e
 		}
-		if report.Result == nil || report.Run["state"] != "partial" || len(in.Issues) == 0 || len(in.Issues) > backup.MaxRepairFiles || in.Paths != nil || in.Target != "" || in.Copy != "" {
+		if report.Result == nil || report.Run["state"] != "partial" || in.Paths != nil || in.Target != "" || in.Copy != "" {
 			return nil, problem("请选择复查报告中的普通文件")
 		}
 		if _, e = c.reviewSource(s, report.Run["run"]); e != nil {
 			return nil, e
+		}
+		if op == "next-preview" {
+			if !report.Result.Indexed || report.Truncated {
+				return nil, problem("请重新复查后使用分批恢复")
+			}
+			batch, in.Issues, e = c.nextRepair(s, id, in)
+			if e != nil {
+				return nil, e
+			}
 		}
 		paths, e := c.repairPaths(report, in.Issues)
 		if e != nil {
@@ -204,6 +214,10 @@ func (c *Console) archiveFiles(r *http.Request, s session, id string, in action)
 		return nil, err
 	}
 	source.Review = reviewID
+	source.Batch = batch
+	if err := c.validateRepairBatch(current, source); err != nil {
+		return nil, err
+	}
 	source.Budget = &budget
 	return c.rememberArchive(current, source), nil
 }

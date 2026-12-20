@@ -11,8 +11,9 @@ import (
 )
 
 type archivePreview struct {
-	Review                                                          string `json:",omitempty"`
-	RetryOf                                                         string `json:",omitempty"`
+	Batch                                                           *repairBatch `json:",omitempty"`
+	Review                                                          string       `json:",omitempty"`
+	RetryOf                                                         string       `json:",omitempty"`
 	retryStamp                                                      string
 	Reference                                                       string `json:",omitempty"`
 	replica                                                         string
@@ -155,6 +156,9 @@ func (c *Console) enqueueArchive(s session, copyID, key string) (record, error) 
 		if e := c.validateAlternative(s, p.Reference, live); e != nil {
 			return nil, e
 		}
+	}
+	if err := c.validateRepairBatch(s, p); err != nil {
+		return nil, err
 	}
 	if err := c.validateRetry(s, p); err != nil {
 		return nil, err

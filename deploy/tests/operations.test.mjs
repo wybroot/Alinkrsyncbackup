@@ -1130,3 +1130,22 @@ test("review repair history escapes labels and incomplete reports disable select
  assert.match(html,/选中本页文件/);
  assert.doesNotMatch(html,/选中全部匹配文件|<bad>|<x>/);
 });
+
+test("pending files and repair history distinguish partial publication from unfinished paths",()=>{
+ const {run}=consoleUI();
+ const html=run(`reviewHTML({Run:{state:"partial"},Coverage:{Total:20,Completed:5,Partial:3,Active:2,Pending:10},Result:{Differences:20,Issues:[],Counts:{missing:20}}},{pending:true,limit:7})`);
+ assert.match(html,/已发布有提示/);
+ assert.match(html,/预览下一批/);
+ assert.match(html,/value="7"/);
+ assert.match(html,/显示全部差异/);
+ assert.doesNotMatch(html,/选中全部匹配文件/);
+ const done=run(`reviewCoverageHTML({Total:20,Completed:20,Partial:0,Active:0,Pending:0},false,"id",1000)`);
+ assert.doesNotMatch(done,/预览下一批/);
+ assert.equal(run("reviewCoverageHTML(null,false,'',1)"),"");
+});
+test("next preview reports the remaining number of files",()=>{
+ const {run}=consoleUI();
+ const html=run(`archivePreviewHTML({Review:"id",Batch:{Pending:1005,Limit:1000},Scope:{Paths:["file"],Files:1000,Entries:1000,Bytes:5000}})`);
+ assert.match(html,/待恢复 1005 个文件，本批 1000 个，成功后预计剩余 5 个/);
+ assert.match(html,/返回复查报告/);
+});
