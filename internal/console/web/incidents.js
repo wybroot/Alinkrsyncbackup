@@ -37,6 +37,7 @@ function incidentReadbackHTML(i,r,older){
   else if(r.busy==="1")action="副本有读回、恢复或清理任务，请稍后刷新。";
   else if(r.state==="queued"||r.state==="running")action="整版复核"+esc(labels[r.state])+"。";
   action+=button("incident-reload","刷新状态",i.id);
+  if(data?.destinations?.some(d=>d.type==="隔离目录"))action+=button("incident-alternatives","查找同版本副本",r.copy);
  }
  const status=open&&r.state==="succeeded"?"待整版复核":badge(r.state);
  return '<h3>关联副本 #'+esc(r.copy)+'</h3>'+
@@ -95,6 +96,19 @@ async function openIncident(id,before=""){
 
 async function incidentCommand(op,id){
  if(op==="incident-detail")return openIncident(id);
+ if(op==="incident-alternatives"){
+  if(!dialog.open||data?.me.Role!=="admin")return;
+  if($("#incidentNote")?.elements.Reason?.value?.trim()&&!confirm("切换将丢弃未保存的备注，继续吗？"))return;
+  const prior=$("#detail").firstChild,startPage=page,csrf=data.me.CSRF;
+  const list=await api("archive-points/"+encodeURIComponent(id)+"/alternatives");
+  if(!dialog.open||prior!==$("#detail").firstChild||page!==startPage||data?.me.CSRF!==csrf)return;
+  stopArchiveView();
+  archiveView={csrf,incidentPage:page,seq:0,q:"",alternatives:{list,paths:[]}};
+  $("#detail").innerHTML=alternativeHTML(archiveView.alternatives);
+  $("#dialogError").textContent="";
+  dialog.scrollTop=0;
+  return;
+ }
  if(op==="incident-recheck"||op==="incident-reload"){
   if(!dialog.open||data?.me.Role!=="admin")return;
   const [number,Token]=id.split("/");

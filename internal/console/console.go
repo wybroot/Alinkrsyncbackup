@@ -75,6 +75,7 @@ func openDB(state string) (*catalog.DB, error) {
 			`CREATE TABLE IF NOT EXISTS archive_check_retries(run TEXT PRIMARY KEY REFERENCES archive_checks(id) ON DELETE CASCADE,parent TEXT NOT NULL REFERENCES archive_checks(id))`,
 			`CREATE TABLE IF NOT EXISTS archive_check_stats(run TEXT PRIMARY KEY REFERENCES archive_checks(id) ON DELETE CASCADE,logical INTEGER NOT NULL,parts INTEGER NOT NULL,planned INTEGER NOT NULL,dirs INTEGER NOT NULL,links INTEGER NOT NULL,read_parts INTEGER NOT NULL DEFAULT 0,read_bytes INTEGER NOT NULL DEFAULT 0)`,
 			`CREATE TABLE IF NOT EXISTS replica_restores(id TEXT PRIMARY KEY,copy INTEGER NOT NULL REFERENCES copies(id),actor TEXT NOT NULL,revision TEXT NOT NULL,destination TEXT NOT NULL,binding TEXT NOT NULL,created INTEGER NOT NULL,state TEXT NOT NULL,phase TEXT NOT NULL,ended INTEGER,restored INTEGER DEFAULT 0,warnings INTEGER DEFAULT 0)`,
+			`CREATE TABLE IF NOT EXISTS replica_restore_sources(run TEXT PRIMARY KEY REFERENCES replica_restores(id) ON DELETE CASCADE,reference INTEGER NOT NULL REFERENCES copies(id))`,
 			`CREATE TABLE IF NOT EXISTS replica_restore_details(run TEXT PRIMARY KEY REFERENCES replica_restores(id) ON DELETE CASCADE,scope TEXT NOT NULL,report TEXT NOT NULL DEFAULT '')`,
 			"CREATE UNIQUE INDEX IF NOT EXISTS replica_restore_active ON replica_restores(copy) WHERE state IN ('queued','running')",
 			"CREATE INDEX IF NOT EXISTS replica_restore_history ON replica_restores(actor,created)",

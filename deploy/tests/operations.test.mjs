@@ -1006,3 +1006,25 @@ test("path history preserves the full-copy warning after a successful file read"
  assert.match(html,/待整版复核/);
  assert.match(html,/读回通过/);
 });
+
+test("same version choices restrict busy and warned pools and preserve paths",()=>{
+ const {run}=consoleUI();
+ const html=run(`alternativeHTML({list:{Copy:"1",Pool:"<pool>",Origin:"<id>",Destinations:["a","b"],Items:[
+ {id:"2",pool:"mirror",busy:"0"},{id:"3",pool:"busy",busy:"1"},{id:"4",pool:"bad",warningSince:"12345"}
+ ]},paths:["<dir>/file"],dest:"b"})`);
+ assert.match(html,/预览所选路径/);
+ assert.equal(html.match(/archive-alt-preview/g).length,1);
+ assert.match(html,/已有恢复任务/);
+ assert.match(html,/待整版复核/);
+ assert.match(html,/value="b" selected/);
+ assert.match(html,/&lt;dir&gt;/);
+ assert.doesNotMatch(html,/<pool>|<id>|<dir>|整版预览/);
+});
+test("alternative recovery receipts identify requested and used copies",()=>{
+ const {run}=consoleUI();
+ const html=run(`archiveReportHTML({Run:{state:"succeeded",reference:"1",copy:"2",pool:"<other>"}},"")`);
+ assert.match(html,/原副本 #1 · 实际恢复副本 #2/);
+ assert.doesNotMatch(html,/<other>/);
+ const empty=run(`alternativeHTML({list:{Items:[],Destinations:["x"]},paths:[]})`);
+ assert.match(empty,/未找到符合条件的同版本副本/);
+});

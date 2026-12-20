@@ -15,7 +15,7 @@ function readbackWarning(since){
 function archiveListHTML(v,q,before){
  const rows=v.Items.map(r=>[
   esc(r.name)+"<small>"+esc(r.pool)+"</small>",when(r.time)+"<small>"+esc(r.origin)+"</small>",
-  size(r.bytes),when(r.checked)+readbackWarning(r.warningSince),r.busy==="1"?"已有恢复任务":button("archive-files","浏览文件",r.id)+button("archive-bases","版本对比",r.id)+button("archive-preview","整版预览",r.id)
+  size(r.bytes),when(r.checked)+readbackWarning(r.warningSince),button("archive-alternatives","同版本副本",r.id)+(r.busy==="1"?"已有恢复任务":button("archive-files","浏览文件",r.id)+button("archive-bases","版本对比",r.id)+button("archive-preview","整版预览",r.id))
  ]);
  return '<section id="archiveRestore"><div class="file-tools"><input type="search" id="archiveFind" aria-label="查找副本" placeholder="任务名、存储池或版本 ID" value="'+esc(q)+'">'+button("archive-search","查找")+"</div>"+
   '<label>隔离恢复目标<select id="archiveDest">'+v.Destinations.map(d=>'<option value="'+esc(d)+'">'+esc(d)+"</option>").join("")+"</select></label>"+
@@ -23,14 +23,31 @@ function archiveListHTML(v,q,before){
   table("已发布副本",["任务 / 副本池","数据时间 / 源版本","逻辑大小","上次读回","操作"],rows,"没有符合条件的副本")+
   '<div class="pager">'+button("archive-history","我的恢复记录")+(before?button("archive-first","回到首页"):"")+(v.Next?button("archive-next","更早副本",v.Next):"")+"</div></section>";
 }
+function alternativeHTML({list:v,paths,dest}){
+ const rows=v.Items.map(r=>[
+  "#"+esc(r.id)+" · "+esc(r.pool),when(r.checked),
+  r.warningSince?readbackWarning(r.warningSince):r.busy==="1"?"已有恢复任务":
+  button("archive-alt-preview",paths.length?"预览所选路径":"整版预览",r.id)+
+  (!paths.length?button("archive-alt-files","浏览文件",r.id):"")
+ ]);
+ return '<section id="archiveRestore"><h3>同版本副本 · '+esc(v.Name)+"</h3>"+
+  "<p>原副本 #"+esc(v.Copy)+" · "+esc(v.Pool)+" · "+esc(v.Origin)+"<small>"+when(v.Time)+" · "+size(v.Bytes)+"</small></p>"+
+  '<label>隔离恢复目标<select id="archiveDest">'+v.Destinations.map(d=>'<option value="'+esc(d)+'"'+(d===dest?" selected":"")+'>'+esc(d)+"</option>").join("")+"</select></label>"+
+  (paths.length?selectionSummary(paths):"")+
+  '<p class="hint">按上次整版读回时间排序。列表来自控制库，预览时重新读取签名清单。恢复不会解除原副本告警。</p>'+
+  table("其他存储池",["副本 / 存储池","上次整版读回","操作或限制"],rows,"未找到符合条件的同版本副本")+
+  '<div class="pager">'+(paths.length?button("archive-edit","返回原选择"):"")+button("archive-first","返回副本列表")+"</div></section>";
+}
+
 function archivePreviewHTML(p){
  return '<section id="archiveRestore"><h3>核对恢复范围</h3>'+
   table("来源副本",["任务 / 存储池","源版本 / 数据时间","整版大小","上次读回"],[[esc(p.Name)+"<small>"+esc(p.Pool)+"</small>",esc(p.Origin)+"<small>"+when(p.Time)+"</small>",size(p.Bytes),when(p.Checked)]])+
   (p.WarningSince?'<p class="alert">此副本存在文件读回失败记录。建议优先选择其他已复核版本。继续隔离恢复时，涉及异常分卷的文件可能无法恢复。</p>'+readbackWarning(p.WarningSince):"")+
+  (p.Reference?"<p>原副本 #"+esc(p.Reference)+" · 本次从副本 #"+esc(p.Copy)+" 恢复</p>":"")+
   archiveScopeHTML(p.Scope)+archiveBudgetHTML(p.Budget)+
   '<p>隔离目标 · '+esc(p.Destination)+"<small>新目录 archive-"+esc(p.ID)+"</small></p>"+
   '<p class="hint">不覆盖已有目录。'+(p.Owners?"按配置尝试还原属主。":"未启用属主还原。")+"请核对目标容量。预览有效至 "+when(p.Expires)+"。</p>"+
-  '<div class="pager">'+(p.fromHistory?button("archive-timeline-back","返回路径历史"):p.Scope?button("archive-edit","修改选择"):button("archive-first","返回副本列表"))+button("archive-apply",p.Scope?"确认按路径恢复":"确认整版恢复","","primary")+"</div></section>";
+  '<div class="pager">'+(p.Reference?button("archive-alt-back","返回同版本副本"):p.fromHistory?button("archive-timeline-back","返回路径历史"):p.Scope?button("archive-edit","修改选择"):button("archive-first","返回副本列表"))+button("archive-apply",p.Scope?"确认按路径恢复":"确认整版恢复","","primary")+"</div></section>";
 }
 function archiveHistoryHTML(v,before){
  const rows=v.Items.map(r=>[
@@ -45,7 +62,8 @@ function archiveHistoryHTML(v,before){
 }
 
 async function archiveCommand(op,id=""){
- if(page!=="versions"||!["admin","restorer"].includes(data?.me.Role))return;
+ if(!["admin","restorer"].includes(data?.me.Role))return;
+ if(page!=="versions"&&archiveView?.incidentPage!==page)return;
  const opening=op==="archive-open"||op==="archive-records"||op==="archive-check-records";
  if(opening){
   stopArchiveView();
@@ -61,11 +79,31 @@ async function archiveCommand(op,id=""){
  if(op==="archive-check-cancel"&&!confirm("停止本次读回并保留已完成的明细？"))return;
  clearTimeout(v.timer);
  const seq=++v.seq;
- const current=()=>archiveView===v&&seq===v.seq&&v.csrf===data?.me.CSRF&&page==="versions";
+ const current=()=>archiveView===v&&seq===v.seq&&v.csrf===data?.me.CSRF&&(page==="versions"||page===v.incidentPage);
  const valid=()=>current()&&Boolean(dialog.open)!==opening;
  $("#dialogError").textContent="";
  let html,watch=false;
- if(op==="archive-check-history"){
+ if(op==="archive-alternatives"||op==="archive-alt-selected"||op==="archive-alt-report"){
+  const picked=op==="archive-alt-selected";
+  const dest=picked?v.files.dest:op==="archive-alt-report"?v.checked.Run.destination:$("#archiveDest")?.value;
+  const paths=picked?[...v.files.chosen]:[];
+  if(picked&&!paths.length)throw Error("请先选择文件或目录");
+  const list=await api("archive-points/"+encodeURIComponent(id)+"/alternatives");
+  if(!valid())return;
+  v.alternatives={list,paths,dest};
+  html=alternativeHTML(v.alternatives);
+ }else if(op==="archive-alt-back"){
+  html=alternativeHTML(v.alternatives);
+ }else if(op==="archive-alt-preview"){
+  const alt=v.alternatives;
+  alt.dest=$("#archiveDest").value;
+  const body={Target:alt.dest,Base:alt.list.Copy,Origin:alt.list.Origin};
+  if(alt.paths.length)body.Paths=alt.paths;
+  const plan=await api("archive-points/"+encodeURIComponent(id)+"/alternative-preview","POST",body);
+  if(!valid())return;
+  if(plan.Copy!==id||plan.Reference!==body.Base||plan.Origin!==body.Origin||Boolean(plan.Scope)!==Boolean(alt.paths.length))throw Error("副本或范围已变化，请重新核对");
+  v.plan=plan;html=archivePreviewHTML(plan);
+ }else if(op==="archive-check-history"){
   const list=await api("archive-checks"+(id?"?before="+encodeURIComponent(id):""));
   if(!valid())return;
   v.checkCursor=id;watch=list.Items.some(active);
@@ -191,7 +229,8 @@ async function archiveCommand(op,id=""){
   if(!f.chosen.size)throw Error("请先选择文件或目录");
   const body={Target:f.dest,Paths:[...f.chosen]};
   if(f.base)body.Base=f.base.id;
-  const p=await api("archive-points/"+encodeURIComponent(f.copy)+(f.base?"/previous":"/selection"),"POST",body);
+  if(f.reference){body.Base=f.reference.Copy;body.Origin=f.reference.Origin}
+  const p=await api("archive-points/"+encodeURIComponent(f.copy)+(f.base?"/previous":f.reference?"/alternative-preview":"/selection"),"POST",body);
   if(!valid())return;
   v.plan=p;html=archivePreviewHTML(p);
  }else if(op==="archive-edit"||op==="archive-clear"||op==="archive-remove"||op==="archive-pick"){
@@ -205,8 +244,9 @@ async function archiveCommand(op,id=""){
    else throw Error("一次最多选择 100 个路径");
   }
   html=f.base?archiveDiffHTML(f):archiveFilesHTML(f);
- }else if(["archive-files","archive-dir","archive-up","archive-root","archive-find","archive-filepage"].includes(op)){
-  const f=op==="archive-files"?{copy:id,dest:$("#archiveDest").value,chosen:new Set(),dir:"",query:""}:{...v.files};
+ }else if(["archive-files","archive-alt-files","archive-dir","archive-up","archive-root","archive-find","archive-filepage"].includes(op)){
+  const f=["archive-files","archive-alt-files"].includes(op)?{copy:id,dest:$("#archiveDest").value,chosen:new Set(),dir:"",query:""}:{...v.files};
+  if(op==="archive-alt-files"){f.reference=v.alternatives.list;v.alternatives.dest=f.dest}
   f.offset=0;
   if(op==="archive-dir"){f.dir=f.page.Items[Number(id)].Path;f.query=""}
   if(op==="archive-up")f.dir=f.dir.split("/").slice(0,-1).join("/");
@@ -277,11 +317,12 @@ function archiveFilesHTML(f){
   '<div class="pager">'+(f.offset?button("archive-filepage","上一页",String(f.offset-100)):"")+"第 "+(f.offset/100+1)+" 页"+(f.page.Next?button("archive-filepage","下一页",String(f.page.Next)):"")+"</div>"+
   '<p class="hint">可跨页选择。恢复目录会包含全部子项。批量读回会展开目录、跳过链接，展开去重后最多 1000 个普通文件，每 100 个一批，不写入恢复目录。</p>'+
   (picked?'<ol class="selected-paths">'+picked+"</ol>":"")+
-  '<div class="pager">'+button("archive-first","返回副本列表")+(picked?button("archive-clear","清空选择")+button("archive-check-preview","批量读回"):"")+button("archive-selection","预览所选 · "+f.chosen.size,"","primary")+"</div></section>";
+  '<div class="pager">'+button("archive-first","返回副本列表")+(picked?button("archive-clear","清空选择")+button("archive-check-preview","批量读回")+(f.reference?"":button("archive-alt-selected","从同版本副本恢复",f.copy)):"")+button("archive-selection","预览所选 · "+f.chosen.size,"","primary")+"</div></section>";
 }
 
 function archiveReportHTML({Run:r,Scope:s,Result:x},before){
  return '<section id="archiveRestore"><h3>恢复详情 · '+esc(r.name)+"</h3><p>"+esc(r.pool)+" · "+esc(r.origin)+" → "+esc(r.destination)+" / archive-"+esc(r.id)+"</p>"+
+  (r.reference?"<p>原副本 #"+esc(r.reference)+" · 实际恢复副本 #"+esc(r.copy)+"</p>":"")+
   '<p>'+when(r.created)+" 至 "+when(r.ended)+" · "+badge(r.state)+" "+progress(r)+"</p>"+archiveScopeHTML(s)+
   (x?"<p>已恢复 "+esc(r.restored)+" 项 · 读回通过 "+x.VerifiedFiles+" 个文件 · "+size(x.VerifiedBytes)+" · 提示 "+esc(r.warnings)+" 条</p>"+
    (x.Notes.length?'<details open><summary>提示明细，最多 100 条</summary><ol>'+x.Notes.map(n=>"<li>"+esc(n)+"</li>").join("")+"</ol></details>":""):'<p class="hint">此记录没有读回统计。</p>')+
@@ -397,7 +438,7 @@ function checkReviewHTML(r){
  else if(["queued","running"].includes(r.copyState))action="整版复核"+esc(labels[r.copyState])+"，每 3 秒刷新。";
  else if(active(r))action="请等批量任务结束后再安排整版复核。";
  else if(data?.me.Role==="admin"&&["succeeded","failed"].includes(r.copyState))action=button("archive-check-review",r.copyState==="failed"?"重试整版复核":"安排整版复核");
- return '<div class="alert">副本 #'+esc(r.copy)+readbackWarning(r.warningSince)+"<p>此处显示副本当前风险。所选文件通过后仍需整版复核。</p>"+action+"</div>";
+ return '<div class="alert">副本 #'+esc(r.copy)+readbackWarning(r.warningSince)+"<p>此处显示副本当前风险。所选文件通过后仍需整版复核。</p>"+action+button("archive-alt-report","查找同版本副本",r.copy)+"</div>";
 }
 function checkReportHTML({Run:r,Items:items},before,filter="all",index=0){
  const unresolved=items.filter(x=>x.State!=="passed");

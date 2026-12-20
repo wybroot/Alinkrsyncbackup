@@ -11,6 +11,7 @@ import (
 )
 
 type archivePreview struct {
+	Reference                                                       string `json:",omitempty"`
 	replica                                                         string
 	Budget                                                          *backup.ArchiveBudget `json:",omitempty"`
 	againstID, againstBinding                                       string
@@ -147,6 +148,11 @@ func (c *Console) enqueueArchive(s session, copyID, key string) (record, error) 
 	if live.binding != p.binding {
 		return nil, problem("副本或隔离目标已变化，请重新预览")
 	}
+	if p.Reference != "" {
+		if e := c.validateAlternative(s, p.Reference, live); e != nil {
+			return nil, e
+		}
+	}
 	if p.againstID != "" {
 		against, e := c.availableArchive(s, p.againstID, p.Destination)
 		if e != nil || against.binding != p.againstBinding {
@@ -167,6 +173,12 @@ func (c *Console) enqueueArchive(s session, copyID, key string) (record, error) 
 	label := "提交整版副本隔离恢复 "
 	if p.Scope != nil {
 		label = fmt.Sprintf("提交副本隔离恢复 %d 个路径 ", len(p.Scope.Paths))
+	}
+	if p.Reference != "" {
+		if err = c.db.Exec("INSERT INTO replica_restore_sources(run,reference) VALUES(?,?)", p.ID, p.Reference); err != nil {
+			return nil, err
+		}
+		label += "原副本 #" + p.Reference + " 改用 #" + p.Copy + " "
 	}
 	return record{"id": p.ID}, audit(c.db, s.Name, label+p.ID+" → "+p.Destination, p.Origin)
 }

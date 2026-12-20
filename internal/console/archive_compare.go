@@ -35,6 +35,13 @@ func (c *Console) archiveBases(s session, id, dest, before string) (any, error) 
 // reads. The selected old point becomes the sole source of a deleted restore.
 func (c *Console) archiveFiles(r *http.Request, s session, id string, in action) (any, error) {
 	op := path.Base(r.Pattern)
+	alternative := op == "alternative-preview"
+	if alternative {
+		op = "preview"
+		if in.Paths != nil {
+			op = "selection"
+		}
+	}
 	fromBase := op == "previous" || op == "deleted"
 	compare := op == "compare" || fromBase
 	selectPaths := fromBase || op == "selection"
@@ -46,12 +53,21 @@ func (c *Console) archiveFiles(r *http.Request, s session, id string, in action)
 	} else if in.Paths != nil {
 		return nil, problem("请求不能包含恢复路径")
 	}
-	if compare != (in.Base != "") {
+	if (alternative || compare) != (in.Base != "") {
 		return nil, problem("请核对基准版本")
 	}
 	p, err := c.availableArchive(s, id, in.Target)
 	if err != nil {
 		return nil, err
+	}
+	if alternative {
+		if in.Origin != p.Origin {
+			return nil, problem("请选择相同源版本")
+		}
+		if e := c.validateAlternative(s, in.Base, p); e != nil {
+			return nil, e
+		}
+		p.Reference = in.Base
 	}
 	source := p
 	var base backup.ReplicaPoint
@@ -103,6 +119,11 @@ func (c *Console) archiveFiles(r *http.Request, s session, id string, in action)
 		}
 		if !compare {
 			break
+		}
+	}
+	if alternative {
+		if e := c.validateAlternative(current, in.Base, source); e != nil {
+			return nil, e
 		}
 	}
 	if checkErr != nil {
