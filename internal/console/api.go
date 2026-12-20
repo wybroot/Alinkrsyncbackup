@@ -46,6 +46,7 @@ func decodeLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) b
 }
 
 type action struct {
+	Selections             []scheduleRef
 	DiagnosticGroup        *diagnosticGroup
 	Reminders              *reminderPolicy
 	Diagnostics            *diagnosticPolicy
@@ -85,6 +86,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/jobs/{id}/drills/{op}",
 		"POST /api/v1/replicas/{id}/drills/{op}",
 		"GET /api/v1/incidents/{id}", "POST /api/v1/incidents/{id}/notes",
+		"POST /api/v1/stagger-batches/preview", "POST /api/v1/stagger-batches/apply", "POST /api/v1/stagger-batches/{id}/restore", "GET /api/v1/stagger-batches", "GET /api/v1/stagger-batches/{id}",
 		"POST /api/v1/jobs/{id}/stagger/preview", "POST /api/v1/jobs/{id}/stagger/apply", "GET /api/v1/task-calendar", "GET /api/v1/maintenance-calendar", "GET /api/v1/diagnostics/{id}", "POST /api/v1/diagnostics/{op}", "PUT /api/v1/diagnostics/policy", "POST /api/v1/diagnostic-groups/{op}", "PUT /api/v1/reminders", "POST /api/v1/notices/{id}/{op}",
 		"POST /api/v1/targets/{id}/register",
 		"PUT /api/v1/jobs/{id}/freshness", "PUT /api/v1/jobs/{id}/flow", "POST /api/v1/jobs/preview", "PUT /api/v1/jobs/{id}/notifications",
@@ -141,6 +143,20 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		return
 	case "GET /api/v1/jobs/{id}/lifecycle":
 		out, err = c.lifecycleView(s, id)
+	case "GET /api/v1/stagger-batches":
+		out, err = c.batchHistory(s, r.URL.Query().Get("before"))
+	case "GET /api/v1/stagger-batches/{id}":
+		out, err = c.batchReport(s, id, now())
+	case "POST /api/v1/stagger-batches/preview":
+		var inputs []staggerInput
+		inputs, err = c.batchInputs(s, in.Selections, now())
+		if err == nil {
+			c.mu.Unlock()
+			batch := recommendBatch(inputs)
+			c.mu.Lock()
+			c.rememberBatch(s, batch)
+			out = batch
+		}
 	case "POST /api/v1/jobs/{id}/stagger/preview":
 		var input staggerInput
 		input, err = c.staggerInputs(s, id, in.Target, now())
@@ -265,6 +281,12 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 				} else {
 					e = c.replicaAction(s, id, r.PathValue("op"))
 				}
+			case "POST /api/v1/stagger-batches/apply":
+				out, e = c.applyStaggerBatch(s, in.Token)
+				after = func() { delete(c.staggerBatches, s.CSRF); c.notify() }
+			case "POST /api/v1/stagger-batches/{id}/restore":
+				e = c.restoreBatch(s, id)
+				after = c.notify
 			case "POST /api/v1/jobs/{id}/stagger/apply":
 				e = c.applyStagger(s, id, in)
 				after = func() { delete(c.staggers, s.CSRF); c.notify() }

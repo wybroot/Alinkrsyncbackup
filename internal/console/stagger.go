@@ -24,14 +24,38 @@ type staggerPreview struct {
 }
 type staggerInput struct {
 	tasks       taskInputs
+	guard       scheduleGuard
 	index       int
 	flow        flowRule
 	fingerprint [32]byte
 }
 
+// All choices in a batch share one calendar digest. Calculate it before
+// any recommendation can modify the private working copy.
+type staggerCalendar struct {
+	tasks  taskInputs
+	digest [32]byte
+}
+
+func (c *Console) staggerCalendar(at int64) (staggerCalendar, error) {
+	tasks, err := c.taskCalendarInputs(at, 7)
+	if err != nil {
+		return staggerCalendar{}, err
+	}
+	body, err := json.Marshal([]any{tasks.view.Concurrency, tasks.plans, tasks.groups, tasks.durations})
+	if err != nil {
+		return staggerCalendar{}, err
+	}
+	return staggerCalendar{tasks, sha256.Sum256(body)}, nil
+}
+
 // Called with c.mu held. Never move an active job, an overdue trigger,
 // or a chain whose additional work isn't represented by the calendar.
 func (c *Console) staggerInputs(s session, job, target string, at int64) (staggerInput, error) {
+	return c.staggerFrom(s, job, target, at, nil)
+}
+
+func (c *Console) staggerFrom(s session, job, target string, at int64, shared *staggerCalendar) (staggerInput, error) {
 	var in staggerInput
 	if s.Role != "admin" {
 		return in, problem("仅管理员可调整错峰计划")
@@ -43,6 +67,7 @@ func (c *Console) staggerInputs(s session, job, target string, at int64) (stagge
 	if v.Config.Archived || v.Busy {
 		return in, problem("任务已归档或正忙，请稍后重新分析")
 	}
+	in.guard.Plan = v.Token
 	if target == "" {
 		rows, e := c.db.Query(`SELECT pending_due,EXISTS(SELECT 1 FROM plan_flows WHERE predecessor=?) FROM plan_freshness WHERE job=?`, job, job)
 		if e != nil {
@@ -56,13 +81,16 @@ func (c *Console) staggerInputs(s session, job, target string, at int64) (stagge
 		}
 		in.flow = v.Config.Flow
 	} else {
-		matches, e := c.db.Query("SELECT id FROM replicas WHERE job=? AND target=? AND enabled=1", job, target)
+		matches, e := c.db.Query("SELECT id,config,cron,zone,pool FROM replicas WHERE job=? AND target=? AND enabled=1", job, target)
 		if e != nil {
 			return in, e
 		}
 		if len(matches) != 1 {
 			return in, problem("请核对目标池的复制计划")
 		}
+		identity, _ := json.Marshal(matches[0])
+		in.guard.Replica = matches[0][0]
+		in.guard.Binding = sha256.Sum256(identity)
 		rows, e := c.db.Query(`SELECT 1 FROM copies c JOIN replicas r ON c.replica=r.id WHERE r.job=? AND r.target=? AND c.state IN ('queued','running') LIMIT 1`, job, target)
 		if e != nil {
 			return in, e
@@ -71,10 +99,14 @@ func (c *Console) staggerInputs(s session, job, target string, at int64) (stagge
 			return in, problem("复制正在排队或执行，请稍后重新分析")
 		}
 	}
-	in.tasks, err = c.taskCalendarInputs(at, 7)
-	if err != nil {
-		return in, err
+	if shared == nil {
+		calendar, e := c.staggerCalendar(at)
+		if e != nil {
+			return in, e
+		}
+		shared = &calendar
 	}
+	in.tasks = shared.tasks
 	for i, r := range in.tasks.plans {
 		if r["job"] != job || r["target"] != target || r["cron"] == "" || !(r["kind"] == "backup" || r["kind"] == "copy") {
 			continue
@@ -84,7 +116,7 @@ func (c *Console) staggerInputs(s session, job, target string, at int64) (stagge
 			return in, problem("计划已到期，请等待调度后重新分析")
 		}
 		in.index = i
-		body, e := json.Marshal([]any{v.Token, in.tasks.view.Concurrency, in.tasks.plans, in.tasks.groups, in.tasks.durations})
+		body, e := json.Marshal([]any{in.guard, shared.digest})
 		if e != nil {
 			return in, e
 		}
@@ -271,6 +303,12 @@ func (c *Console) applyStagger(s session, id string, in action) error {
 	if current.fingerprint != p.fingerprint || now() >= p.Expires {
 		return problem("计划、维护窗口或运行记录已变化，请重新分析")
 	}
+	return c.writeStagger(s, p, "")
+}
+
+func (c *Console) writeStagger(s session, p staggerPreview, prefix string) error {
+	id := p.Job
+	var err error
 	label := "主备份错峰"
 	if p.Target == "" {
 		err = c.db.Exec("UPDATE plans SET cron=?,due=? WHERE id=?", p.After.Cron, stamp(p.After.Next), id)
@@ -285,8 +323,8 @@ func (c *Console) applyStagger(s session, id string, in action) error {
 		return err
 	}
 	label += " " + p.Before.Cron + " → " + p.After.Cron + " " + p.Zone
-	if err = c.recordPlan(s.Name, id, label); err != nil {
+	if err = c.recordPlan(s.Name, id, prefix+label); err != nil {
 		return err
 	}
-	return audit(c.db, s.Name, label, id)
+	return audit(c.db, s.Name, prefix+label, id)
 }

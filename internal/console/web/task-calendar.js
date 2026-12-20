@@ -36,7 +36,7 @@ function taskCalendarHTML({report:v,hour,filter,index}){
  const pager=last?'<div class="pager">'+(index?button("task-page","上一页",String(index-1)):"")+"第 "+(index+1)+" / "+(last+1)+" 页"+(index<last?button("task-page","下一页",String(index+1)):"")+"</div>":"";
  const immediate=v.OnPublish.length?'<details><summary>发布后立即复制 · '+v.OnPublish.length+" 项，触发时间待定</summary>"+
   table("不计入定时冲突",["备份任务","目标池"],v.OnPublish.map(s=>[esc(s.Task),esc(s.Target)]))+"</details>":"";
- return '<section id="taskCalendar"><div class="pager">'+ranges+'</div>'+
+ return '<section id="taskCalendar"><div class="pager">'+ranges+button("task-batch","批量错峰")+button("task-batch-history","错峰历史")+'</div>'+
   '<p>'+when(v.At)+" 至 "+when(v.Until)+" · 传输并发 "+esc(v.Concurrency)+" · "+events.length+" 次计划触发</p>"+
   (v.Truncated?'<p class="alert">只分析最早的 5000 次触发。请缩短查询范围。</p>':"")+
   '<h3>按本地小时汇总</h3><div class="taskHours">'+chart+'</div>'+
@@ -87,6 +87,7 @@ async function staggerCommand(op,id){
 
 async function taskCalendarCommand(op,id){
  if(data?.me.Role!=="admin"||page!=="jobs")return;
+ if(op.startsWith("task-batch"))return taskBatchCommand(op,id);
  if(["task-stagger","task-back","task-apply"].includes(op))return staggerCommand(op,id);
  if(op==="task-calendar"){
   const seq=++taskCalendarRequest,csrf=data.me.CSRF,open=dialog.open;
@@ -105,4 +106,122 @@ async function taskCalendarCommand(op,id){
   $("#detail").innerHTML=taskCalendarHTML(taskCalendarView);
   dialog.scrollTop=0;
  }
+}
+
+function batchChoices(events){
+ const plans=new Map();
+ for(const s of events){
+  if(!s.Job||!["backup","copy"].includes(s.Kind))continue;
+  const key=JSON.stringify([s.Job,s.Target||""]);
+  if(!plans.has(key))plans.set(key,{...s,Target:s.Target||"",risks:0});
+  if(s.Conflict||s.Maintenance)plans.get(key).risks++;
+ }
+ return [...plans.values()];
+}
+
+const batchName=p=>esc(p.Task)+"<small>"+(p.Target?"定时复制 → "+esc(p.Target):"主备份")+"</small>";
+function batchPickerHTML(v){
+ const rows=v.choices.map((p,i)=>[
+  '<label><input type="checkbox" id="batchPick'+i+'"'+(v.selected?.includes(i)?" checked":"")+'> '+batchName(p)+'</label>',
+  when(p.Start),String(p.risks)
+ ]);
+ return '<section id="taskCalendar"><h3>批量错峰</h3>'+
+  '<p>从当前日历全部时段选择 2 至 10 项。按下表顺序逐项试算未来 7 天，核对后才会修改计划。</p>'+
+  table("可选定时计划",["任务 / 位置","首次触发","当前日历内排队或暂停次数"],rows,"未找到定时计划")+
+  '<div class="pager">'+button("task-back","返回日历")+(rows.length>=2?button("task-batch-preview","联合分析","","primary"):"")+"</div></section>";
+}
+
+function batchComparison(b){
+ const rows=b.Items||[],first=rows[0];
+ if(!first)return "";
+ const pair=(p,k)=>esc(p.Before[k])+" → "+esc(p.After[k]);
+ return '<p>预计全局排队 '+pair(first,"TotalConflicts")+" 次 · 变更 "+esc(b.Changed)+" / "+rows.length+" 项</p>"+
+  table("分析时的 7 天预测",["任务 / 时区","Cron 调整","下次触发","排队","维护暂停"],rows.map(p=>[
+   batchName(p)+esc(p.Zone),p.Shift?pair(p,"Cron"):esc(p.Before.Cron)+"<small>不变 · "+esc(p.Reason)+"</small>",
+   when(p.Before.Next)+(p.Shift?"<small>→ "+when(p.After.Next)+"</small>":""),pair(p,"Conflicts"),pair(p,"Maintenance")
+  ]));
+}
+
+function batchPreviewHTML(b){
+ return '<section id="taskCalendar"><h3>联合分析</h3>'+batchComparison(b)+
+  (b.Token?'<p>确认后将持续使用调整后的计划。请核对业务时段与时效要求。建议有效至 '+when(b.Expires)+"。</p>":'<p class="alert">'+esc(b.Reason)+"</p>")+
+  '<div class="pager">'+button("task-batch","重新选择")+(b.Token?button("task-batch-apply","整批应用","","primary"):"")+'</div></section>';
+}
+
+function batchHistoryHTML(rows,before){
+ return '<section id="taskCalendar">'+table("批量错峰历史",["批次","应用时间","操作人","变更数","恢复情况","操作"],rows.map(r=>[
+  "#"+esc(r.id),when(r.applied),esc(r.actor),esc(r.changed),Number(r.restored)?when(r.restored)+" · "+esc(r.restorer):"未恢复",button("task-batch-detail","查看复盘",r.id)
+ ]),"暂无批量调整记录")+
+ '<div class="pager">'+button("task-back","返回日历")+(before?button("task-batch-history","最新记录"):"")+
+ (rows.length===30?button("task-batch-history","更早记录",rows.at(-1).id):"")+'</div></section>';
+}
+
+function batchReportHTML(r,before){
+ const metric=x=>(x.Samples?esc(x.MeanSeconds)+" 秒":"暂无样本")+"<small>有效 "+esc(x.Samples)+" / 创建 "+esc(x.Created)+"</small>";
+ const change=x=>{
+  if(!x.Before.Samples||!x.After.Samples)return "样本不足";
+  const d=x.After.MeanSeconds-x.Before.MeanSeconds;
+  return d===0?"持平":(d<0?"缩短 ":"增加 ")+Math.abs(d)+" 秒";
+ };
+ return '<section id="taskCalendar"><h3>错峰复盘 #'+esc(r.ID)+'</h3><p>'+esc(r.Actor)+" 于 "+when(r.Applied)+" 应用"+
+  (r.Restored?" · "+esc(r.Restorer)+" 于 "+when(r.Restored)+" 恢复":"")+"</p>"+
+  '<p>从 '+when(r.From)+" 至 "+when(r.Until)+"，以应用时间为界，前后各最多 7 天。</p>"+
+  table("实际观测",["任务","指标","调整前均值","调整后均值","均值变化"],r.Outcomes.map(x=>[batchName(x),esc(x.Metric),metric(x.Before),metric(x.After),change(x)]))+
+  '<p class="hint">仅统计在同一时段内创建并达到对应节点的记录。未完成的记录可能拉低样本覆盖率。后续改期和负载变化也会影响结果。</p>'+
+  batchComparison(r.Batch)+'<div class="pager">'+button("task-batch-history","返回历史",before)+button("task-batch-detail","刷新复盘",r.ID)+button("task-batch-export","导出 JSON")+
+  (r.Restored?"":button("task-batch-restore","恢复原计划"))+"</div></section>";
+}
+
+async function taskBatchCommand(op,id){
+ const v=taskCalendarView;
+ if(!v||!dialog.open||v.writing)return;
+ const seq=++taskCalendarRequest,csrf=data.me.CSRF;
+ const current=()=>seq===taskCalendarRequest&&dialog.open&&taskCalendarView===v&&page==="jobs"&&data?.me.Role==="admin"&&data.me.CSRF===csrf;
+ const path="stagger-batches";
+ $("#dialogError").textContent="";
+ let html;
+ if(op==="task-batch"){
+  v.choices=batchChoices(v.report.Entries);
+  html=batchPickerHTML(v);
+ }else if(op==="task-batch-preview"){
+  v.selected=v.choices.map((_,i)=>i).filter(i=>$("#batchPick"+i).checked);
+  if(v.selected.length<2||v.selected.length>10)throw Error("请选择 2 至 10 个定时计划");
+  const Selections=v.selected.map(i=>{const {Job,Target}=v.choices[i];return {Job,Target}});
+  const p=await api(path+"/preview","POST",{Selections});
+  if(!current())return;
+  v.batch=p;
+  html=batchPreviewHTML(p);
+ }else if(op==="task-batch-history"){
+  const rows=await api(path+(id?"?before="+encodeURIComponent(id):""));
+  if(!current())return;
+  v.cursor=id||"";
+  html=batchHistoryHTML(rows,v.cursor);
+ }else if(op==="task-batch-detail"){
+  const report=await api(path+"/"+encodeURIComponent(id));
+  if(!current())return;
+  v.review=report;
+  html=batchReportHTML(report,v.cursor);
+ }else if(op==="task-batch-export"){
+  const a=document.createElement("a");
+  a.download="stagger-"+v.review.ID+".json";
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(v.review,null,2)],{type:"application/json"}));
+  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+  return;
+ }else if(op==="task-batch-apply"||op==="task-batch-restore"){
+  const apply=op==="task-batch-apply";
+  if(apply?!v.batch?.Token:(!v.review||v.review.Restored))return;
+  if(!confirm(apply?"确认整批修改 "+v.batch.Changed+" 个定时计划？":"确认恢复批次 #"+v.review.ID+" 修改的 "+v.review.Batch.Changed+" 个计划？将按原 Cron 重新计算下次时间，不补跑。"))return;
+  v.writing=true;
+  let result;
+  try{
+   result=await api(path+(apply?"/apply":"/"+encodeURIComponent(v.review.ID)+"/restore"),"POST",apply?{Token:v.batch.Token}:{});
+  }finally{v.writing=false}
+  if(!current())return;
+  dialog.close();taskCalendarView=null;
+  await refresh();
+  toast(apply?"已应用错峰批次 #"+result.id+"，可在错峰历史查看复盘":"已整批恢复原计划");
+  return;
+ }else return;
+ $("#detail").innerHTML=html;
+ dialog.scrollTop=0;
 }

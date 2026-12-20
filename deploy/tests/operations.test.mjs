@@ -755,3 +755,32 @@ test("cleanup works on saved local policies with explicit per-version withdrawal
  run('cleanupView.Versions[0].Cleanup="deleting"');
  assert.doesNotMatch(run('cleanupTable(cleanupView,true)'),/data-cleanup/);
 });
+
+test("batch picker groups schedules and excludes inspections and drills",()=>{
+ const {run}=consoleUI();
+ const html=run(`const s={Job:"j",Task:"<job>",Kind:"backup",Conflict:"risk"};
+ const choices=batchChoices([s,s,{...s,Kind:"copy",Target:"<vault>"},{...s,Kind:"inspect"},{...s,Kind:"drill"}]);
+ batchPickerHTML({choices})`);
+ assert.equal(run("choices.length"),2);
+ assert.equal(run("choices[0].risks"),2);
+ assert.match(html,/&lt;vault&gt;/);
+ assert.doesNotMatch(html,/<job>/);
+ assert.doesNotMatch(run('batchPreviewHTML({Reason:"无建议"})'),/整批应用/);
+});
+
+test("batch review distinguishes missing samples, exports the visible report, hides repeat restore",async()=>{
+ const {run}=consoleUI();
+ const html=run(`const metrics={Task:"<task>",Metric:"<等待>",Before:{Created:2,Samples:2,MeanSeconds:8},After:{Created:1,Samples:1,MeanSeconds:0}};
+ const review={ID:"5",Applied:20,Restored:40,Actor:"<actor>",Batch:{Items:[]},Outcomes:[metrics,{...metrics,After:{Created:1,Samples:0,MeanSeconds:0}}]};
+ batchReportHTML(review,"")`);
+ assert.match(html,/缩短 8 秒/);
+ assert.match(html,/样本不足/);
+ assert.match(html,/&lt;actor&gt;/);
+ assert.doesNotMatch(html,/恢复原计划|<等待>|<task>/);
+ await run(`page="jobs";dialog.open=true;taskCalendarView={review};
+ let file,download;globalThis.URL={createObjectURL(b){file=b;return "blob:test"}};
+ document.createElement=()=>({click(){download=this.download}});globalThis.setTimeout=()=>{};
+ taskCalendarCommand("task-batch-export","")`);
+ assert.equal(run("download"),"stagger-5.json");
+ assert.equal(JSON.parse(await run("file.text()")).ID,"5");
+});

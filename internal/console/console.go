@@ -20,6 +20,7 @@ import (
 
 type Console struct {
 	staggers        map[string]staggerPreview
+	staggerBatches  map[string]staggerBatch
 	diagnostics     diagnosticState
 	batches         map[string]batchPreview
 	profiles        map[string]profile
@@ -92,6 +93,7 @@ func openDB(state string) (*catalog.DB, error) {
 			"CREATE TABLE IF NOT EXISTS replica_drills(id TEXT PRIMARY KEY,replica TEXT NOT NULL REFERENCES replicas(id),actor TEXT NOT NULL,created INTEGER NOT NULL,samples INTEGER NOT NULL,mib INTEGER NOT NULL,state TEXT NOT NULL,phase TEXT NOT NULL,version TEXT,started INTEGER,ended INTEGER,elapsed INTEGER,report TEXT)",
 			"CREATE UNIQUE INDEX IF NOT EXISTS replica_drill_active ON replica_drills(replica) WHERE state IN ('queued','running')",
 			"CREATE INDEX IF NOT EXISTS replica_drill_history ON replica_drills(replica,state,ended)",
+			`CREATE TABLE IF NOT EXISTS stagger_history(id INTEGER PRIMARY KEY,actor TEXT NOT NULL,applied INTEGER NOT NULL,changed INTEGER NOT NULL,body TEXT NOT NULL,guards TEXT NOT NULL,restored INTEGER NOT NULL DEFAULT 0,restorer TEXT NOT NULL DEFAULT '')`,
 			"CREATE TABLE IF NOT EXISTS queue(id TEXT PRIMARY KEY,job TEXT REFERENCES plans(id),actor TEXT,created INTEGER,started INTEGER,ended INTEGER,state TEXT,phase TEXT)",
 			"CREATE TABLE IF NOT EXISTS plan_flows(job TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,predecessor TEXT REFERENCES plans(id),opens TEXT NOT NULL,closes TEXT NOT NULL,retries INTEGER NOT NULL)",
 			"CREATE TABLE IF NOT EXISTS run_flows(run TEXT PRIMARY KEY REFERENCES queue(id),previous TEXT REFERENCES queue(id),opens TEXT NOT NULL,closes TEXT NOT NULL,zone TEXT NOT NULL,retries INTEGER NOT NULL)",
