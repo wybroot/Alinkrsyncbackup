@@ -45,6 +45,21 @@ func noticeSchema(db *catalog.DB) error {
 		`CREATE TRIGGER IF NOT EXISTS notice_good AFTER UPDATE OF status ON snapshots WHEN NEW.status='ready' AND OLD.status='suspect' BEGIN
  UPDATE incidents SET closed=unixepoch() WHERE job=(SELECT job FROM runs WHERE id=NEW.id) AND kind='integrity' AND closed IS NULL
  AND NOT EXISTS(SELECT 1 FROM snapshots s JOIN runs r USING(id) WHERE r.job=incidents.job AND s.status='suspect'); END`,
+		// A failed file is evidence even if the run is later canceled. Store
+		// the warning with the first failed checkpoint, independently of copy state.
+		`CREATE VIEW IF NOT EXISTS readback_warnings AS
+ SELECT c.id AS copy,c.replica,i.id AS incident,i.opened FROM copies c JOIN replicas r ON r.id=c.replica
+ JOIN incidents i ON i.job=r.job AND i.kind='readback-'||c.id AND i.closed IS NULL`,
+		`CREATE TRIGGER IF NOT EXISTS readback_raise AFTER UPDATE OF failed ON archive_checks
+ WHEN NEW.failed>0 AND OLD.failed=0 BEGIN
+ INSERT OR IGNORE INTO incidents(job,kind,opened)
+ SELECT r.job,'readback-'||c.id,unixepoch() FROM copies c JOIN replicas r ON r.id=c.replica WHERE c.id=NEW.copy;
+ END`,
+		`CREATE TRIGGER IF NOT EXISTS readback_clear AFTER UPDATE OF state ON copies
+ WHEN (OLD.state='running' AND OLD.checked>0 AND NEW.state='succeeded') OR NEW.state='abandoned' BEGIN
+ UPDATE incidents SET closed=CASE WHEN NEW.state='abandoned' THEN -1 ELSE unixepoch() END
+ WHERE job=(SELECT job FROM replicas WHERE id=NEW.replica) AND kind='readback-'||NEW.id AND closed IS NULL;
+ END`,
 		`CREATE TRIGGER IF NOT EXISTS notice_copy AFTER UPDATE OF state ON copies WHEN NEW.state='failed' BEGIN
  INSERT OR IGNORE INTO incidents(job,kind,opened) SELECT job,'copy-'||NEW.id,unixepoch() FROM replicas WHERE id=NEW.replica; END`,
 		`CREATE TRIGGER IF NOT EXISTS notice_copy_end AFTER UPDATE OF state ON copies WHEN NEW.state IN ('succeeded','abandoned') BEGIN

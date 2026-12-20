@@ -60,7 +60,7 @@ func cleanupCandidate(v replicaPreview, origin string) (string, bool) {
 		if d.Origin == origin {
 			return keeper, d.Candidate && keeper != ""
 		}
-		if keeper == "" && d.State == "succeeded" && d.Checked > 0 && !d.Candidate && d.Cleanup != "waiting" && d.Cleanup != "deleting" {
+		if keeper == "" && !d.ReadbackWarning && d.State == "succeeded" && d.Checked > 0 && !d.Candidate && d.Cleanup != "waiting" && d.Cleanup != "deleting" {
 			keeper = d.Origin
 		}
 	}

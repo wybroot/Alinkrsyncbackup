@@ -19,7 +19,7 @@ type replicaPoint struct {
 	Due                                      int64
 	Origin, State, DataTime, Reason          string
 	Bytes, Published, Checked, LockedThrough int64
-	Candidate                                bool
+	Candidate, ReadbackWarning               bool
 }
 
 type replicaPreview struct {
@@ -89,7 +89,7 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
  coalesce(k.locked,0),coalesce(k.requested,0),coalesce(b.status,''),
  EXISTS(SELECT 1 FROM deliveries WHERE origin=c.origin AND state IN ('running','previewing','downloading'))
  OR EXISTS(SELECT 1 FROM archive_checks z WHERE z.copy=c.id AND z.state IN ('queued','running','canceling'))
- OR EXISTS(SELECT 1 FROM replica_restores z WHERE z.copy=c.id AND z.state IN ('queued','running')),x.state,x.ticket,x.detail,coalesce(x.due,0)
+ OR EXISTS(SELECT 1 FROM replica_restores z WHERE z.copy=c.id AND z.state IN ('queued','running')),x.state,x.ticket,x.detail,coalesce(x.due,0),EXISTS(SELECT 1 FROM readback_warnings WHERE copy=c.id)
  FROM copies c LEFT JOIN replica_cleanup x ON x.copy=c.id LEFT JOIN replica_copy_facts g ON g.copy=c.id LEFT JOIN protection k ON k.id=c.origin
  LEFT JOIN snapshots b ON b.id=c.origin WHERE c.replica=? AND c.state<>'expired' ORDER BY c.data_time DESC,c.id DESC`, id)
 	if err != nil {
@@ -116,7 +116,10 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 		if !p.Enabled {
 			reasons = append(reasons, "保留全部")
 		}
-		if d.State != "succeeded" || d.Checked <= 0 || d.Published <= 0 || d.Published > at || d.Checked > at {
+		d.ReadbackWarning = v[15] == "1"
+		if d.ReadbackWarning {
+			reasons = append(reasons, "文件读回失败，待整版复核")
+		} else if d.State != "succeeded" || d.Checked <= 0 || d.Published <= 0 || d.Published > at || d.Checked > at {
 			reasons = append(reasons, "未完成或待核对")
 		} else {
 			healthy++

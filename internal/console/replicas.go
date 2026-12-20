@@ -340,10 +340,10 @@ func (c *Console) copyView(s session, out map[string]any, job string) error {
 		return err
 	}
 	out["replicas"] = plans
-	out["copies"], err = c.records("id job name target origin dataTime digest bytes state phase attempts checked",
-		`SELECT c.id,p.id,p.name,r.target,c.origin,c.data_time,c.digest,c.bytes,c.state,c.phase,c.attempts,c.checked
+	out["copies"], err = c.records("id job name target origin dataTime digest bytes state phase attempts checked warningSince",
+		`SELECT c.id,p.id,p.name,r.target,c.origin,c.data_time,c.digest,c.bytes,c.state,c.phase,c.attempts,c.checked,(SELECT opened FROM readback_warnings WHERE copy=c.id) AS warning_since
  FROM copies c JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
- WHERE (?='*' OR p.host=?) AND (?='' OR p.id=?) ORDER BY c.state='running' DESC,c.state='failed' DESC,c.id DESC LIMIT 200`, s.Scope, s.Scope, job, job)
+ WHERE (?='*' OR p.host=?) AND (?='' OR p.id=?) ORDER BY c.state='running' DESC,warning_since IS NOT NULL DESC,c.state='failed' DESC,c.id DESC LIMIT 200`, s.Scope, s.Scope, job, job)
 	return err
 }
 

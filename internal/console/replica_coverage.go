@@ -52,7 +52,7 @@ const coverageSQL = `WITH points AS (
  WHEN c.id IS NULL AND (b.status<>'ready' OR unixepoch(k.data_time) IS NULL OR k.requested<>0 OR k.expires<>0) THEN 'blocked'
  WHEN c.id IS NULL THEN 'missing'
  WHEN EXISTS(SELECT 1 FROM replica_differences d WHERE d.id=c.id) THEN 'mismatch'
- WHEN c.state='succeeded' AND c.checked<=0 THEN 'unverified'
+ WHEN c.state='succeeded' AND (c.checked<=0 OR EXISTS(SELECT 1 FROM readback_warnings w WHERE w.copy=c.id)) THEN 'unverified'
  ELSE c.state END AS status
  FROM runs a JOIN snapshots b USING(id) JOIN protection k USING(id)
  LEFT JOIN copies c ON c.replica=? AND c.origin=a.id

@@ -31,7 +31,7 @@ const replicaDifferences = `CREATE VIEW IF NOT EXISTS replica_differences AS
  AND (c.digest<>b.digest OR c.bytes<>b.bytes OR c.data_time<>k.data_time OR a.job<>r.job)`
 
 func (c *Console) replicaOverview(scope, id string, at int64) ([]record, error) {
-	rows, err := c.records("id job name target enabled cron zone due recheck days pending bytes oldest latest used warnMiB lagHours maxHours revision sourceOrigin sourceState latestOrigin lastChecked mismatch primaryDue primaryCron primaryZone primaryHours graceMinutes",
+	rows, err := c.records("id job name target enabled cron zone due recheck days pending bytes oldest latest used warnMiB lagHours maxHours revision sourceOrigin sourceState latestOrigin lastChecked mismatch primaryDue primaryCron primaryZone primaryHours graceMinutes readbackCount",
 		`SELECT r.id,r.job,p.name,r.target,r.enabled,r.cron,r.zone,r.due,r.recheck,coalesce((SELECT days FROM inspection_plans WHERE job=r.job AND replica=r.id),30*r.recheck),
  (SELECT count(*) FROM copies WHERE replica=r.id AND checked=0 AND state IN ('waiting','queued','running','failed')),
  (SELECT coalesce(sum(bytes),0) FROM copies WHERE replica=r.id AND checked=0 AND state IN ('waiting','queued','running','failed')),
@@ -39,9 +39,9 @@ func (c *Console) replicaOverview(scope, id string, at int64) ([]record, error) 
  good.data_time,(SELECT coalesce(sum(bytes),0) FROM copies WHERE replica=r.id AND checked>0),
  coalesce((SELECT warn_mib FROM replica_retention WHERE replica=r.id),0),
  coalesce(l.lag_hours,24),coalesce(l.max_hours,0),coalesce(l.revision,'initial'),
- src.id,item.state,good.origin,good.checked,
+ src.id,CASE WHEN item.state='succeeded' AND EXISTS(SELECT 1 FROM readback_warnings WHERE copy=item.id) THEN 'unverified' ELSE item.state END,good.origin,good.checked,
  (SELECT origin FROM replica_differences WHERE replica=r.id ORDER BY id DESC LIMIT 1),
- p.due,p.cron,p.zone,f.max_hours,f.grace_minutes
+ p.due,p.cron,p.zone,f.max_hours,f.grace_minutes,(SELECT count(*) FROM readback_warnings w WHERE w.replica=r.id)
  FROM replicas r JOIN plans p ON p.id=r.job JOIN plan_freshness f ON f.job=r.job
  LEFT JOIN replica_freshness l ON l.replica=r.id
  LEFT JOIN snapshots src ON src.id=(`+latestPrimary+`)
@@ -50,6 +50,7 @@ func (c *Console) replicaOverview(scope, id string, at int64) ([]record, error) 
  WHERE v.replica=r.id AND v.checked>0 AND (v.state='succeeded' OR
  (v.state IN ('queued','running') AND NOT EXISTS(SELECT 1 FROM incidents WHERE job=r.job AND kind='copy-'||v.id AND closed IS NULL)))
  AND NOT EXISTS(SELECT 1 FROM replica_differences d WHERE d.id=v.id)
+ AND NOT EXISTS(SELECT 1 FROM readback_warnings w WHERE w.copy=v.id)
  ORDER BY unixepoch(v.data_time) DESC,v.id DESC LIMIT 1)
  WHERE (?='*' OR p.host=?) AND (?='' OR r.id=?) ORDER BY r.rowid DESC`, scope, scope, id, id)
 	if err != nil {
@@ -64,6 +65,9 @@ func (c *Console) replicaOverview(scope, id string, at int64) ([]record, error) 
 }
 
 func replicaStatus(r record, at int64) error {
+	if r["readbackCount"] != "" && r["readbackCount"] != "0" {
+		r["readback"] = r["readbackCount"] + " 份副本有文件读回失败，待整版复核"
+	}
 	if r["mismatch"] != "" {
 		r["difference"] = "主副本记录不一致，请核对源版本和摘要"
 	}

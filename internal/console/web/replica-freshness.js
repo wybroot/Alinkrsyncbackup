@@ -1,10 +1,11 @@
 "use strict";
 
 function replicaWarnings(r){
- return [r.gap,r.lag,r.expired,r.difference].filter(Boolean);
+ return [r.gap,r.lag,r.expired,r.difference,r.readback].filter(Boolean);
 }
 
 function replicaNotice(k){
+ if(/^readback-\d+$/.test(k))return "副本文件读回失败 · #"+k.slice(9);
  const categories={lag:"副本积压",expired:"副本时效",gap:"最新版本未复制",difference:"主副本记录不一致"};
  const match=/^replica-(lag|expired|gap|difference)-(.+)$/.exec(k);
  if(!match)return "";
@@ -17,6 +18,7 @@ function replicaHealth(r){
  if(!r.sourceOrigin)status="暂无可用主版本";
  else if(r.mismatch===r.sourceOrigin)status="请核对最新主版本";
  else if(r.latestOrigin===r.sourceOrigin&&r.sourceState==="succeeded")status="最新版本已读回通过";
+ else if(r.sourceState==="unverified")status="最新版本待整版复核";
  else if(r.sourceState)status="最新版本 · "+(labels[r.sourceState]||r.sourceState);
  else if(r.enabled==="0")status="暂停中";
  return (status?"<small>"+esc(status)+"</small>":"")+

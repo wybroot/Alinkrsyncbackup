@@ -968,3 +968,23 @@ test("large report filters across pages and links the parent check",()=>{
  assert.match(pending,/item-104!/);
  assert.doesNotMatch(pending,/item-103!/);
 });
+
+test("readback warnings remain visible on a successful retry and in the restore preview",()=>{
+ const {run}=consoleUI();
+ const view=run(`const warning={state:"succeeded",copy:"22",enabled:"1",copyState:"succeeded",warningSince:"12345"};
+ checkReviewHTML(warning)`);
+ assert.match(view,/安排整版复核/);
+ assert.match(run('archivePreviewHTML({WarningSince:"12345"})'),/优先选择其他已复核版本/);
+ assert.match(run('checkReviewHTML({...warning,copyState:"failed"})'),/重试整版复核/);
+ assert.match(run('checkReviewHTML({...warning,copyState:"running"})'),/运行中/);
+ assert.doesNotMatch(run('data.me.Role="restorer";checkReviewHTML(warning)'),/archive-check-review/);
+ assert.equal(run('checkReviewHTML({})'),"");
+});
+test("replica summary and incident label identify a readback warning",()=>{
+ const {run}=consoleUI();
+ assert.equal(run('replicaNotice("readback-22")'),"副本文件读回失败 · #22");
+ const html=run('replicaHealth({sourceOrigin:"v",sourceState:"unverified",readback:"<alert>"})');
+ assert.match(html,/待整版复核/);
+ assert.match(html,/&lt;alert&gt;/);
+ assert.doesNotMatch(html,/已读回通过/);
+});

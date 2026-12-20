@@ -114,6 +114,7 @@ func (c *Console) health(s session, dashboard map[string]any, at int64) (healthV
 		if n := counts[r["id"]]; n != "" {
 			add("replica", "critical", id, name, target, n+" 份副本复制或复核失败")
 		}
+		add("replica", "critical", id, name, target, r["readback"])
 		add("replica", "critical", id, name, target, r["difference"])
 		add("replica", "critical", id, name, target, r["expired"])
 		add("replica", "warning", id, name, target, r["gap"])

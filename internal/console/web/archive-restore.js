@@ -9,20 +9,24 @@ function archiveButtons(){
  const available=data.destinations?.some(d=>d.type==="隔离目录");
  return '<div class="pager">'+(available?button("archive-open","从异地副本恢复"):"")+button("archive-records","我的副本恢复记录")+button("archive-check-records","我的批量读回")+"</div>";
 }
+function readbackWarning(since){
+ return since?'<small class="bad">文件读回失败，待整版复核 · '+when(since)+'</small>':"";
+}
 function archiveListHTML(v,q,before){
  const rows=v.Items.map(r=>[
   esc(r.name)+"<small>"+esc(r.pool)+"</small>",when(r.time)+"<small>"+esc(r.origin)+"</small>",
-  size(r.bytes),when(r.checked),r.busy==="1"?"已有恢复任务":button("archive-files","浏览文件",r.id)+button("archive-bases","版本对比",r.id)+button("archive-preview","整版预览",r.id)
+  size(r.bytes),when(r.checked)+readbackWarning(r.warningSince),r.busy==="1"?"已有恢复任务":button("archive-files","浏览文件",r.id)+button("archive-bases","版本对比",r.id)+button("archive-preview","整版预览",r.id)
  ]);
  return '<section id="archiveRestore"><div class="file-tools"><input type="search" id="archiveFind" aria-label="查找副本" placeholder="任务名、存储池或版本 ID" value="'+esc(q)+'">'+button("archive-search","查找")+"</div>"+
   '<label>隔离恢复目标<select id="archiveDest">'+v.Destinations.map(d=>'<option value="'+esc(d)+'">'+esc(d)+"</option>").join("")+"</select></label>"+
   '<p class="hint">可按路径或整版恢复到新目录。列表取自控制库，执行时重新验证归档和可用空间。</p>'+
-  table("已读回通过的副本",["任务 / 副本池","数据时间 / 源版本","逻辑大小","上次读回","操作"],rows,"没有符合条件的副本")+
+  table("已发布副本",["任务 / 副本池","数据时间 / 源版本","逻辑大小","上次读回","操作"],rows,"没有符合条件的副本")+
   '<div class="pager">'+button("archive-history","我的恢复记录")+(before?button("archive-first","回到首页"):"")+(v.Next?button("archive-next","更早副本",v.Next):"")+"</div></section>";
 }
 function archivePreviewHTML(p){
  return '<section id="archiveRestore"><h3>核对恢复范围</h3>'+
   table("来源副本",["任务 / 存储池","源版本 / 数据时间","整版大小","上次读回"],[[esc(p.Name)+"<small>"+esc(p.Pool)+"</small>",esc(p.Origin)+"<small>"+when(p.Time)+"</small>",size(p.Bytes),when(p.Checked)]])+
+  (p.WarningSince?'<p class="alert">此副本存在文件读回失败记录。建议优先选择其他已复核版本。继续隔离恢复时，涉及异常分卷的文件可能无法恢复。</p>'+readbackWarning(p.WarningSince):"")+
   archiveScopeHTML(p.Scope)+archiveBudgetHTML(p.Budget)+
   '<p>隔离目标 · '+esc(p.Destination)+"<small>新目录 archive-"+esc(p.ID)+"</small></p>"+
   '<p class="hint">不覆盖已有目录。'+(p.Owners?"按配置尝试还原属主。":"未启用属主还原。")+"请核对目标容量。预览有效至 "+when(p.Expires)+"。</p>"+
@@ -53,6 +57,7 @@ async function archiveCommand(op,id=""){
  if(op==="archive-apply"&&(!v.plan||!confirm("确认从 "+v.plan.Pool+(v.plan.Scope?" 恢复选中的 "+v.plan.Scope.Paths.length+" 个路径到 ":" 恢复整个版本到 ")+v.plan.Destination+" 的新目录？")))return;
  if(op==="archive-cancel"&&!confirm("取消仍在排队的副本恢复？"))return;
  if(op==="archive-check-apply"&&(!v.check||!confirm("确认读回 "+v.check.Items.length+" 个文件并核对 SHA-256？")))return;
+ if(op==="archive-check-review"&&!confirm("确认安排整版复核？系统会读取该副本的全部数据。"))return;
  if(op==="archive-check-cancel"&&!confirm("停止本次读回并保留已完成的明细？"))return;
  clearTimeout(v.timer);
  const seq=++v.seq;
@@ -69,13 +74,13 @@ async function archiveCommand(op,id=""){
   const report=await api("archive-checks/"+encodeURIComponent(id));
   if(!valid())return;
   if(v.checked?.Run.id!==id){v.checkFilter="all";v.checkPage=0}
-  v.checked=report;watch=active(report.Run);
+  v.checked=report;watch=active(report.Run)||Boolean(report.Run.warningSince&&["queued","running"].includes(report.Run.copyState));
   html=checkReportHTML(report,v.checkCursor,v.checkFilter,v.checkPage);
  }else if(op==="archive-check-filter"||op==="archive-check-page"){
   if(op==="archive-check-filter"){v.checkFilter=id||"unresolved";v.checkPage=0}
   else v.checkPage=Number(id);
   html=checkReportHTML(v.checked,v.checkCursor,v.checkFilter,v.checkPage);
-  if(active(v.checked.Run)){watch=true;op="archive-check-report";id=v.checked.Run.id}
+  if(active(v.checked.Run)||(v.checked.Run.warningSince&&["queued","running"].includes(v.checked.Run.copyState))){watch=true;op="archive-check-report";id=v.checked.Run.id}
  }else if(op==="archive-check-plan-page"){
   html=checkPreviewHTML(v.check,v.retryRun,Number(id));
  }else if(op==="archive-check-preview"||op==="archive-check-retry"){
@@ -92,6 +97,16 @@ async function archiveCommand(op,id=""){
   if(retry&&(plan.Origin!==run.origin||plan.Copy!==run.copy||plan.RetryOf!==run.id))throw Error("原版本已变化，请重新选择");
   v.check=plan;v.retryRun=run;
   html=checkPreviewHTML(plan,run);
+ }else if(op==="archive-check-review"){
+  const r=v.checked.Run;
+  if(data.me.Role!=="admin"||!r.warningSince||r.enabled!=="1"||active(r)||!["succeeded","failed"].includes(r.copyState))return;
+  v.writing=true;
+  try{
+   await api("copies/"+encodeURIComponent(r.copy)+(r.copyState==="failed"?"/retry":"/verify"),"POST",{});
+  }finally{v.writing=false}
+  if(!valid())return;
+  $("#detail").innerHTML="<p>整版复核已入队</p>"+button("archive-check-report","刷新明细",r.id);
+  return archiveCommand("archive-check-report",r.id);
  }else if(op==="archive-check-apply"||op==="archive-check-cancel"){
   const apply=op==="archive-check-apply";
   v.writing=true;
@@ -286,7 +301,7 @@ function archiveBasesHTML(b,before){
   '<p>对比版本 · '+when(p.Time)+" · "+esc(p.Pool)+"<small>"+esc(p.Origin)+"</small></p>"+
   '<p class="hint">查找误删文件时，选择删除之前的版本作为基准。请按数据时间核对先后顺序。</p>'+
   table("同一任务的其他副本",["数据时间","副本池","版本","逻辑大小","操作"],b.Items.map(x=>[
-   when(x.time),esc(x.pool),esc(x.origin),size(x.bytes),button("archive-compare","作为基准",x.id)
+   when(x.time),esc(x.pool)+readbackWarning(x.warningSince),esc(x.origin),size(x.bytes),button("archive-compare","作为基准",x.id)
   ]),"没有其他可对比的版本")+
   '<div class="pager">'+button("archive-first","返回副本列表")+(before?button("archive-morebases","回到首页"):"")+(b.Next?button("archive-morebases","更早记录",b.Next):"")+"</div></section>";
 }
@@ -370,10 +385,19 @@ function checkCancel(r){
 }
 function checkHistoryHTML(list,before){
  const rows=list.Items.map(r=>[when(r.created)+"<small>"+esc(r.name)+" · "+esc(r.pool)+"</small><small>"+esc(r.origin)+"</small>",
-  badge(r.state)+"<small>"+when(r.ended)+"</small>",checkProgress(r),button("archive-check-report","查看明细",r.id)+checkCancel(r)]);
+  badge(r.state)+"<small>"+when(r.ended)+"</small>"+readbackWarning(r.warningSince),checkProgress(r),button("archive-check-report","查看明细",r.id)+checkCancel(r)]);
  return '<section id="archiveRestore">'+table("我的批量读回",["提交时间 / 版本","状态 / 结束时间","处理进度","操作"],rows,"尚无批量读回记录")+
   '<div class="pager">'+button("archive-check-history","最新记录")+(before?button("archive-check-history","刷新本页",before):"")+
   (list.Next?button("archive-check-history","更早记录",list.Next):"")+"</div></section>";
+}
+function checkReviewHTML(r){
+ if(!r.warningSince)return "";
+ let action="请联系管理员或备份运维安排整版复核。";
+ if(r.enabled==="0")action="复制已暂停，请联系管理员恢复复制。";
+ else if(["queued","running"].includes(r.copyState))action="整版复核"+esc(labels[r.copyState])+"，每 3 秒刷新。";
+ else if(active(r))action="请等批量任务结束后再安排整版复核。";
+ else if(data?.me.Role==="admin"&&["succeeded","failed"].includes(r.copyState))action=button("archive-check-review",r.copyState==="failed"?"重试整版复核":"安排整版复核");
+ return '<div class="alert">副本 #'+esc(r.copy)+readbackWarning(r.warningSince)+"<p>此处显示副本当前风险。所选文件通过后仍需整版复核。</p>"+action+"</div>";
 }
 function checkReportHTML({Run:r,Items:items},before,filter="all",index=0){
  const unresolved=items.filter(x=>x.State!=="passed");
@@ -384,7 +408,7 @@ function checkReportHTML({Run:r,Items:items},before,filter="all",index=0){
  const rows=page.rows.map(x=>[esc(x.Path),size(x.Bytes),"<small>"+esc(x.Digest)+"</small>",
   (x.State==="passed"?'<span class="tag succeeded">通过</span>':x.State==="failed"?'<span class="tag failed">失败</span>':"未完成")+"<small>"+esc(x.Detail)+"</small>"]);
  return '<section id="archiveRestore"><h3>批量读回 · '+esc(r.name)+"</h3><p>"+esc(r.pool)+" · "+esc(r.origin)+" · "+badge(r.state)+"</p>"+
-  "<p>"+when(r.created)+" 至 "+when(r.ended)+"</p>"+checkProgress(r)+
+  "<p>"+when(r.created)+" 至 "+when(r.ended)+"</p>"+checkReviewHTML(r)+checkProgress(r)+
   (r.logicalBytes?"<p>选中目录 "+esc(r.directories)+" 个 · 跳过链接 "+esc(r.skippedLinks)+" 个 · 文件逻辑大小 "+size(r.logicalBytes)+"</p>":"")+
   '<p class="hint">分卷进度按已通过长度和摘要核对的字节数统计。仅任务成功时确认整批所选文件通过。'+(active(r)?"每 3 秒刷新。":"导出包含所有文件路径和预期摘要。")+"</p>"+
   '<div class="pager">'+button("archive-check-history","返回读回记录",before)+button("archive-check-report","刷新明细",r.id)+checkCancel(r)+

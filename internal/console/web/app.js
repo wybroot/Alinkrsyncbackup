@@ -221,7 +221,7 @@ function render(){
    ...(admin?[(r.enabled==="1"?button("pause","暂停",r.id):button("resume","恢复",r.id))+button("backfill-open","历史覆盖与补复制",r.id)+button("replica-freshness","副本时效",r.id)+(r.gap?button("replica-catch-up","补复制最新版本",r.id):"")+button("replica-retention","保留与预警",r.id)+button("cleanup-list","安全清理",r.id)]:[])
   ]),focusList==="replica-alert"?"当前没有时效与一致性异常":"先在「存储池」测试目标，再从「备份任务」创建副本。")+
   table("同一版本的复制记录",["任务 / 目标","数据时间 / 源版本","状态","阶段 / 尝试次数","上次读回通过",...(write?["操作"]:[])],copies.map(c=>[
-   esc(c.name)+"<small>"+esc(c.target)+"</small>",when(c.dataTime)+"<small>"+esc(c.origin)+"</small>",badge(c.state),
+   esc(c.name)+"<small>"+esc(c.target)+"</small>",when(c.dataTime)+"<small>"+esc(c.origin)+"</small><small>副本 #"+esc(c.id)+"</small>",(c.warningSince&&c.state==="succeeded"?"":badge(c.state))+readbackWarning(c.warningSince),
    progress(c)+"<small>"+esc(c.attempts)+" 次</small>",when(c.checked),
    ...(write?[(c.state==="succeeded"?button("recheck","复核副本",c.id):["waiting","failed"].includes(c.state)?button("retry",c.state==="failed"?(Number(c.checked)?"重试复核":"重试原版本"):"立即复制",c.id):"")+(admin&&["waiting","queued","failed"].includes(c.state)?button("abandon","放弃",c.id):"")]:[])
   ]));break;

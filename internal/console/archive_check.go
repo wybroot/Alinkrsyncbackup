@@ -132,8 +132,8 @@ func (c *Console) enqueueCheck(s session, copyID, key string) (record, error) {
 	return record{"id": id}, audit(c.db, s.Name, label, p.Origin)
 }
 
-const checkFields = "seq id copy name origin pool destination created ended state phase total passed failed logicalBytes parts plannedBytes directories skippedLinks readParts readBytes retryOf"
-const checkColumns = `SELECT z.rowid,z.id,z.copy,p.name,c.origin,r.target,z.destination,z.created,z.ended,z.state,z.phase,z.total,z.passed,z.failed,b.logical,b.parts,b.planned,b.dirs,b.links,b.read_parts,b.read_bytes,t.parent`
+const checkFields = "seq id copy name origin pool destination created ended state phase total passed failed logicalBytes parts plannedBytes directories skippedLinks readParts readBytes retryOf warningSince copyState enabled"
+const checkColumns = `SELECT z.rowid,z.id,z.copy,p.name,c.origin,r.target,z.destination,z.created,z.ended,z.state,z.phase,z.total,z.passed,z.failed,b.logical,b.parts,b.planned,b.dirs,b.links,b.read_parts,b.read_bytes,t.parent,(SELECT opened FROM readback_warnings WHERE copy=c.id),c.state,r.enabled`
 const checkFrom = ` FROM archive_checks z LEFT JOIN archive_check_retries t ON t.run=z.id LEFT JOIN archive_check_stats b ON b.run=z.id JOIN copies c ON z.copy=c.id JOIN replicas r ON r.id=c.replica JOIN plans p ON r.job=p.id
  WHERE z.actor=? AND (?='*' OR p.host=?)`
 

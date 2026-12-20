@@ -26,6 +26,7 @@ func (c *Console) authorizeArchive(row []string) (archivePreview, error) {
 	if err != nil {
 		return archivePreview{}, errArchiveChanged
 	}
+	p.bindWarning()
 	raw, e := c.db.Query("SELECT scope FROM replica_restore_details WHERE run=?", row[0])
 	if e != nil {
 		return archivePreview{}, e

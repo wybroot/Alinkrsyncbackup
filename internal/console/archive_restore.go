@@ -18,6 +18,7 @@ type archivePreview struct {
 	ID, Copy, Name, Pool, Origin, Time, Checked, Destination, Token string
 	Bytes, Expires                                                  int64
 	Owners                                                          bool
+	WarningSince                                                    string `json:",omitempty"`
 	binding                                                         string
 	version                                                         backup.Version
 }
@@ -56,8 +57,8 @@ func (c *Console) archivePoints(s session, before, search string) (any, error) {
 	if len(search) > 200 {
 		return nil, problem("检索条件过长")
 	}
-	rows, err := c.records("id name pool origin time bytes checked busy", `SELECT c.id,p.name,r.target,c.origin,c.data_time,c.bytes,c.checked,
- EXISTS(SELECT 1 FROM replica_restores z WHERE z.copy=c.id AND z.state IN ('queued','running'))`+archiveEligible+` AND c.id<?
+	rows, err := c.records("id name pool origin time bytes checked busy warningSince", `SELECT c.id,p.name,r.target,c.origin,c.data_time,c.bytes,c.checked,
+ EXISTS(SELECT 1 FROM replica_restores z WHERE z.copy=c.id AND z.state IN ('queued','running')),(SELECT opened FROM readback_warnings WHERE copy=c.id)`+archiveEligible+` AND c.id<?
  AND (instr(p.name,?)>0 OR instr(r.target,?)>0 OR instr(c.origin,?)>0)
  ORDER BY c.id DESC LIMIT 51`, s.Scope, s.Scope, cursor, search, search, search)
 	if err != nil {
@@ -76,7 +77,7 @@ func (c *Console) archivePlan(s session, copyID, dest string) (archivePreview, e
 	if !slices.Contains(c.archiveDestinations(s), dest) {
 		return p, problem("无权使用该隔离目录")
 	}
-	rows, err := c.db.Query(`SELECT c.id,p.name,r.target,c.origin,c.data_time,c.checked,c.bytes,r.job,c.digest,r.config,r.pool,p.host,r.id`+archiveEligible+" AND c.id=?", s.Scope, s.Scope, copyID)
+	rows, err := c.db.Query(`SELECT c.id,p.name,r.target,c.origin,c.data_time,c.checked,c.bytes,r.job,c.digest,r.config,r.pool,p.host,r.id,(SELECT opened FROM readback_warnings WHERE copy=c.id)`+archiveEligible+" AND c.id=?", s.Scope, s.Scope, copyID)
 	if err != nil {
 		return p, err
 	}
@@ -93,10 +94,18 @@ func (c *Console) archivePlan(s session, copyID, dest string) (archivePreview, e
 		return p, problem("副本大小异常")
 	}
 	d := c.destinations[dest]
-	data, _ := json.Marshal([]any{r, dest, configDigest(d)})
-	p = archivePreview{replica: r[12], Copy: copyID, Name: r[1], Pool: r[2], Origin: r[3], Time: r[4], Checked: r[5], Bytes: n, Destination: dest, Owners: d.Owners,
+	// Keep existing queued check bindings stable. Only restore approvals
+	// depend on the warning shown to the user.
+	data, _ := json.Marshal([]any{r[:13], dest, configDigest(d)})
+	p = archivePreview{replica: r[12], WarningSince: r[13], Copy: copyID, Name: r[1], Pool: r[2], Origin: r[3], Time: r[4], Checked: r[5], Bytes: n, Destination: dest, Owners: d.Owners,
 		binding: fmt.Sprintf("%x", sha256.Sum256(data)), version: backup.Version{ID: r[3], Job: r[7], Digest: r[8], Bytes: n}}
 	return p, nil
+}
+
+func (p *archivePreview) bindWarning() {
+	if p.WarningSince != "" {
+		p.binding = scopeBinding(p.binding, "readback-"+p.WarningSince)
+	}
 }
 
 func (c *Console) availableArchive(s session, copyID, dest string) (archivePreview, error) {
@@ -104,6 +113,7 @@ func (c *Console) availableArchive(s session, copyID, dest string) (archivePrevi
 	if err != nil {
 		return p, err
 	}
+	p.bindWarning()
 	rows, err := c.db.Query("SELECT 1 FROM replica_restores WHERE copy=? AND state IN ('queued','running')", copyID)
 	if err == nil && len(rows) > 0 {
 		err = problem("该副本已有恢复任务")

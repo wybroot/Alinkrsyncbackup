@@ -16,7 +16,7 @@ func (c *Console) archiveBases(s session, id, dest, before string) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := c.records("id pool origin time bytes", `SELECT c.id,r.target,c.origin,c.data_time,c.bytes`+archiveEligible+`
+	rows, err := c.records("id pool origin time bytes warningSince", `SELECT c.id,r.target,c.origin,c.data_time,c.bytes,(SELECT opened FROM readback_warnings WHERE copy=c.id)`+archiveEligible+`
  AND r.job=? AND c.origin<>? AND c.id<?
  AND NOT EXISTS(SELECT 1 FROM replica_restores z WHERE z.copy=c.id AND z.state IN ('queued','running'))
  ORDER BY c.id DESC LIMIT 51`, s.Scope, s.Scope, p.version.Job, p.Origin, cursor)
