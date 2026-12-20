@@ -40,7 +40,7 @@ async function main() {
   try {
     const src = dir("src"), dest = dir("out");
     fs.writeFileSync(path.join(src, "报告"), "only this file");
-    fs.writeFileSync(path.join(src, "不选"), "omit");
+    fs.writeFileSync(path.join(src, "不选"), Buffer.alloc(256 * 1024, 42));
     cli(args("init", "-pool", file("primary")));
     cli(args("user", "-name", "boss", "-role", "admin", "-scope", "*"), password + "\n");
     const sources = config("sources.json", { web: { Local: src } });
@@ -152,10 +152,46 @@ async function main() {
     const restored = path.join(dest, "archive-" + report.Run.id);
     assert.deepEqual(fs.readdirSync(restored), ["报告"]);
     assert.equal(fs.readFileSync(path.join(restored, "报告"), "utf8"), "only this file");
+    assert.equal(report.Progress.VerifiedBytes, Buffer.byteLength("only this file"));
+    const setLimit = async rate => {
+      const base = (await request("dashboard?settings=1")).settings[0];
+      await request("settings/apply", { Base: base.ID, Values: { ...base.Values, CopyKiB: rate }, Current: password });
+    };
+    // Throttle the disposable server so the worker remains in its transfer stage.
+    await setLimit(1);
+    await page.keyboard.press("Escape");
+    await action("archive-open").click();
+    await action("archive-files", row("mirror")).click();
+    await action("archive-pick", row("报告")).click();
+    await page.getByRole("button", { name: /预览所选 · 1/ }).click();
+    await action("archive-apply").click();
+    await action("archive-stop").waitFor();
+    const stopID = await action("archive-stop").getAttribute("data-id");
+    await action("archive-stop").click();
+    await page.getByText(/重试会按原范围从头恢复/).waitFor();
+    const stopped = await request("archive-restores/" + stopID);
+    assert.equal(stopped.Run.state, "stopped");
+    assert.equal(stopped.Result, null);
+    assert.equal(stopped.Progress.VerifiedFiles, 0);
+    assert.equal(fs.existsSync(path.join(dest, "archive-" + stopID)), false);
+    assert.deepEqual(fs.readdirSync(file("work")), []);
+    await setLimit(0);
+    await action("archive-retry").click();
+    await action("archive-apply").click();
+    await page.getByText(/读回通过 1 个文件/).waitFor();
+    const child = (await request("archive-restores/" + stopID)).NextRetry;
+    assert.equal(child.state, "succeeded");
+    const retryDir = path.join(dest, "archive-" + child.id);
+    assert.deepEqual(fs.readdirSync(retryDir), ["报告"]);
+    assert.equal(fs.readFileSync(path.join(retryDir, "报告"), "utf8"), "only this file");
+    await action("archive-history").click();
+    await page.getByRole("button", { name: "停止或取消" }).click();
+    await waitUntil(async () => await page.locator("#detail tbody tr").count() === 1, "stop filter");
+    assert.equal(await row(stopID).count(), 1);
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ chromium: browser.version(), original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
-      otherFilesRestored: 0, pageErrors: errors.length }));
+      stop: stopped.Run.state, retryAfterStop: child.state, otherFilesRestored: 0, pageErrors: errors.length }));
   } catch (error) {
     if (page && !page.isClosed()) console.error(await page.locator("#error,#dialogError,#detail").allTextContents(), errors);
     throw error;

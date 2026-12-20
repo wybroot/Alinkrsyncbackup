@@ -51,6 +51,7 @@ func (c *Console) saveArchiveResult(id string, result backup.ArchiveResult, runE
 }
 
 type archiveReportData struct {
+	Progress       *archiveProgress `json:",omitempty"`
 	Run            record
 	Scope          *backup.ArchiveScope
 	Result         *archiveReceipt
@@ -84,10 +85,22 @@ func (c *Console) archiveReport(s session, id string) (*archiveReportData, error
 	}
 	// Missing legacy detail rows cannot establish the original selection.
 	knownScope := row["scope"] == "null" || (scope != nil && len(scope.Paths) > 0 && (backup.Delivery{Paths: scope.Paths}).ValidSelection())
-	retry := knownScope && (row["state"] == "failed" || row["state"] == "interrupted")
+	retry := knownScope && (row["state"] == "failed" || row["state"] == "interrupted" || row["state"] == "stopped")
 	delete(row, "scope")
 	delete(row, "report")
 	out := &archiveReportData{Run: row, Scope: scope, Result: report}
+	if run := c.archiveRuns[id]; run != nil {
+		run.describe(row)
+		out.Progress = run.snapshot()
+	} else {
+		saved, e := c.db.Query("SELECT body FROM replica_restore_progress WHERE run=?", id)
+		if e != nil {
+			return nil, e
+		}
+		if len(saved) > 0 && json.Unmarshal([]byte(saved[0][0]), &out.Progress) != nil {
+			return nil, problem("恢复统计异常")
+		}
+	}
 	if retry {
 		next, e := c.records("id state pool destination", `SELECT z.id,z.state,r.target,z.destination
  FROM replica_restore_retries t JOIN replica_restores z ON t.run=z.id JOIN copies c ON c.id=z.copy

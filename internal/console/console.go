@@ -22,6 +22,7 @@ type Console struct {
 	checkPreviews   map[string]checkPreview
 	checkCancels    map[string]context.CancelFunc
 	archivePreviews map[string]archivePreview
+	archiveRuns     map[string]*archiveRun
 	backfills       map[string]backfillPreview
 	staggers        map[string]staggerPreview
 	staggerBatches  map[string]staggerBatch
@@ -75,6 +76,7 @@ func openDB(state string) (*catalog.DB, error) {
 			`CREATE TABLE IF NOT EXISTS archive_check_retries(run TEXT PRIMARY KEY REFERENCES archive_checks(id) ON DELETE CASCADE,parent TEXT NOT NULL REFERENCES archive_checks(id))`,
 			`CREATE TABLE IF NOT EXISTS archive_check_stats(run TEXT PRIMARY KEY REFERENCES archive_checks(id) ON DELETE CASCADE,logical INTEGER NOT NULL,parts INTEGER NOT NULL,planned INTEGER NOT NULL,dirs INTEGER NOT NULL,links INTEGER NOT NULL,read_parts INTEGER NOT NULL DEFAULT 0,read_bytes INTEGER NOT NULL DEFAULT 0)`,
 			`CREATE TABLE IF NOT EXISTS replica_restores(id TEXT PRIMARY KEY,copy INTEGER NOT NULL REFERENCES copies(id),actor TEXT NOT NULL,revision TEXT NOT NULL,destination TEXT NOT NULL,binding TEXT NOT NULL,created INTEGER NOT NULL,state TEXT NOT NULL,phase TEXT NOT NULL,ended INTEGER,restored INTEGER DEFAULT 0,warnings INTEGER DEFAULT 0)`,
+			`CREATE TABLE IF NOT EXISTS replica_restore_progress(run TEXT PRIMARY KEY REFERENCES replica_restores(id) ON DELETE CASCADE,body TEXT NOT NULL)`,
 			`CREATE TABLE IF NOT EXISTS replica_restore_retries(run TEXT PRIMARY KEY REFERENCES replica_restores(id) ON DELETE CASCADE,parent TEXT NOT NULL REFERENCES replica_restores(id), CHECK(run<>parent))`,
 			"CREATE INDEX IF NOT EXISTS restore_retry_parent ON replica_restore_retries(parent)",
 			`CREATE TABLE IF NOT EXISTS replica_restore_sources(run TEXT PRIMARY KEY REFERENCES replica_restores(id) ON DELETE CASCADE,reference INTEGER NOT NULL REFERENCES copies(id))`,

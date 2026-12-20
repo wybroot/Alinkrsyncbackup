@@ -1,6 +1,8 @@
 package backup
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -27,7 +29,7 @@ func TestArchiveSelectedCrossPart(t *testing.T) {
 	run := newID()
 	var done int64
 	result, err := s.RestoreReplica(t.Context(), target, d, run, v, []string{"az", "ab"}, func(p CopyProgress) {
-		if p.Total != 6 || p.Done < done || p.Done > 6 {
+		if p.VerifiedBytes > p.Done || p.Count != 2 || p.Total != 6 || p.Done < done || p.Done > 6 {
 			t.Fatal(p)
 		}
 		done = p.Done
@@ -38,6 +40,20 @@ func TestArchiveSelectedCrossPart(t *testing.T) {
 	}
 	b, err := os.ReadFile(filepath.Join(d.Root, "archive-"+run, "ab"))
 	must(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stopped := newID()
+	_, err = s.RestoreReplica(ctx, target, d, stopped, v, []string{"ab"}, func(p CopyProgress) {
+		if p.Entries == 1 {
+			cancel()
+		}
+	}, func() error { t.Fatal("publication after cancellation"); return nil })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(filepath.Join(d.Root, "archive-"+stopped)); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
 	if string(b) != "across" {
 		t.Fatal(string(b))
 	}

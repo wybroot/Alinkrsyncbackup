@@ -54,14 +54,28 @@ function archivePreviewHTML(p){
   '<p class="hint">不覆盖已有目录。'+(p.Owners?"按配置尝试还原属主。":"未启用属主还原。")+"请核对目标容量。预览有效至 "+when(p.Expires)+"。</p>"+
   '<div class="pager">'+(p.Reference?button("archive-alt-back","返回同版本副本"):p.RetryOf?button("archive-report","返回恢复详情",p.RetryOf):p.fromHistory?button("archive-timeline-back","返回路径历史"):p.Scope?button("archive-edit","修改选择"):button("archive-first","返回副本列表"))+button("archive-apply",p.Scope?"确认按路径恢复":"确认整版恢复","","primary")+"</div></section>";
 }
+function archiveStopButton(r){
+ if(r.state==="queued")return button("archive-cancel","取消排队",r.id);
+ return r.state==="running"&&r.canStop==="1"?button("archive-stop","停止恢复",r.id):"";
+}
+
+function archiveCounters(p){
+ if(!p)return "";
+ const time="<p>开始执行 · "+when(p.Started)+"</p>";
+ if(!p.Known)return time;
+ return time+table("文件恢复进度",["已读 / 所选数据","读回校验通过","已校验 / 普通文件"],[
+  [size(p.ReadBytes)+" / "+size(p.TotalBytes),size(p.VerifiedBytes),esc(p.VerifiedFiles)+" / "+esc(p.TotalFiles)]
+ ]);
+}
+
 function archiveHistoryHTML(v,before,filter="all"){
- const filters={all:"全部",active:"排队及执行中",failed:"失败或中断",partial:"部分完成",retry:"重试任务"};
+ const filters={all:"全部",active:"排队及执行中",failed:"失败或中断",stopped:"停止或取消",partial:"部分完成",retry:"重试任务"};
  const toolbar=Object.entries(filters).map(([key,label])=>button("archive-filter",label,key,key===filter?"primary":"")).join("");
  const rows=v.Items.map(r=>[
   when(r.created)+"<small>"+esc(r.name)+" · "+esc(r.pool)+"</small><small>"+esc(r.origin)+"</small>",
   esc(r.destination)+"<small>archive-"+esc(r.id)+"</small>",
   badge(r.state)+"<small>"+when(r.ended)+"</small>",progress(r)+"<small>已恢复 "+esc(r.restored)+" 项 · 提示 "+esc(r.warnings)+" 条</small>",
-  button("archive-report","恢复详情",r.id)+(r.retryOf?button("archive-report","查看原任务",r.retryOf):"")+(r.state==="queued"?button("archive-cancel","取消排队",r.id):"")
+  button("archive-report","恢复详情",r.id)+(r.retryOf?button("archive-report","查看原任务",r.retryOf):"")+archiveStopButton(r)
  ]);
  return '<section id="archiveRestore"><div class="pager">'+toolbar+"</div>"+table("我的副本恢复记录",["提交时间 / 版本","目标 / 目录名","状态 / 结束时间","阶段与结果","操作"],rows,"尚无恢复记录")+
   '<p class="hint">排队和执行中每 3 秒刷新。部分完成时请核对权限、属主、时间及符号链接。中断时请先检查目标目录。</p>'+
@@ -91,6 +105,7 @@ async function archiveCommand(op,id=""){
  const v=archiveView;
  if(!v||v.writing||(!opening&&!dialog.open))return;
  if(op==="archive-apply"&&(!v.plan||!confirm("确认从 "+v.plan.Pool+(v.plan.Scope?" 恢复选中的 "+v.plan.Scope.Paths.length+" 个路径到 ":" 恢复整个版本到 ")+v.plan.Destination+" 的新目录？")))return;
+ if(op==="archive-stop"&&!confirm("停止本次恢复？系统将放弃尚未发布的文件。重试会按原范围从头恢复。"))return;
  if(op==="archive-cancel"&&!confirm("取消仍在排队的副本恢复？"))return;
  if(op==="archive-check-apply"&&(!v.check||!confirm("确认读回 "+v.check.Items.length+" 个文件并核对 SHA-256？")))return;
  if(op==="archive-check-review"&&!confirm("确认安排整版复核？系统会读取该副本的全部数据。"))return;
@@ -109,7 +124,7 @@ async function archiveCommand(op,id=""){
  }else if(op==="archive-alternatives"||op==="archive-alt-selected"||op==="archive-alt-report"||op==="archive-alt-restore"){
   const picked=op==="archive-alt-selected";
   const retry=op==="archive-alt-restore"?v.report:null;
-  if(op==="archive-alt-restore"&&(!retry?.RetryAvailable||retry.Run.copy!==id||!["failed","interrupted"].includes(retry.Run.state)))throw Error("请刷新恢复详情");
+  if(op==="archive-alt-restore"&&(!retry?.RetryAvailable||retry.Run.copy!==id||!["failed","interrupted","stopped"].includes(retry.Run.state)))throw Error("请刷新恢复详情");
   const dest=retry?($("#archiveRetryDest")?.value||retry.Run.destination):picked?v.files.dest:op==="archive-alt-report"?v.checked.Run.destination:$("#archiveDest")?.value;
   const paths=retry?(retry.Scope===null?[]:retry.Scope?.Paths):picked?[...v.files.chosen]:[];
   if(retry&&retry.Scope!==null&&(!Array.isArray(paths)||!paths.length))throw Error("无法核对原选择范围");
@@ -318,6 +333,16 @@ async function archiveCommand(op,id=""){
   const p=await api("archive-points/"+encodeURIComponent(id)+"/preview","POST",{Target:$("#archiveDest").value});
   if(!valid())return;
   v.plan=p;html=archivePreviewHTML(p);
+ }else if(op==="archive-stop"){
+  v.writing=true;
+  let failure;
+  try{await api("archive-restores/"+encodeURIComponent(id)+"/stop","POST",{})}
+  catch(e){failure=e}
+  finally{v.writing=false}
+  if(!valid())return;
+  await archiveCommand("archive-report",id);
+  if(failure&&archiveView===v&&v.seq===seq+1&&dialog.open)$("#dialogError").textContent=failure.message;
+  return;
  }else if(op==="archive-apply"||op==="archive-cancel"){
   const apply=op==="archive-apply";
   v.writing=true;
@@ -384,7 +409,7 @@ function archiveFilesHTML(f){
   '<div class="pager">'+button("archive-first","返回副本列表")+(picked?button("archive-clear","清空选择")+button("archive-check-preview","批量读回")+(f.reference?"":button("archive-alt-selected","从同版本副本恢复",f.copy)):"")+button("archive-selection","预览所选 · "+f.chosen.size,"","primary")+"</div></section>";
 }
 
-function archiveReportHTML({Run:r,Scope:s,Result:x,RetryAvailable,Destinations:dest=[],NextRetry:next},before){
+function archiveReportHTML({Run:r,Scope:s,Result:x,Progress,RetryAvailable,Destinations:dest=[],NextRetry:next},before){
  const retryDest=RetryAvailable&&dest.length?'<label>重试隔离目标<select id="archiveRetryDest">'+
   (dest.includes(r.destination)?"":'<option value="" disabled selected>原目标不可用，请重新选择</option>')+
   dest.map(d=>'<option value="'+esc(d)+'"'+(d===r.destination?" selected":"")+'>'+esc(d)+"</option>").join("")+"</select></label>":"";
@@ -392,12 +417,13 @@ function archiveReportHTML({Run:r,Scope:s,Result:x,RetryAvailable,Destinations:d
   (r.retryOf?button("archive-report","查看原任务",r.retryOf):"")+
   (next?"<p>最近一次重试 · "+esc(next.pool)+" → "+esc(next.destination)+" "+badge(next.state)+button("archive-report","查看重试任务",next.id)+"</p>":"")+
   (r.reference?"<p>原副本 #"+esc(r.reference)+" · 实际恢复副本 #"+esc(r.copy)+"</p>":"")+
-  '<p>'+when(r.created)+" 至 "+when(r.ended)+" · "+badge(r.state)+" "+progress(r)+"</p>"+archiveScopeHTML(s)+
+  '<p>'+when(r.created)+" 至 "+when(r.ended)+" · "+badge(r.state)+" "+progress(r)+"</p>"+archiveCounters(Progress)+archiveScopeHTML(s)+
+  (r.state==="stopped"?'<p class="hint">已停止，未发布隔离目录。重试会按原范围从头恢复。</p>':"")+
   (x?"<p>已恢复 "+esc(r.restored)+" 项 · 读回通过 "+x.VerifiedFiles+" 个文件 · "+size(x.VerifiedBytes)+" · 提示 "+esc(r.warnings)+" 条</p>"+
-   (x.Notes.length?'<details open><summary>提示明细，最多 100 条</summary><ol>'+x.Notes.map(n=>"<li>"+esc(n)+"</li>").join("")+"</ol></details>":""):'<p class="hint">此记录没有读回统计。</p>')+
+   (x.Notes.length?'<details open><summary>提示明细，最多 100 条</summary><ol>'+x.Notes.map(n=>"<li>"+esc(n)+"</li>").join("")+"</ol></details>":""):Progress?"":'<p class="hint">此记录没有读回统计。</p>')+
   (active(r)||next&&active(next)?'<p class="hint">任务状态每 3 秒刷新。</p>':"")+retryDest+
   '<div class="pager">'+button("archive-history","返回记录",before)+button("archive-report","刷新详情",r.id)+
-  (r.state==="queued"?button("archive-cancel","取消排队",r.id):"")+
+  archiveStopButton(r)+
   (retryDest?button("archive-retry",s?"原池重试所选路径":"原池重试整版",r.id):"")+
   (RetryAvailable?button("archive-alt-restore",s?"换池重试所选路径":"换池重试整版",r.copy):"")+button("archive-export","导出 JSON")+"</div></section>";
 }

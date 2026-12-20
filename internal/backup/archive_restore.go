@@ -45,9 +45,14 @@ func (s *Store) RestoreReplica(ctx context.Context, t Target, d Destination, run
 		return empty, err
 	}
 	reader := archiveReader{ctx: ctx, o: o, r: receipt, idx: idx}
-	progress.emit("恢复并读回文件", 0, 0, v)
-	dest := filepath.Join(d.Root, "archive-"+run)
 	var out ArchiveResult
+	emit := func(done int64) {
+		if progress != nil {
+			progress(CopyProgress{Phase: "恢复并读回文件", Done: done, Total: v.Bytes, Entries: out.VerifiedFiles, Count: v.Entries, VerifiedBytes: out.VerifiedBytes})
+		}
+	}
+	emit(0)
+	dest := filepath.Join(d.Root, "archive-"+run)
 	out.RestoreResult, err = restoreTreeFrom(ctx, v.ID, entries, "", dest, d.Work, d.Owners, func(path string, e Entry) error {
 		reader.progress = nil
 		if offsets != nil {
@@ -57,14 +62,14 @@ func (s *Store) RestoreReplica(ctx context.Context, t Target, d Destination, run
 		}
 		start := reader.done
 		reader.progress = func(p CopyProgress) {
-			progress.emit("恢复并读回文件", out.VerifiedBytes+p.Done-start, out.VerifiedFiles, v)
+			emit(out.VerifiedBytes + p.Done - start)
 		}
-		if err := writeFile(io.LimitReader(&reader, e.Size), path, e); err != nil {
+		if err := writeFileContext(ctx, io.LimitReader(&reader, e.Size), path, e); err != nil {
 			return err
 		}
 		out.VerifiedFiles++
 		out.VerifiedBytes += e.Size
-		progress.emit("恢复并读回文件", out.VerifiedBytes, out.VerifiedFiles, v)
+		emit(out.VerifiedBytes)
 		return nil
 	}, func() error {
 		if out.VerifiedBytes != scope.Bytes || out.VerifiedFiles != scope.Files || checkID(o, t.ID) != nil {

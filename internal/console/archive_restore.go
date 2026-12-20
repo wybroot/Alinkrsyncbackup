@@ -209,6 +209,8 @@ func (c *Console) archiveHistory(s session, before, filter string) (any, error) 
 		clause = " AND z.state IN ('queued','running')"
 	case "failed":
 		clause = " AND z.state IN ('failed','interrupted')"
+	case "stopped":
+		clause = " AND z.state IN ('stopped','canceled')"
 	case "partial":
 		clause = " AND z.state='partial'"
 	case "retry":
@@ -220,6 +222,11 @@ func (c *Console) archiveHistory(s session, before, filter string) (any, error) 
  FROM replica_restores z JOIN copies c ON z.copy=c.id JOIN replicas r ON r.id=c.replica JOIN plans p ON r.job=p.id
  LEFT JOIN replica_restore_retries t ON t.run=z.id
  WHERE z.actor=? AND (?='*' OR p.host=?) AND z.rowid<?`+clause+` ORDER BY z.rowid DESC LIMIT 51`, s.Name, s.Scope, s.Scope, cursor)
+	for _, row := range rows {
+		if run := c.archiveRuns[row["id"]]; run != nil {
+			run.describe(row)
+		}
+	}
 	next := ""
 	if len(rows) > 50 {
 		rows = rows[:50]

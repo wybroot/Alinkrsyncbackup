@@ -46,6 +46,7 @@ type CopyProgress struct {
 	LockedThrough  int64
 	Phase          string
 	Done, Total    int64
+	VerifiedBytes  int64 `json:",omitempty"`
 	Entries, Count int
 }
 type ProgressFunc func(CopyProgress)

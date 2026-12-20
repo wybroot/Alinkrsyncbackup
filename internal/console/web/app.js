@@ -19,7 +19,7 @@ function noticePage(){
  return reminderSummary(data.reminders)+button("page","查看告警历史","incidents")+incidentTable+"<p class='hint'>认领即确认，记录经办人。系统检测到告警条件消失后自动解除。</p>"+channelsTable+history;
 }
 const roles={admin:"管理员",operator:"备份运维",restorer:"恢复员",auditor:"审计员"};
-const labels={queued:"排队中",running:"运行中",canceling:"取消中",canceled:"已取消",failed:"失败",succeeded:"成功",ready:"可用",suspect:"疑似损坏"};
+const labels={stopped:"已停止",queued:"排队中",running:"运行中",canceling:"取消中",canceled:"已取消",failed:"失败",succeeded:"成功",ready:"可用",suspect:"疑似损坏"};
 Object.assign(labels,{previewing:"正在预览",preview:"待确认",reverting:"回退中",reverted:"已回退",interrupted:"已中断",partial:"部分完成",waiting:"等待计划",abandoned:"已放弃",retiring:"正在清理",expired:"已清理"});
 Object.assign(labels,{sending:"投递中",retired:"已停用"});
 const active=r=>["queued","running","canceling"].includes(r.state);

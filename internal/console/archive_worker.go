@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strconv"
 	"time"
 )
@@ -43,7 +42,10 @@ func (c *Console) authorizeArchive(row []string) (archivePreview, error) {
 
 func (c *Console) finishArchive(row []string, result backup.ArchiveResult, runErr error) error {
 	state, msg := result.State, "已恢复并逐文件读回通过"
-	if runErr != nil {
+	run := c.archiveRuns[row[0]]
+	if run != nil && run.stopping && runErr != nil {
+		state, msg = "stopped", "用户已停止，未发布隔离目录"
+	} else if runErr != nil {
 		state, msg = "failed", "恢复失败，请核对副本完整性、目标空间和目录权限"
 		switch {
 		case errors.Is(runErr, errArchiveChanged):
@@ -61,6 +63,15 @@ func (c *Console) finishArchive(row []string, result backup.ArchiveResult, runEr
 	return c.db.Transaction(func() error {
 		if err := c.db.Exec("UPDATE replica_restores SET state=?,phase=?,ended=unixepoch(),restored=?,warnings=? WHERE id=?", state, msg, strconv.Itoa(result.Restored), strconv.Itoa(len(result.Warnings)), row[0]); err != nil {
 			return err
+		}
+		if run != nil {
+			raw, err := json.Marshal(run.stats)
+			if err != nil {
+				return err
+			}
+			if err = c.db.Exec("INSERT INTO replica_restore_progress(run,body) VALUES(?,?)", row[0], string(raw)); err != nil {
+				return err
+			}
 		}
 		if err := c.saveArchiveResult(row[0], result, runErr); err != nil {
 			return err
@@ -100,30 +111,30 @@ func (c *Console) restoreArchiveOne(parent context.Context) (bool, error) {
 	defer c.releaseTransfer(copyLane)
 	dest, target := c.destinations[p.Destination], c.targets[p.Pool]
 	err = c.db.Exec("UPDATE replica_restores SET state='running',phase='核对目标池、签名清单和可用空间' WHERE id=?", row[0])
-	c.mu.Unlock()
 	if err != nil {
+		c.mu.Unlock()
 		return false, err
 	}
 	ctx, cancel := context.WithTimeout(parent, time.Duration(settings.CopyHours)*time.Hour)
 	defer cancel()
+	run := &archiveRun{cancel: cancel, stats: archiveProgress{Started: now()}}
+	if c.archiveRuns == nil {
+		c.archiveRuns = map[string]*archiveRun{}
+	}
+	c.archiveRuns[row[0]] = run
+	c.mu.Unlock()
 	ctx = backup.WithBandwidth(ctx, settings.CopyKiB)
 	var last time.Time
-	var progressErr error
+	var latest backup.CopyProgress
 	progress := func(v backup.CopyProgress) {
-		if progressErr != nil || time.Since(last) < time.Second {
+		latest = v
+		if v.Entries != v.Count && time.Since(last) < time.Second {
 			return
 		}
 		last = time.Now()
-		msg := "恢复并读回文件"
-		if v.Total > 0 {
-			msg += fmt.Sprintf(" %d%% · %d/%d B", int(100*float64(v.Done)/float64(v.Total)), v.Done, v.Total)
-		}
 		c.mu.Lock()
-		progressErr = c.db.Exec("UPDATE replica_restores SET phase=? WHERE id=?", msg, row[0])
+		run.observe(v)
 		c.mu.Unlock()
-		if progressErr != nil {
-			cancel()
-		}
 	}
 	var paths []string
 	if p.Scope != nil {
@@ -132,10 +143,20 @@ func (c *Console) restoreArchiveOne(parent context.Context) (bool, error) {
 	result, runErr := c.store.RestoreReplica(ctx, target, dest, row[0], p.version, paths, progress, func() error {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		_, e := c.authorizeArchive(row)
-		return e
+		if run.stopping {
+			return context.Canceled
+		}
+		if _, e := c.authorizeArchive(row); e != nil {
+			return e
+		}
+		run.publishing = true
+		return nil
 	})
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer delete(c.archiveRuns, row[0])
+	if latest.Phase != "" {
+		run.observe(latest)
+	}
 	return true, c.finishArchive(row, result, runErr)
 }

@@ -1060,3 +1060,17 @@ test("history displays retry links and filtered pagination",()=>{
  assert.match(html,/更早记录/);
  assert.match(html,/失败或中断/);
 });
+
+test("only running restores before publication offer stop",()=>{
+ const {run}=consoleUI();
+ for(const state of ["queued","stopped","interrupted","failed","succeeded","partial"]){
+  assert.doesNotMatch(run(`archiveStopButton({state:"${state}",canStop:"1"})`),/停止恢复/);
+ }
+ assert.match(run(`archiveHistoryHTML({Items:[{id:"a",state:"running",canStop:"1"}]})`),/停止恢复/);
+ assert.doesNotMatch(run(`archiveReportHTML({Run:{state:"running",phase:"正在发布隔离目录"}})`),/停止恢复/);
+ const html=run(`archiveReportHTML({Run:{state:"stopped"},Progress:{Known:true,ReadBytes:50,TotalBytes:100,VerifiedBytes:10,VerifiedFiles:1,TotalFiles:10}})`);
+ assert.match(html,/从头恢复/);
+ assert.match(html,/已读 \/ 所选数据/);
+ assert.match(html,/1 \/ 10/);
+ assert.doesNotMatch(html,/此记录没有读回统计/);
+});

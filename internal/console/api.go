@@ -101,7 +101,7 @@ func (c *Console) Handler() http.Handler {
 		"GET /api/v1/archive-points", "POST /api/v1/archive-points/{id}/preview", "POST /api/v1/archive-points/{id}/apply",
 		"POST /api/v1/archive-points/{id}/check-preview", "POST /api/v1/archive-points/{id}/check-apply",
 		"POST /api/v1/archive-checks/{id}/retry-preview", "GET /api/v1/archive-checks", "GET /api/v1/archive-checks/{id}", "POST /api/v1/archive-checks/{id}/cancel",
-		"POST /api/v1/archive-restores/{id}/retry-preview", "GET /api/v1/archive-restores", "POST /api/v1/archive-restores/{id}/cancel",
+		"POST /api/v1/archive-restores/{id}/retry-preview", "GET /api/v1/archive-restores", "POST /api/v1/archive-restores/{id}/cancel", "POST /api/v1/archive-restores/{id}/stop",
 		"GET /api/v1/replicas/{id}/coverage", "POST /api/v1/replicas/{id}/backfills/preview", "POST /api/v1/replicas/{id}/backfills/apply",
 		"GET /api/v1/replicas/{id}/backfills", "GET /api/v1/backfills/{id}", "POST /api/v1/backfills/{id}/retry",
 		"POST /api/v1/stagger-batches/preview", "POST /api/v1/stagger-batches/apply", "POST /api/v1/stagger-batches/{id}/restore", "GET /api/v1/stagger-batches", "GET /api/v1/stagger-batches/{id}",
@@ -346,6 +346,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 			case "POST /api/v1/archive-points/{id}/apply":
 				out, e = c.enqueueArchive(s, id, in.Token)
 				after = func() { delete(c.archivePreviews, s.CSRF) }
+			case "POST /api/v1/archive-restores/{id}/stop":
+				after, e = c.stopArchive(s, id)
 			case "POST /api/v1/archive-restores/{id}/cancel":
 				e = c.cancelArchive(s, id)
 			case "POST /api/v1/replicas/{id}/backfills/apply":

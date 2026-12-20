@@ -31,12 +31,31 @@ func copyFile(source *os.Root, target string, e Entry) error {
 }
 
 func writeFile(in io.Reader, target string, e Entry) error {
+	return writeFileContext(context.Background(), in, target, e)
+}
+
+type readbackReader struct {
+	ctx  context.Context
+	file *os.File
+}
+
+func (r readbackReader) Read(b []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.file.Read(b)
+}
+
+func writeFileContext(ctx context.Context, in io.Reader, target string, e Entry) error {
 	out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
 		return err
 	}
 	defer out.Close()
 	if _, err = io.Copy(out, in); err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
 		return err
 	}
 	if err = out.Sync(); err != nil {
@@ -46,7 +65,7 @@ func writeFile(in io.Reader, target string, e Entry) error {
 		return err
 	}
 	h := sha256.New()
-	n, err := io.Copy(h, out)
+	n, err := io.Copy(h, readbackReader{ctx, out})
 	if err != nil {
 		return err
 	}
@@ -174,6 +193,9 @@ func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection,
 		return result, errors.New("没有可恢复的条目")
 	}
 	for i := len(written) - 1; i >= 0; i-- {
+		if err = ctx.Err(); err != nil {
+			return result, err
+		}
 		e := written[i]
 		if metaErr := metadata(filepath.Join(stage, string(e.Path)), e, owners); metaErr != nil {
 			result.Warnings = append(result.Warnings, fmt.Sprintf("%q %s", e.Path, metaErr))
