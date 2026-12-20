@@ -909,7 +909,7 @@ test("batch report filters unresolved items and exports the complete report",asy
  const {run}=consoleUI();
  const html=run(`const checked={Run:{id:"c",name:"<job>",state:"interrupted",passed:"1",failed:"1",total:"3"},Items:[
  {Path:"done",State:"passed"},{Path:"<file>",State:"failed",Detail:"<note>",Digest:"<hash>"},{Path:"waiting",State:"pending"}]};
- checkReportHTML(checked,"",true)`);
+ checkReportHTML(checked,"","unresolved")`);
  assert.match(html,/预览重试 2 项/);
  assert.match(html,/&lt;file&gt;/);
  assert.match(html,/未完成/);
@@ -942,4 +942,29 @@ test("verified parts advance before a file completes and legacy records retain f
  const legacy=run('checkProgress({...task,plannedBytes:""})');
  assert.doesNotMatch(legacy,/分卷通过|仅空文件|NaN/);
  assert.match(legacy,/文件 0\/1/);
+});
+
+test("large check preview shows the last page but confirms all batches",()=>{
+ const {run}=consoleUI();
+ const html=run(`checkPreviewHTML({Items:Array.from({length:205},(_,i)=>({Path:"file-"+i+"!",Bytes:1})),Batches:3,BatchSize:100},null,2)`);
+ assert.match(html,/第 3 \/ 3 页/);
+ assert.match(html,/分 3 批执行/);
+ assert.match(html,/file-204!/);
+ assert.doesNotMatch(html,/file-199!|下一页/);
+ assert.match(html,/确认批量读回/);
+});
+test("large report filters across pages and links the parent check",()=>{
+ const {run}=consoleUI();
+ const html=run(`const batch={Run:{id:"child",retryOf:"parent",state:"failed",total:"205",passed:"1",failed:"103"},
+ Items:Array.from({length:205},(_,i)=>({Path:"item-"+i+"!",State:i===0?"passed":i<104?"failed":"pending"}))};
+ checkReportHTML(batch,"","failed",1)`);
+ assert.match(html,/预览重试 103 项/);
+ assert.match(html,/查看原报告/);
+ assert.match(html,/第 2 \/ 2 页/);
+ assert.match(html,/item-103!/);
+ assert.doesNotMatch(html,/item-0!|item-104!/);
+ const pending=run('checkReportHTML(batch,"","pending",0)');
+ assert.match(pending,/预览重试 101 项/);
+ assert.match(pending,/item-104!/);
+ assert.doesNotMatch(pending,/item-103!/);
 });

@@ -68,23 +68,29 @@ async function archiveCommand(op,id=""){
  }else if(op==="archive-check-report"){
   const report=await api("archive-checks/"+encodeURIComponent(id));
   if(!valid())return;
-  if(v.checked?.Run.id!==id)v.failuresOnly=false;
+  if(v.checked?.Run.id!==id){v.checkFilter="all";v.checkPage=0}
   v.checked=report;watch=active(report.Run);
-  html=checkReportHTML(report,v.checkCursor,v.failuresOnly);
- }else if(op==="archive-check-filter"){
-  v.failuresOnly=!v.failuresOnly;
-  html=checkReportHTML(v.checked,v.checkCursor,v.failuresOnly);
+  html=checkReportHTML(report,v.checkCursor,v.checkFilter,v.checkPage);
+ }else if(op==="archive-check-filter"||op==="archive-check-page"){
+  if(op==="archive-check-filter"){v.checkFilter=id||"unresolved";v.checkPage=0}
+  else v.checkPage=Number(id);
+  html=checkReportHTML(v.checked,v.checkCursor,v.checkFilter,v.checkPage);
+  if(active(v.checked.Run)){watch=true;op="archive-check-report";id=v.checked.Run.id}
+ }else if(op==="archive-check-plan-page"){
+  html=checkPreviewHTML(v.check,v.retryRun,Number(id));
  }else if(op==="archive-check-preview"||op==="archive-check-retry"){
   const retry=op==="archive-check-retry",run=retry?v.checked.Run:null;
-  const copy=retry?run.copy:v.files.copy;
-  const paths=retry?v.checked.Items.filter(x=>x.State!=="passed").map(x=>x.Path):[...v.files.chosen];
-  if(!paths.length)throw Error("请先选择文件或目录");
-  const request={Target:retry?run.destination:v.files.dest,Paths:paths};
-  if(!retry)request.Recursive=true;
-  const plan=await api("archive-points/"+encodeURIComponent(copy)+"/check-preview","POST",request);
+  let plan;
+  if(retry){
+   const filter=["failed","pending"].includes(v.checkFilter)?v.checkFilter:"";
+   plan=await api("archive-checks/"+encodeURIComponent(run.id)+"/retry-preview","POST",{Filter:filter});
+  }else{
+   if(!v.files.chosen.size)throw Error("请先选择文件或目录");
+   plan=await api("archive-points/"+encodeURIComponent(v.files.copy)+"/check-preview","POST",{Target:v.files.dest,Paths:[...v.files.chosen],Recursive:true});
+  }
   if(!valid())return;
-  if(retry&&plan.Origin!==run.origin)throw Error("原版本已变化，请重新选择");
-  v.check=plan;
+  if(retry&&(plan.Origin!==run.origin||plan.Copy!==run.copy||plan.RetryOf!==run.id))throw Error("原版本已变化，请重新选择");
+  v.check=plan;v.retryRun=run;
   html=checkPreviewHTML(plan,run);
  }else if(op==="archive-check-apply"||op==="archive-check-cancel"){
   const apply=op==="archive-check-apply";
@@ -254,7 +260,7 @@ function archiveFilesHTML(f){
   (f.page.Hidden?'<p class="alert">有 '+f.page.Hidden+" 个非 UTF-8 路径无法显示，选择父目录会包含这些条目。</p>":"")+
   table(f.query?"搜索结果":"/"+f.dir,["选择","名称","类型或大小","修改时间","历史"],rows,"没有匹配的条目")+
   '<div class="pager">'+(f.offset?button("archive-filepage","上一页",String(f.offset-100)):"")+"第 "+(f.offset/100+1)+" 页"+(f.page.Next?button("archive-filepage","下一页",String(f.page.Next)):"")+"</div>"+
-  '<p class="hint">可跨页选择。恢复目录会包含全部子项。批量读回会展开目录、跳过链接，去重后每批最多 100 个普通文件，不写入恢复目录。</p>'+
+  '<p class="hint">可跨页选择。恢复目录会包含全部子项。批量读回会展开目录、跳过链接，展开去重后最多 1000 个普通文件，每 100 个一批，不写入恢复目录。</p>'+
   (picked?'<ol class="selected-paths">'+picked+"</ol>":"")+
   '<div class="pager">'+button("archive-first","返回副本列表")+(picked?button("archive-clear","清空选择")+button("archive-check-preview","批量读回"):"")+button("archive-selection","预览所选 · "+f.chosen.size,"","primary")+"</div></section>";
 }
@@ -330,14 +336,23 @@ function archiveTimelineHTML(t,before,checking=-1){
   '<div class="pager">'+button("archive-edit","返回原列表")+(before?button("archive-timeline-page","最新记录"):"")+(t.Next?button("archive-timeline-page","更早记录",t.Next):"")+'</div></section>';
 }
 
-function checkPreviewHTML(p,run){
+function checkPage(items,index,op){
+ const count=Math.ceil(items.length/100);
+ const page=Math.max(0,Math.min(Number(index)||0,count-1));
+ const pager=count>1?'<div class="pager">'+(page?button(op,"上一页",String(page-1)):"")+
+  "第 "+(page+1)+" / "+count+" 页 · 共 "+items.length+" 项"+(page+1<count?button(op,"下一页",String(page+1)):"")+"</div>":"";
+ return {rows:items.slice(page*100,page*100+100),pager};
+}
+function checkPreviewHTML(p,run,index=0){
+ const page=checkPage(p.Items,index,"archive-check-plan-page");
  return '<section id="archiveRestore"><h3>核对批量读回范围</h3><p>'+esc(p.Name)+" · "+esc(p.Pool)+" · "+esc(p.Origin)+"</p>"+
   "<p>"+(p.Directories?"选中 "+esc(p.Directories)+" 个目录 · ":"")+p.Items.length+" 个文件 · 逻辑大小 "+size(p.Bytes)+"</p>"+
   (p.SkippedLinks?'<p class="alert">已跳过 '+esc(p.SkippedLinks)+" 个符号链接，链接目标不会被跟随。</p>":"")+
   "<p>预计读取 "+esc(p.Parts)+" 个分卷 · "+size(p.ReadBytes)+" · 有效至 "+when(p.Expires)+"</p>"+
   '<p class="hint">共享分卷只计算一次。预估不含清单、重试和协议开销。</p>'+
   '<p class="hint">只读所需分卷，核对文件 SHA-256。不写入恢复目录，不更新整版复核时间。</p>'+
-  table("签名清单",["路径","大小","预期 SHA-256"],p.Items.map(x=>[esc(x.Path),size(x.Bytes),"<small>"+esc(x.Digest)+"</small>"]))+
+  (p.Batches>1?"<p>分 "+esc(p.Batches)+" 批执行，每批最多 "+esc(p.BatchSize)+" 个文件。确认后将提交全部页面。</p>":"")+
+  page.pager+table("签名清单",["路径","大小","预期 SHA-256"],page.rows.map(x=>[esc(x.Path),size(x.Bytes),"<small>"+esc(x.Digest)+"</small>"]))+
   '<div class="pager">'+(run?button("archive-check-report","返回原报告",run.id):button("archive-edit","修改选择"))+
   button("archive-check-apply","确认批量读回","","primary")+"</div></section>";
 }
@@ -360,15 +375,21 @@ function checkHistoryHTML(list,before){
   '<div class="pager">'+button("archive-check-history","最新记录")+(before?button("archive-check-history","刷新本页",before):"")+
   (list.Next?button("archive-check-history","更早记录",list.Next):"")+"</div></section>";
 }
-function checkReportHTML({Run:r,Items:items},before,filtered){
- const pending=items.filter(x=>x.State!=="passed");
- const rows=(filtered?pending:items).map(x=>[esc(x.Path),size(x.Bytes),"<small>"+esc(x.Digest)+"</small>",
+function checkReportHTML({Run:r,Items:items},before,filter="all",index=0){
+ const unresolved=items.filter(x=>x.State!=="passed");
+ const scope=filter==="failed"||filter==="pending"?unresolved.filter(x=>x.State===filter):unresolved;
+ const page=checkPage(filter==="all"?items:scope,index,"archive-check-page");
+ const filters=Object.entries({all:"全部",unresolved:"失败和未完成",failed:"仅失败",pending:"仅未完成"}).map(([key,label])=>
+  button("archive-check-filter",label,key,filter===key?"primary":"")).join("");
+ const rows=page.rows.map(x=>[esc(x.Path),size(x.Bytes),"<small>"+esc(x.Digest)+"</small>",
   (x.State==="passed"?'<span class="tag succeeded">通过</span>':x.State==="failed"?'<span class="tag failed">失败</span>':"未完成")+"<small>"+esc(x.Detail)+"</small>"]);
  return '<section id="archiveRestore"><h3>批量读回 · '+esc(r.name)+"</h3><p>"+esc(r.pool)+" · "+esc(r.origin)+" · "+badge(r.state)+"</p>"+
   "<p>"+when(r.created)+" 至 "+when(r.ended)+"</p>"+checkProgress(r)+
   (r.logicalBytes?"<p>选中目录 "+esc(r.directories)+" 个 · 跳过链接 "+esc(r.skippedLinks)+" 个 · 文件逻辑大小 "+size(r.logicalBytes)+"</p>":"")+
   '<p class="hint">分卷进度按已通过长度和摘要核对的字节数统计。仅任务成功时确认整批所选文件通过。'+(active(r)?"每 3 秒刷新。":"导出包含所有文件路径和预期摘要。")+"</p>"+
   '<div class="pager">'+button("archive-check-history","返回读回记录",before)+button("archive-check-report","刷新明细",r.id)+checkCancel(r)+
-  (!active(r)?button("archive-check-export","导出 JSON")+(pending.length?button("archive-check-filter",filtered?"显示全部":"仅失败和未完成")+button("archive-check-retry","预览重试 "+pending.length+" 项"):""):"")+"</div>"+
-  table("逐文件读回",["路径","大小","预期 SHA-256","结果"],rows)+"</section>";
+  (r.retryOf?button("archive-check-report","查看原报告",r.retryOf):"")+
+  (!active(r)?button("archive-check-export","导出 JSON")+(scope.length?button("archive-check-retry","预览重试 "+scope.length+" 项"):""):"")+"</div>"+
+  (!active(r)&&unresolved.length?'<div class="pager">'+filters+"</div><small>重试覆盖当前筛选下所有页面的失败或未完成项。</small>":"")+
+  page.pager+table("逐文件读回",["路径","大小","预期 SHA-256","结果"],rows,"当前筛选没有匹配文件")+"</section>";
 }

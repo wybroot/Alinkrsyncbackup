@@ -14,7 +14,9 @@ type checkPreview struct {
 	Copy, Origin, Name, Pool, Destination, Token string
 	Expires                                      int64
 	backup.ArchiveCheckPlan
-	binding string
+	BatchSize, Batches int
+	RetryOf            string `json:",omitempty"`
+	binding            string
 }
 
 func (c *Console) previewCheck(r *http.Request, s session, id string, in action) (any, error) {
@@ -22,7 +24,38 @@ func (c *Console) previewCheck(r *http.Request, s session, id string, in action)
 	if json.Unmarshal(in.Paths, &paths) != nil || len(paths) == 0 || !(backup.Delivery{Paths: paths}).ValidSelection() {
 		return nil, problem("请选择 1 至 100 个有效路径")
 	}
-	p, err := c.archivePlan(s, id, in.Target)
+	return c.prepareCheck(r, s, id, in.Target, paths, in.Recursive, "")
+}
+
+// Rebuild a retry from the complete report, independent of the visible page.
+// Only terminal runs have a stable set of unresolved paths.
+func (c *Console) retryCheckPreview(r *http.Request, s session, id string, in action) (any, error) {
+	if in.Paths != nil || in.Target != "" || in.Recursive || (in.Filter != "" && in.Filter != "failed" && in.Filter != "pending") {
+		return nil, problem("重试仅支持按失败或未完成状态选择")
+	}
+	report, err := c.checkReport(s, id)
+	if err != nil {
+		return nil, err
+	}
+	switch report.Run["state"] {
+	case "failed", "interrupted", "canceled":
+	default:
+		return nil, problem("仅可重试已结束且有未通过项的读回任务")
+	}
+	var paths []string
+	for _, item := range report.Items {
+		if (item.State == "failed" || item.State == "pending") && (in.Filter == "" || item.State == in.Filter) {
+			paths = append(paths, item.Path)
+		}
+	}
+	if len(paths) == 0 {
+		return nil, problem("没有符合条件的重试文件")
+	}
+	return c.prepareCheck(r, s, report.Run["copy"], report.Run["destination"], paths, false, id)
+}
+
+func (c *Console) prepareCheck(r *http.Request, s session, id, target string, paths []string, recursive bool, retryOf string) (any, error) {
+	p, err := c.archivePlan(s, id, target)
 	if err != nil {
 		return nil, err
 	}
@@ -30,13 +63,13 @@ func (c *Console) previewCheck(r *http.Request, s session, id string, in action)
 	ctx, cancel := context.WithTimeout(backup.WithBandwidth(r.Context(), c.settings.Values.CopyKiB), 5*time.Minute)
 	defer cancel()
 	c.mu.Unlock()
-	plan, err := c.store.PreviewReplicaCheck(ctx, t, p.version, paths, in.Recursive)
+	plan, err := c.store.PreviewReplicaCheck(ctx, t, p.version, paths, recursive)
 	c.mu.Lock()
 	current, ok := c.current(r)
 	if !ok || current.CSRF != s.CSRF {
 		return nil, problem("会话已变化")
 	}
-	live, e := c.archivePlan(current, id, in.Target)
+	live, e := c.archivePlan(current, id, target)
 	if e != nil || live.binding != p.binding {
 		return nil, problem("副本或权限已变化，请重新预览")
 	}
@@ -55,7 +88,8 @@ func (c *Console) previewCheck(r *http.Request, s session, id string, in action)
 			delete(c.checkPreviews, k)
 		}
 	}
-	preview := checkPreview{Copy: id, Name: p.Name, Pool: p.Pool, Origin: p.Origin, Destination: p.Destination, Token: token(), Expires: now() + 300, ArchiveCheckPlan: plan, binding: p.binding}
+	preview := checkPreview{Copy: id, Name: p.Name, Pool: p.Pool, Origin: p.Origin, Destination: p.Destination, Token: token(), Expires: now() + 300, ArchiveCheckPlan: plan, binding: p.binding, RetryOf: retryOf,
+		BatchSize: backup.ArchiveCheckBatchSize, Batches: (len(plan.Items) + backup.ArchiveCheckBatchSize - 1) / backup.ArchiveCheckBatchSize}
 	c.checkPreviews[s.CSRF] = preview
 	return preview, nil
 }
@@ -88,12 +122,19 @@ func (c *Console) enqueueCheck(s session, copyID, key string) (record, error) {
 	if err = c.db.Exec("INSERT INTO archive_check_stats(run,logical,parts,planned,dirs,links) VALUES(?,?,?,?,?,?)", id, stamp(p.Bytes), stamp(p.Parts), stamp(p.ReadBytes), strconv.Itoa(p.Directories), strconv.Itoa(p.SkippedLinks)); err != nil {
 		return nil, err
 	}
-	return record{"id": id}, audit(c.db, s.Name, fmt.Sprintf("提交副本批量读回 %s · %d 个文件", id, len(p.Items)), p.Origin)
+	label := fmt.Sprintf("提交副本批量读回 %s · %d 个文件 · %d 批", id, len(p.Items), p.Batches)
+	if p.RetryOf != "" {
+		if err = c.db.Exec("INSERT INTO archive_check_retries(run,parent) VALUES(?,?)", id, p.RetryOf); err != nil {
+			return nil, err
+		}
+		label += " · 重试自 " + p.RetryOf
+	}
+	return record{"id": id}, audit(c.db, s.Name, label, p.Origin)
 }
 
-const checkFields = "seq id copy name origin pool destination created ended state phase total passed failed logicalBytes parts plannedBytes directories skippedLinks readParts readBytes"
-const checkColumns = `SELECT z.rowid,z.id,z.copy,p.name,c.origin,r.target,z.destination,z.created,z.ended,z.state,z.phase,z.total,z.passed,z.failed,b.logical,b.parts,b.planned,b.dirs,b.links,b.read_parts,b.read_bytes`
-const checkFrom = ` FROM archive_checks z LEFT JOIN archive_check_stats b ON b.run=z.id JOIN copies c ON z.copy=c.id JOIN replicas r ON r.id=c.replica JOIN plans p ON r.job=p.id
+const checkFields = "seq id copy name origin pool destination created ended state phase total passed failed logicalBytes parts plannedBytes directories skippedLinks readParts readBytes retryOf"
+const checkColumns = `SELECT z.rowid,z.id,z.copy,p.name,c.origin,r.target,z.destination,z.created,z.ended,z.state,z.phase,z.total,z.passed,z.failed,b.logical,b.parts,b.planned,b.dirs,b.links,b.read_parts,b.read_bytes,t.parent`
+const checkFrom = ` FROM archive_checks z LEFT JOIN archive_check_retries t ON t.run=z.id LEFT JOIN archive_check_stats b ON b.run=z.id JOIN copies c ON z.copy=c.id JOIN replicas r ON r.id=c.replica JOIN plans p ON r.job=p.id
  WHERE z.actor=? AND (?='*' OR p.host=?)`
 
 func (c *Console) checkHistory(s session, before string) (any, error) {

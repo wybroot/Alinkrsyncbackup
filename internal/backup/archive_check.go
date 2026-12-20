@@ -16,11 +16,14 @@ type ArchiveCheckItem struct {
 }
 
 func checkSelection(files []Entry, paths []string) ([]ArchiveCheckItem, error) {
-	if len(paths) == 0 || !(Delivery{Paths: paths}).ValidSelection() {
+	if len(paths) == 0 || len(paths) > maxCheckFiles {
 		return nil, ErrReplicaVerify
 	}
 	wanted := make(map[string]bool, len(paths))
 	for _, path := range paths {
+		if !validRelative(path) || wanted[path] {
+			return nil, ErrReplicaVerify
+		}
 		wanted[path] = true
 	}
 	var offset int64
@@ -111,11 +114,20 @@ func (s *Store) CheckReplicaFiles(ctx context.Context, t Target, v Version, item
 			return progressErr
 		}
 	}
+	// An unreadable part may contain hundreds of small files. Remember the
+	// failed part until we reach the next one, even across batch boundaries.
+	var badPart int64 = -1
 	for i, e := range plan {
 		if err = ctx.Err(); err != nil {
 			return err
 		}
-		detail := a.checkFile(e.offset, e.Bytes, e.Digest)
+		detail := "分卷不可读或校验失败"
+		if e.Bytes == 0 || e.offset/partSize != badPart {
+			detail = a.checkFile(e.offset, e.Bytes, e.Digest)
+			if detail != "" && a.done < e.offset+e.Bytes {
+				badPart = a.done / partSize
+			}
+		}
 		if progressErr != nil {
 			return progressErr
 		}

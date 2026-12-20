@@ -75,7 +75,27 @@ func (c *Console) checkArchiveOne(parent context.Context) (bool, error) {
 	c.checkCancels[row[0]] = cancel
 	c.mu.Unlock()
 
-	passed, failed := 0, 0
+	passed, failed, saved := 0, 0, 0
+	// Checkpoint large selections every batch and during slower reads. A
+	// normal cancellation flushes the completed prefix before closing the run.
+	var lastSave time.Time
+	saveFiles := func() error {
+		done := passed + failed
+		if done == saved {
+			return nil
+		}
+		raw, e := json.Marshal(items)
+		if e != nil {
+			return e
+		}
+		phase := fmt.Sprintf("已读回 %d/%d 个文件", done, len(items))
+		if e = c.db.Exec("UPDATE archive_checks SET items=?,passed=?,failed=?,phase=CASE WHEN state='canceling' THEN phase ELSE ? END WHERE id=?", string(raw), strconv.Itoa(passed), strconv.Itoa(failed), phase, row[0]); e != nil {
+			return e
+		}
+		saved = done
+		lastSave = time.Now()
+		return nil
+	}
 	progress := func() error {
 		item := items[passed+failed]
 		if item.State == "passed" {
@@ -83,16 +103,24 @@ func (c *Console) checkArchiveOne(parent context.Context) (bool, error) {
 		} else {
 			failed++
 		}
-		raw, e := json.Marshal(items)
-		if e != nil {
-			return e
+		done := passed + failed
+		boundary := done%backup.ArchiveCheckBatchSize == 0
+		if !boundary && len(items) > backup.ArchiveCheckBatchSize && time.Since(lastSave) < time.Second {
+			return ctx.Err()
 		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		if e := saveFiles(); e != nil {
+			return e
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return c.db.Exec("UPDATE archive_checks SET items=?,passed=?,failed=?,phase=? WHERE id=?", string(raw), strconv.Itoa(passed), strconv.Itoa(failed), fmt.Sprintf("已读回 %d/%d 个文件", passed+failed, len(items)), row[0])
+		if boundary && done < len(items) {
+			_, e := c.checkPermission(row)
+			return e
+		}
+		return nil
 	}
 	var readParts, readBytes int64
 	var last time.Time
@@ -114,6 +142,9 @@ func (c *Console) checkArchiveOne(parent context.Context) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.checkCancels, row[0])
+	if err = saveFiles(); err != nil {
+		return true, err
+	}
 	if err = saveStats(); err != nil {
 		return true, err
 	}

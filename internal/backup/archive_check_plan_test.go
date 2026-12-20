@@ -28,15 +28,15 @@ func TestArchiveCheckExpand(t *testing.T) {
 		t.Fatal(e)
 	}
 	entries = []Entry{dir("a")}
-	for i := 0; i <= 100; i++ {
-		entries = append(entries, file(fmt.Sprintf("a/%03d", i)))
+	for i := 0; i <= 1000; i++ {
+		entries = append(entries, file(fmt.Sprintf("a/%04d", i)))
 	}
 	if _, e := expandCheckPaths(entries, []string{"a"}, &ArchiveCheckPlan{}); e != ErrCheckTooLarge {
 		t.Fatal(e)
 	}
-	paths, err = expandCheckPaths(entries[:101], []string{"a"}, &ArchiveCheckPlan{})
+	paths, err = expandCheckPaths(entries[:1001], []string{"a"}, &ArchiveCheckPlan{})
 	must(t, err)
-	if len(paths) != 100 {
+	if len(paths) != 1000 {
 		t.Fatal(len(paths))
 	}
 }

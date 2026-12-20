@@ -99,7 +99,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/archive-points/{id}/explore", "POST /api/v1/archive-points/{id}/selection", "GET /api/v1/archive-restores/{id}",
 		"GET /api/v1/archive-points", "POST /api/v1/archive-points/{id}/preview", "POST /api/v1/archive-points/{id}/apply",
 		"POST /api/v1/archive-points/{id}/check-preview", "POST /api/v1/archive-points/{id}/check-apply",
-		"GET /api/v1/archive-checks", "GET /api/v1/archive-checks/{id}", "POST /api/v1/archive-checks/{id}/cancel",
+		"POST /api/v1/archive-checks/{id}/retry-preview", "GET /api/v1/archive-checks", "GET /api/v1/archive-checks/{id}", "POST /api/v1/archive-checks/{id}/cancel",
 		"GET /api/v1/archive-restores", "POST /api/v1/archive-restores/{id}/cancel",
 		"GET /api/v1/replicas/{id}/coverage", "POST /api/v1/replicas/{id}/backfills/preview", "POST /api/v1/replicas/{id}/backfills/apply",
 		"GET /api/v1/replicas/{id}/backfills", "GET /api/v1/backfills/{id}", "POST /api/v1/backfills/{id}/retry",
@@ -162,6 +162,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		out, err = c.lifecycleView(s, id)
 	case "POST /api/v1/archive-points/{id}/check-preview":
 		out, err = c.previewCheck(r, s, id, in)
+	case "POST /api/v1/archive-checks/{id}/retry-preview":
+		out, err = c.retryCheckPreview(r, s, id, in)
 	case "GET /api/v1/archive-checks":
 		out, err = c.checkHistory(s, r.URL.Query().Get("before"))
 	case "GET /api/v1/archive-checks/{id}":

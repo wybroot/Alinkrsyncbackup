@@ -9,8 +9,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const ArchiveCheckBatchSize = 100
+const maxCheckFiles = 1000
+
 var (
-	ErrCheckTooLarge = errors.New("展开后超过 100 个文件或路径总长度过大，请分批选择")
+	ErrCheckTooLarge = errors.New("展开后超过 1000 个文件或路径总长度过大，请分批选择")
 	ErrCheckPath     = errors.New("所选目录包含无法表示的文件路径，请缩小范围")
 	ErrCheckEmpty    = errors.New("所选范围内没有普通文件")
 )
@@ -69,7 +72,7 @@ func expandCheckPaths(files []Entry, paths []string, plan *ArchiveCheckPlan) ([]
 					return nil, ErrCheckPath
 				}
 				selected[p] = true
-				if len(selected) > 100 {
+				if len(selected) > maxCheckFiles {
 					return nil, ErrCheckTooLarge
 				}
 			case unix.S_IFDIR:
@@ -85,8 +88,8 @@ func expandCheckPaths(files []Entry, paths []string, plan *ArchiveCheckPlan) ([]
 	for p := range selected {
 		expanded = append(expanded, p)
 	}
-	// Keep the expanded selection usable in the retry request.
-	if raw, _ := json.Marshal(expanded); len(raw) > 255<<10 {
+	// Bound the preview and stored report independently of the HTTP input limit.
+	if raw, _ := json.Marshal(expanded); len(raw) > 1<<20 {
 		return nil, ErrCheckTooLarge
 	}
 	return expanded, nil

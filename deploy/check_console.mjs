@@ -35,6 +35,7 @@ run(`data={me:{Role:"admin"},hosts:[{id:"docs",name:"docs",type:"本机目录"}]
   if(path==="archive-points")return {Items:[{id:"22",origin:"v1",pool:"vault",name:"合同",busy:"0",bytes:"10"}],Destinations:["test"]};
   if(path==="archive-points/22/check-preview")return {Copy:"22",Origin:"v1",Pool:"vault",Name:"合同",Token:"check-ticket",Bytes:10,Parts:1,ReadBytes:200,Directories:1,SkippedLinks:1,Items:body.Paths.map(Path=>({Path,Digest:"sha",Bytes:10}))};
   if(path==="archive-points/22/check-apply")return {id:"check"};
+  if(path==="archive-checks/check/retry-preview")return {RetryOf:"check",Copy:"22",Origin:"v1",Token:"retry",Items:[{Path:"合同/合同书",Bytes:10}]};
   if(path==="archive-checks/check")return {Run:{id:"check",copy:"22",destination:"test",state:"failed",origin:"v1",pool:"vault",name:"合同",passed:"1",failed:"1",total:"2"},Items:[{Path:"通过项",State:"passed"},{Path:"合同/合同书",State:"failed",Detail:"分卷不可读"}]};
   if(path==="archive-checks")return {Items:[{id:"pending",state:"running",passed:"1",failed:"0",total:"3"}]};
   if(path==="archive-checks/pending")return {Run:{id:"pending",state:"canceled",passed:"1",failed:"0",total:"3"},Items:[]};
@@ -141,8 +142,11 @@ assert.deepEqual(JSON.parse(run('JSON.stringify(calls.find(c=>c.path==="archive-
 assert.match(element("#detail").innerHTML,/分卷不可读/);
 await press("archive-check-filter");
 assert.doesNotMatch(element("#detail").innerHTML,/通过项/);
+await press("archive-check-filter","failed");
 await press("archive-check-retry");
-assert.deepEqual(JSON.parse(run("JSON.stringify(calls.at(-1).body)")),{Target:"test",Paths:["合同/合同书"]});
+assert.equal(run("calls.at(-1).path"),"archive-checks/check/retry-preview");
+assert.deepEqual(JSON.parse(run("JSON.stringify(calls.at(-1).body)")),{Filter:"failed"});
+assert.match(element("#detail").innerHTML,/返回原报告/);
 run("dialog.close()");
 await press("archive-check-records");
 assert.match(element("#detail").innerHTML,/1\/3/);

@@ -3,6 +3,7 @@ package console
 import (
 	"alinkbackup/internal/backup"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -157,5 +158,102 @@ func TestArchiveCheckBatch(t *testing.T) {
 	must(t, err)
 	if len(entries) > 0 {
 		t.Fatal(entries)
+	}
+}
+
+func TestArchiveCheckLargeRetry(t *testing.T) {
+	f, a, job, target := replicaSetup(t)
+	c := f.c
+	other := f.login(t, "other", "restorer", "web")
+	root, work := t.TempDir(), t.TempDir()
+	must(t, os.Chmod(work, 0700))
+	c.destinations = map[string]backup.Destination{"safe": {Root: root, Work: work, Isolated: true, Allow: []string{"boss", "other"}}}
+	a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	folder := filepath.Join(f.src, "large")
+	must(t, os.Mkdir(folder, 0700))
+	for i := 0; i < 205; i++ {
+		data := []byte("sample")
+		if i == 100 {
+			data = nil
+		}
+		must(t, os.WriteFile(filepath.Join(folder, fmt.Sprintf("%03d", i)), data, 0600))
+	}
+	origin := a.post(t, "jobs/"+job+"/runs", "{}")
+	_, err := c.runOne(t.Context())
+	must(t, err)
+	ok, err := c.copyOne(t.Context())
+	must(t, err)
+	if !ok {
+		t.Fatal("missing copy")
+	}
+	base := "archive-points/1/check-"
+	body := `{"Target":"safe","Paths":["large","large/100"],"Recursive":true}`
+	preview := func(url, body string) checkPreview {
+		var p checkPreview
+		must(t, json.Unmarshal([]byte(a.call(t, "POST", url, body, 200)), &p))
+		return p
+	}
+	apply := func(p checkPreview) string {
+		return a.post(t, base+"apply", `{"Token":"`+p.Token+`"}`)
+	}
+	run := func() {
+		ok, e := c.checkArchiveOne(t.Context())
+		must(t, e)
+		if !ok {
+			t.Fatal("no check")
+		}
+	}
+	report := func(id string) archiveCheckReport {
+		var r archiveCheckReport
+		must(t, json.Unmarshal([]byte(a.call(t, "GET", "archive-checks/"+id, "", 200)), &r))
+		return r
+	}
+	plan := preview(base+"preview", body)
+	if len(plan.Items) != 205 || plan.BatchSize != 100 || plan.Batches != 3 || plan.Parts != 1 {
+		t.Fatal(plan.Batches)
+	}
+	id := apply(plan)
+	retry := "archive-checks/" + id + "/retry-preview"
+	a.call(t, "POST", retry, "{}", 403)
+	parts, err := filepath.Glob(filepath.Join(target.Root, origin+"-*.bin"))
+	must(t, err)
+	if len(parts) != 1 {
+		t.Fatal(parts)
+	}
+	must(t, os.Rename(parts[0], parts[0]+".offline"))
+	run()
+	r := report(id)
+	if r.Run["failed"] != "204" || r.Items[100].State != "passed" || r.Items[204].State != "failed" {
+		t.Fatal(r.Run)
+	}
+	other.call(t, "POST", retry, "{}", 403)
+	for _, bad := range []string{`{"Paths":["报告"]}`, `{"Filter":"passed"}`, `{"Filter":"pending"}`, `{"Target":"safe"}`} {
+		a.call(t, "POST", retry, bad, 403)
+	}
+	must(t, os.Rename(parts[0]+".offline", parts[0]))
+	p := preview(retry, `{"Filter":"failed"}`)
+	if p.RetryOf != id || len(p.Items) != 204 || p.Items[100].Path != "large/101" {
+		t.Fatal(len(p.Items))
+	}
+	retried := apply(p)
+	run()
+	got := report(retried)
+	if got.Run["retryOf"] != id || got.Run["passed"] != "204" || got.Run["readParts"] != "1" || report(id).Run["failed"] != "204" {
+		t.Fatal(got.Run)
+	}
+	canceled := apply(preview(base+"preview", body))
+	a.call(t, "POST", "archive-checks/"+canceled+"/cancel", "{}", 200)
+	pending := preview("archive-checks/"+canceled+"/retry-preview", `{"Filter":"pending"}`)
+	if len(pending.Items) != 205 {
+		t.Fatal(len(pending.Items))
+	}
+	// Simulate revocation exactly when the first batch is persisted.
+	last := apply(pending)
+	must(t, c.db.Exec(`CREATE TRIGGER revoke_check AFTER UPDATE OF passed ON archive_checks WHEN NEW.passed=100 BEGIN UPDATE accounts SET revision='revoked' WHERE name='boss'; END`))
+	run()
+	rows, e := c.db.Query("SELECT state,passed,failed FROM archive_checks WHERE id=?", last)
+	must(t, e)
+	if rows[0][0] != "failed" || rows[0][1] != "100" || rows[0][2] != "0" {
+		t.Fatal(rows)
 	}
 }
