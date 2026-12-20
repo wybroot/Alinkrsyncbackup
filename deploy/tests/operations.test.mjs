@@ -856,13 +856,14 @@ test("archive result exports the reviewed paths and verified counts",async()=>{
  assert.equal(JSON.parse(await run("file.text()")).Result.VerifiedBytes,5);
 });
 
-test("archive comparison only offers deleted paths, protects HTML and shows both identities",()=>{
+test("archive comparison offers previous regular files and deleted paths and protects HTML",()=>{
  const {run}=consoleUI();
  const view=run(`const before={Bytes:10,Modified:0,Kind:"file"};
  archiveDiffHTML({current:{Origin:"<new>",Pool:"n"},base:{origin:"<old>",pool:"o"},query:"<tag>",dest:"<target>",offset:0,chosen:new Set(),page:{Next:100,Counts:{deleted:2},Items:[
  {Path:"<gone>",Change:"deleted",Before:before},{Path:"link",Change:"deleted",Before:{...before,Kind:"link"}},
  {Path:"existing",Change:"content",Before:before,After:before},{Path:"new",Change:"added",After:before}]}})`);
- assert.equal(view.match(/archive-pick/g).length,1);
+ assert.equal(view.match(/archive-pick/g).length,2);
+ assert.match(view,/选择旧版/);
  assert.match(view,/下一页/);
  assert.match(view,/&lt;old&gt;/);
  assert.doesNotMatch(view,/<new>|<tag>|<gone>|<target>/);
@@ -874,4 +875,24 @@ test("recovery preview distinguishes estimated space, free space and the compari
  assert.match(html,/80%/);
  assert.match(html,/可用空间/);
  assert.match(html,/预计写入/);
+});
+
+test("archive path timeline distinguishes unreadable, deleted and verified points",()=>{
+ const {run}=consoleUI();
+ const view=run(`archiveTimelineHTML({Path:"<path>",Pool:"<vault>",Name:"job",Next:"1",Items:[
+ {Change:"deleted",Origin:"<origin>"},{Change:"unavailable"},{Change:"unknown",Item:{Kind:"dir",Modified:0}},
+ {Change:"content",Item:{Kind:"file",Bytes:10,Modified:0},Digest:"<digest>",Verified:true}
+ ]},"")`);
+ assert.match(view,/清单不可读/);assert.match(view,/已删除/);assert.match(view,/无法比较/);
+ assert.match(view,/读回通过/);assert.match(view,/更早记录/);
+ assert.equal(view.match(/archive-check-file/g).length,1);
+ assert.equal(view.match(/archive-path-preview/g).length,2);
+ assert.doesNotMatch(view,/<digest>|<vault>|<origin>|<path>/);
+});
+
+test("previous restore report names each change",()=>{
+ const {run}=consoleUI();
+ const view=run(`archiveScopeHTML({Paths:["<a>","b"],Changes:["content","deleted"],ComparedWith:"<v>",Bytes:10,Entries:2,Files:2})`);
+ assert.match(view,/内容变化/);assert.match(view,/已删除/);
+ assert.match(view,/&lt;v&gt;/);assert.match(view,/&lt;a&gt;/);
 });

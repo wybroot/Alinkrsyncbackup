@@ -133,7 +133,7 @@ async function api(path,method="GET",body){
  if(method==="POST"&&path.endsWith("/runs")){
   headers["Idempotency-Key"]=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
  }
- const res=await fetch("/api/v1/"+path,{headers,method,body:JSON.stringify(body),signal:AbortSignal.timeout(path.startsWith("restores/")?21600000:30000)});
+ const res=await fetch("/api/v1/"+path,{headers,method,body:JSON.stringify(body),signal:AbortSignal.timeout(path.startsWith("restores/")?21600000:/^archive-points\/[^/]+\/(timeline|verify-file)$/.test(path)?305000:30000)});
  if(!res.ok){
   if(res.status===401)signedOut();
   throw Error((await res.text()).trim()||"请求失败");

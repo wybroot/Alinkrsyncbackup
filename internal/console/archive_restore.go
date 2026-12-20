@@ -11,6 +11,7 @@ import (
 )
 
 type archivePreview struct {
+	replica                                                         string
 	Budget                                                          *backup.ArchiveBudget `json:",omitempty"`
 	againstID, againstBinding                                       string
 	Scope                                                           *backup.ArchiveScope `json:",omitempty"`
@@ -93,7 +94,7 @@ func (c *Console) archivePlan(s session, copyID, dest string) (archivePreview, e
 	}
 	d := c.destinations[dest]
 	data, _ := json.Marshal([]any{r, dest, configDigest(d)})
-	p = archivePreview{Copy: copyID, Name: r[1], Pool: r[2], Origin: r[3], Time: r[4], Checked: r[5], Bytes: n, Destination: dest, Owners: d.Owners,
+	p = archivePreview{replica: r[12], Copy: copyID, Name: r[1], Pool: r[2], Origin: r[3], Time: r[4], Checked: r[5], Bytes: n, Destination: dest, Owners: d.Owners,
 		binding: fmt.Sprintf("%x", sha256.Sum256(data)), version: backup.Version{ID: r[3], Job: r[7], Digest: r[8], Bytes: n}}
 	return p, nil
 }

@@ -10,7 +10,9 @@ import (
 )
 
 type ArchiveScope struct {
-	MissingFrom    string `json:",omitempty"`
+	ComparedWith   string   `json:",omitempty"`
+	Changes        []string `json:",omitempty"`
+	MissingFrom    string   `json:",omitempty"`
 	Paths          []string
 	Entries, Files int
 	Bytes          int64

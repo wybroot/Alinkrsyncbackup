@@ -46,6 +46,7 @@ func decodeLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) b
 }
 
 type action struct {
+	Path, Before           string
 	Base, Filter           string
 	Paths                  json.RawMessage
 	Dir, Query             string
@@ -92,6 +93,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/jobs/{id}/drills/{op}",
 		"POST /api/v1/replicas/{id}/drills/{op}",
 		"GET /api/v1/incidents/{id}", "POST /api/v1/incidents/{id}/notes",
+		"POST /api/v1/archive-points/{id}/previous", "POST /api/v1/archive-points/{id}/timeline", "POST /api/v1/archive-points/{id}/verify-file",
 		"GET /api/v1/archive-points/{id}/bases", "POST /api/v1/archive-points/{id}/compare", "POST /api/v1/archive-points/{id}/deleted",
 		"POST /api/v1/archive-points/{id}/explore", "POST /api/v1/archive-points/{id}/selection", "GET /api/v1/archive-restores/{id}",
 		"GET /api/v1/archive-points", "POST /api/v1/archive-points/{id}/preview", "POST /api/v1/archive-points/{id}/apply",
@@ -126,7 +128,7 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 	var in action
 	if r.Method == "POST" || r.Method == "PUT" {
 		limit := int64(8192)
-		if r.Pattern == "POST /api/v1/diagnostic-groups/{op}" || r.Pattern == "POST /api/v1/archive-points/{id}/selection" || r.Pattern == "POST /api/v1/archive-points/{id}/deleted" {
+		if r.Pattern == "POST /api/v1/diagnostic-groups/{op}" || r.Pattern == "POST /api/v1/archive-points/{id}/selection" || r.Pattern == "POST /api/v1/archive-points/{id}/deleted" || r.Pattern == "POST /api/v1/archive-points/{id}/previous" {
 			limit = 256 << 10
 		}
 		if !decodeLimit(w, r, &in, limit) {
@@ -159,7 +161,9 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		out, err = c.archivePoints(s, r.URL.Query().Get("before"), r.URL.Query().Get("q"))
 	case "GET /api/v1/archive-points/{id}/bases":
 		out, err = c.archiveBases(s, id, r.URL.Query().Get("target"), r.URL.Query().Get("before"))
-	case "POST /api/v1/archive-points/{id}/compare", "POST /api/v1/archive-points/{id}/deleted", "POST /api/v1/archive-points/{id}/preview", "POST /api/v1/archive-points/{id}/explore", "POST /api/v1/archive-points/{id}/selection":
+	case "POST /api/v1/archive-points/{id}/timeline", "POST /api/v1/archive-points/{id}/verify-file":
+		out, err = c.archivePathRequest(r, s, id, in)
+	case "POST /api/v1/archive-points/{id}/previous", "POST /api/v1/archive-points/{id}/compare", "POST /api/v1/archive-points/{id}/deleted", "POST /api/v1/archive-points/{id}/preview", "POST /api/v1/archive-points/{id}/explore", "POST /api/v1/archive-points/{id}/selection":
 		out, err = c.archiveFiles(r, s, id, in)
 	case "GET /api/v1/archive-restores/{id}":
 		out, err = c.archiveReport(s, id)

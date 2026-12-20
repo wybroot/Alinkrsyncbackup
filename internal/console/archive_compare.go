@@ -35,8 +35,9 @@ func (c *Console) archiveBases(s session, id, dest, before string) (any, error) 
 // reads. The selected old point becomes the sole source of a deleted restore.
 func (c *Console) archiveFiles(r *http.Request, s session, id string, in action) (any, error) {
 	op := path.Base(r.Pattern)
-	compare := op == "compare" || op == "deleted"
-	selectPaths := op == "deleted" || op == "selection"
+	fromBase := op == "previous" || op == "deleted"
+	compare := op == "compare" || fromBase
+	selectPaths := fromBase || op == "selection"
 	var paths []string
 	if selectPaths {
 		if json.Unmarshal(in.Paths, &paths) != nil || len(paths) == 0 || !(backup.Delivery{Paths: paths}).ValidSelection() {
@@ -75,6 +76,8 @@ func (c *Console) archiveFiles(r *http.Request, s session, id string, in action)
 		page, err = c.store.CompareReplicas(ctx, base, point, in.Query, in.Filter, in.Offset)
 	case "explore":
 		page, err = c.store.ExploreReplica(ctx, point.Target, p.version, in.Dir, in.Query, in.Offset)
+	case "previous":
+		scope, err = c.store.PreviewPrevious(ctx, base, point, paths, false)
 	case "deleted":
 		scope, err = c.store.PreviewDeleted(ctx, base, point, paths)
 	case "selection":
@@ -108,7 +111,7 @@ func (c *Console) archiveFiles(r *http.Request, s session, id string, in action)
 	if !selectPaths && op != "preview" {
 		return page, nil
 	}
-	if op == "deleted" {
+	if fromBase {
 		source.againstID, source.againstBinding = p.Copy, p.binding
 	}
 	if selectPaths {

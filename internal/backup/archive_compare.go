@@ -81,9 +81,12 @@ func (s *Store) CompareReplicas(ctx context.Context, base, current ReplicaPoint,
 	return out, nil
 }
 
-// Only allow explicitly selected files and directories absent from the
-// compared manifest. The old signed version is the sole source of bytes.
+// Preserve the strict deleted-only API, including when a path has reappeared.
 func (s *Store) PreviewDeleted(ctx context.Context, base, current ReplicaPoint, paths []string) (ArchiveScope, error) {
+	return s.PreviewPrevious(ctx, base, current, paths, true)
+}
+
+func (s *Store) PreviewPrevious(ctx context.Context, base, current ReplicaPoint, paths []string, deletedOnly bool) (ArchiveScope, error) {
 	var empty ArchiveScope
 	if len(paths) == 0 || !(Delivery{Paths: paths}).ValidSelection() {
 		return empty, ErrReplicaVerify
@@ -92,23 +95,42 @@ func (s *Store) PreviewDeleted(ctx context.Context, base, current ReplicaPoint, 
 	if err != nil {
 		return empty, err
 	}
-	wanted := map[string]bool{}
-	for _, path := range paths {
-		wanted[path] = true
-	}
-	for _, e := range entries {
-		if wanted[string(e.Path)] {
-			return empty, errors.New("路径仍在对比版本中")
+	wanted := map[string]string{}
+	for _, p := range paths {
+		if _, ok := wanted[p]; ok {
+			return empty, errors.New("路径重复")
 		}
+		wanted[p] = ""
 	}
-	for _, e := range old {
-		if wanted[string(e.Path)] && e.Mode&unix.S_IFMT == unix.S_IFLNK {
-			return empty, errors.New("不可单独选择链接")
+	visitEntries(indexedManifest{entries: entries}, indexedManifest{entries: old}, true, func(e, previous Entry, change string) bool {
+		p := string(e.Path)
+		if _, ok := wanted[p]; !ok {
+			return true
 		}
+		if change == "deleted" && e.Mode&unix.S_IFMT != unix.S_IFLNK ||
+			!deletedOnly && change != "added" && change != "deleted" && previous.Mode&unix.S_IFMT == unix.S_IFREG {
+			wanted[p] = change
+		}
+		return true
+	})
+	changes := make([]string, len(paths))
+	for i, p := range paths {
+		if wanted[p] == "" {
+			return empty, errors.New("选择中存在无法从基准版本找回的路径")
+		}
+		changes[i] = wanted[p]
 	}
 	scope, _, _, err := archiveSelection(old, paths)
-	scope.MissingFrom = current.Version.ID
-	return scope, err
+	if err != nil {
+		return empty, err
+	}
+	if deletedOnly {
+		scope.MissingFrom = current.Version.ID
+	} else {
+		scope.ComparedWith = current.Version.ID
+		scope.Changes = changes
+	}
+	return scope, nil
 }
 
 type ArchiveBudget struct {

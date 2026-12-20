@@ -1,0 +1,127 @@
+package console
+
+import (
+	"alinkbackup/internal/backup"
+	"context"
+	"net/http"
+	"strings"
+	"time"
+)
+
+const archivePathLimit = 8
+
+type archivePathRow struct {
+	Copy, Origin, Time, Change string
+	backup.ArchivePath
+}
+type archiveTimeline struct {
+	Name, Pool, Path, Next string
+	Items                  []archivePathRow
+}
+
+// Read one extra point to classify the oldest visible row on this page.
+// Use data time rather than insertion order because copies can be backfilled.
+func (c *Console) pathPoints(s session, p archivePreview, before string) ([]archivePreview, error) {
+	where := ""
+	args := []string{s.Scope, s.Scope, p.replica}
+	if before != "" {
+		prev, e := c.archivePlan(s, before, p.Destination)
+		if e != nil || prev.replica != p.replica {
+			return nil, problem("路径历史分页已失效")
+		}
+		where = " AND (julianday(c.data_time),c.id)<(julianday(?),CAST(? AS INTEGER))"
+		args = append(args, prev.Time, before)
+	}
+	rows, err := c.db.Query("SELECT c.id"+archiveEligible+` AND c.replica=? AND julianday(c.data_time) IS NOT NULL`+where+
+		" ORDER BY julianday(c.data_time) DESC,c.id DESC LIMIT "+stamp(archivePathLimit+1), args...)
+	if err != nil {
+		return nil, err
+	}
+	points := make([]archivePreview, 0, len(rows))
+	for _, row := range rows {
+		item, e := c.archivePlan(s, row[0], p.Destination)
+		if e != nil {
+			return nil, e
+		}
+		points = append(points, item)
+	}
+	return points, nil
+}
+
+func (c *Console) archivePathRequest(r *http.Request, s session, id string, in action) (any, error) {
+	if in.Path == "" || !(backup.Delivery{Path: in.Path}).ValidSelection() {
+		return nil, problem("请输入有效相对路径")
+	}
+	p, err := c.archivePlan(s, id, in.Target)
+	if err != nil {
+		return nil, err
+	}
+	verify := strings.HasSuffix(r.Pattern, "/verify-file")
+	points := []archivePreview{p}
+	if !verify {
+		points, err = c.pathPoints(s, p, in.Before)
+		if err != nil {
+			return nil, err
+		}
+	}
+	target := c.targets[p.Pool]
+	ctx, cancel := context.WithTimeout(backup.WithBandwidth(r.Context(), c.settings.Values.CopyKiB), 5*time.Minute)
+	defer cancel()
+	v := archiveTimeline{Path: in.Path, Name: p.Name, Pool: p.Pool, Items: []archivePathRow{}}
+	c.mu.Unlock()
+	for _, point := range points {
+		result, e := c.store.InspectReplicaPath(ctx, target, point.version, in.Path, verify)
+		row := archivePathRow{Copy: point.Copy, Origin: point.Origin, Time: point.Time, ArchivePath: result, Change: "first"}
+		if e != nil {
+			row.Change = "unavailable"
+		}
+		v.Items = append(v.Items, row)
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	c.mu.Lock()
+	if ctx.Err() != nil {
+		return nil, problem("读取超时或已取消，请重试")
+	}
+	current, ok := c.current(r)
+	if !ok || current.CSRF != s.CSRF {
+		return nil, problem("会话已变化")
+	}
+	for _, point := range append(points, p) {
+		live, e := c.archivePlan(current, point.Copy, in.Target)
+		if e != nil || live.binding != point.binding {
+			return nil, problem("副本或授权已变化，请重新查询")
+		}
+	}
+	if verify {
+		row := v.Items[0]
+		label := "副本单文件读回通过"
+		if !row.Verified {
+			label = "副本单文件读回未通过"
+		}
+		if err = audit(c.db, s.Name, label+" · "+p.Pool, p.Origin); err != nil {
+			return nil, err
+		}
+		if !row.Verified {
+			return nil, problem("文件读回未通过，请核对路径、文件类型、目标可用性和副本完整性")
+		}
+		return row, nil
+	}
+	for i := 0; i+1 < len(v.Items); i++ {
+		row, older := &v.Items[i], v.Items[i+1]
+		if row.Change == "unavailable" {
+			continue
+		}
+		if older.Change == "unavailable" {
+			row.Change = "unknown"
+			continue
+		}
+		row.Change = row.ChangeFrom(older.ArchivePath)
+	}
+	if len(v.Items) > archivePathLimit {
+		v.Items = v.Items[:archivePathLimit]
+		v.Next = v.Items[archivePathLimit-1].Copy
+	}
+	return v, nil
+}
