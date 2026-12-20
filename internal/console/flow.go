@@ -158,9 +158,18 @@ func (c *Console) readyRun(at time.Time) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	active, err := c.activeMaintenance(at.Unix())
+	if err != nil {
+		return nil, err
+	}
 	for _, r := range rows {
 		message := ""
-		if r[5] != "" && r[6] != "succeeded" {
+		if active[diagnosticKind("source", r[2])].Backups {
+			message = "等待来源维护结束"
+		} else if r[5] != "" && r[6] != "succeeded" {
 			switch r[6] {
 			case "running", "queued", "canceling":
 				message = "等待前置备份 · " + r[5]

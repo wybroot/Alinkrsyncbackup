@@ -397,9 +397,14 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 		c.mu.Unlock()
 		return false, err
 	}
+	filter, args, err := c.maintenanceFilter(now(), false, true)
+	if err != nil {
+		c.mu.Unlock()
+		return false, err
+	}
 	rows, err := c.db.Query(`SELECT c.id,c.origin,r.job,c.digest,r.target,r.config,b.status,b.digest,c.checked,c.replica,c.bytes,c.state,EXISTS(SELECT 1 FROM replica_differences WHERE id=c.id)
  FROM copies c JOIN replicas r ON r.id=c.replica LEFT JOIN snapshots b ON b.id=c.origin
- WHERE r.enabled=1 AND (c.state='queued' OR (r.recheck=1 AND c.state='succeeded' AND c.checked<=unixepoch()-86400*coalesce((SELECT days FROM inspection_plans WHERE job=r.job AND replica=r.id),30))) ORDER BY c.state='queued' DESC,c.checked,c.id LIMIT 1`)
+ WHERE r.enabled=1 AND (c.state='queued' OR (r.recheck=1 AND c.state='succeeded' AND c.checked<=unixepoch()-86400*coalesce((SELECT days FROM inspection_plans WHERE job=r.job AND replica=r.id),30))) `+filter+` ORDER BY c.state='queued' DESC,c.checked,c.id LIMIT 1`, args...)
 	if err != nil || len(rows) == 0 {
 		c.mu.Unlock()
 		return false, err

@@ -1,23 +1,26 @@
 package console
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
 
 type diagnosticGroup struct {
-	ID, Token, Name string
-	Minutes         int
-	Due, Start, End int64
-	Members         []string
+	Window                 maintenanceWindow
+	WindowStart, WindowEnd int64
+	location               *time.Location
+	ID, Token, Name        string
+	Minutes                int
+	Due, Start, End        int64
+	Members                []string
 }
-
-func (g diagnosticGroup) paused(at int64) bool { return g.Start <= at && at < g.End }
 
 func (c *Console) diagnosticObjects() ([]record, error) {
 	rows, err := c.records("id name", "SELECT id,name FROM hosts ORDER BY name")
@@ -37,8 +40,8 @@ func (c *Console) diagnosticObjects() ([]record, error) {
 }
 
 func (c *Console) diagnosticGroups() ([]diagnosticGroup, error) {
-	rows, err := c.db.Query(`SELECT g.id,g.revision,g.name,g.minutes,g.due,g.starts,g.ends,m.kind
- FROM diagnostic_groups g JOIN diagnostic_members m ON g.id=m.group_id ORDER BY g.name,m.kind`)
+	rows, err := c.db.Query(`SELECT g.id,g.revision,g.name,g.minutes,g.due,g.starts,g.ends,m.kind,w.body
+ FROM diagnostic_groups g JOIN diagnostic_members m ON g.id=m.group_id LEFT JOIN maintenance_windows w ON w.group_id=g.id ORDER BY g.name,m.kind`)
 	if err != nil {
 		return nil, err
 	}
@@ -53,6 +56,9 @@ func (c *Console) diagnosticGroups() ([]diagnosticGroup, error) {
 				if *n, err = strconv.ParseInt(row[4+i], 10, 64); err != nil {
 					return nil, err
 				}
+			}
+			if err = g.loadWindow(row[8]); err != nil {
+				return nil, err
 			}
 			groups = append(groups, g)
 		}
@@ -106,8 +112,8 @@ func (c *Console) editDiagnosticGroup(s session, op string, in action) error {
 		return problem("分组间隔应为 15 至 10080 分钟，0 仅手动，-1 继承全局")
 	}
 	at := now()
-	if (g.Start != 0 || g.End != 0) && (g.Start <= 0 || g.End <= g.Start || g.End > 253402300799 || (g.End <= at && (g.Start != old.Start || g.End != old.End))) {
-		return problem("请填写有效的维护起止时间，或同时清空")
+	if err = g.validateWindow(old, at); err != nil {
+		return err
 	}
 	objects, err := c.diagnosticObjects()
 	if err != nil {
@@ -141,6 +147,13 @@ func (c *Console) editDiagnosticGroup(s session, op string, in action) error {
 		g.ID, token(), g.Name, strconv.Itoa(g.Minutes), stamp(due), stamp(g.Start), stamp(g.End)); err != nil {
 		return err
 	}
+	body, err := json.Marshal(g.Window)
+	if err != nil {
+		return err
+	}
+	if err = c.db.Exec("INSERT OR REPLACE INTO maintenance_windows VALUES(?,?)", g.ID, string(body)); err != nil {
+		return err
+	}
 	if err = c.db.Exec("DELETE FROM diagnostic_members WHERE group_id=?", g.ID); err != nil {
 		return err
 	}
@@ -149,7 +162,7 @@ func (c *Console) editDiagnosticGroup(s session, op string, in action) error {
 			return err
 		}
 	}
-	return audit(c.db, s.Name, "保存巡检分组", fmt.Sprintf("%s，%d 个成员，间隔 %d 分钟，维护 %d 至 %d", g.Name, len(g.Members), g.Minutes, g.Start, g.End))
+	return audit(c.db, s.Name, "保存巡检分组", fmt.Sprintf("%s，%d 个成员，间隔 %d 分钟，维护 %d 至 %d", g.Name, len(g.Members), g.Minutes, g.Start, g.End)+" "+string(body))
 }
 
 // Reserve all due schedules together before network I/O. The empty key
@@ -175,16 +188,14 @@ func (c *Console) reserveDiagnostics(v diagnosticSchedule, at int64) (diagnostic
 	if v.Policy.ConnectionMinutes > 0 && v.NextConnections > 0 && at >= v.NextConnections {
 		slots[""] = v.Policy.ConnectionMinutes
 	}
-	rows, err := c.db.Query("SELECT id,minutes FROM diagnostic_groups WHERE minutes>0 AND due<=? AND NOT (starts<=? AND ends>?)", stamp(at), stamp(at), stamp(at))
+	groups, err := c.diagnosticGroups()
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range rows {
-		n, e := strconv.Atoi(r[1])
-		if e != nil {
-			return nil, e
+	for _, g := range groups {
+		if g.Minutes > 0 && g.Due <= at && !g.paused(at) {
+			slots[g.ID] = g.Minutes
 		}
-		slots[r[0]] = n
 	}
 	if len(slots) == 0 {
 		return nil, nil

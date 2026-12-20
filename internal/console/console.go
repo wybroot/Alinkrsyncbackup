@@ -111,6 +111,7 @@ func openDB(state string) (*catalog.DB, error) {
              name TEXT NOT NULL,state TEXT NOT NULL,checked INTEGER NOT NULL,message TEXT NOT NULL,advice TEXT NOT NULL,previous TEXT,PRIMARY KEY(run,category,subject))`,
 			"CREATE INDEX IF NOT EXISTS diagnostic_expiry ON diagnostic_runs(ended)",
 			`CREATE TABLE IF NOT EXISTS diagnostic_groups(id TEXT PRIMARY KEY,revision TEXT NOT NULL,name TEXT NOT NULL UNIQUE,minutes INTEGER NOT NULL,due INTEGER NOT NULL,starts INTEGER NOT NULL,ends INTEGER NOT NULL)`,
+			`CREATE TABLE IF NOT EXISTS maintenance_windows(group_id TEXT PRIMARY KEY REFERENCES diagnostic_groups(id) ON DELETE CASCADE,body TEXT NOT NULL)`,
 			`CREATE TABLE IF NOT EXISTS diagnostic_members(kind TEXT PRIMARY KEY,group_id TEXT NOT NULL REFERENCES diagnostic_groups(id) ON DELETE CASCADE)`,
 			"CREATE INDEX IF NOT EXISTS diagnostic_members_group ON diagnostic_members(group_id)",
 			"CREATE TABLE IF NOT EXISTS diagnostic_policy(id INTEGER PRIMARY KEY,revision TEXT NOT NULL,body TEXT NOT NULL,due INTEGER NOT NULL)",

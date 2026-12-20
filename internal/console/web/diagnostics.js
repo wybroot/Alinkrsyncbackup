@@ -48,21 +48,28 @@ function groupInterval(n){
  return n===-1?"继承全局":n===0?"仅手动":"每 "+esc(n)+" 分钟";
 }
 
+function windowTasks(w){
+ return ["巡检与巡检通知",w?.Backups?"来源备份":"",w?.Copies?"目标池复制与复检":"",w?.Drills?"恢复演练":""].filter(Boolean).join("、");
+}
+function windowFrequency(w){
+ return w?.Repeat==="weekly"?"每周":w?.Repeat==="monthly"?"每月":"一次性";
+}
 function diagnosticGroupPanel(v,busy){
  if(!v.Groups)return "";
  const names=new Map(v.Objects.map(o=>[o.kind,diagnosticGroups[o.category]+" · "+o.name]));
  const rows=v.Groups.map(g=>{
-  const active=g.Start<=v.At&&v.At<g.End;
+  const start=g.WindowStart??g.Start,end=g.WindowEnd??g.End;
+  const active=start<=v.At&&v.At<end;
   let due=g.Minutes===-1?v.NextConnections:g.Due;
-  if(due&&g.Start<=due&&due<g.End){
-   if(g.Minutes>0)due=g.End;
+  if(due&&start<=due&&due<end){
+   if(g.Minutes>0)due=end;
    else if(v.Policy.ConnectionMinutes){
     const period=v.Policy.ConnectionMinutes*60;
-    due+=Math.ceil((g.End-due)/period)*period;
+    due+=Math.ceil((end-due)/period)*period;
    }
   }
-  const window=g.End?(active?'<strong class="bad">维护中</strong>':v.At<g.Start?"待维护":"已结束")+
-   "<small>"+when(g.Start)+" 至 "+when(g.End)+"</small>":"未设置";
+  const window=g.End?(active?'<strong class="bad">维护中</strong>':v.At<start?"待维护":"已结束")+" · "+windowFrequency(g.Window)+
+   "<small>"+when(start)+" 至 "+when(end)+"</small><small>暂停"+windowTasks(g.Window)+"</small>":"未设置";
   return [esc(g.Name),g.Members.map(k=>esc(names.get(k)||"已移除的成员")).join("<br>"),
    groupInterval(g.Minutes),window,active?"已暂停":when(due),
    busy?"—":button("diagnostic-group","编辑",g.ID)+button("diagnostic-remove","删除",g.ID)];
@@ -78,6 +85,7 @@ function maintenanceInput(at){
 }
 
 function groupForm(v,g){
+ const w=g.Window||{},zone=w.Zone||Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC";
  const taken=new Set(v.Groups.filter(x=>x.ID!==g.ID).flatMap(x=>x.Members));
  const choices=v.Objects.filter(o=>!taken.has(o.kind)).map(o=>
   `<label class="batch-item"><input type="checkbox" name="Member" value="${esc(o.kind)}" ${g.Members.includes(o.kind)?"checked":""}>${esc(diagnosticGroups[o.category])} · ${esc(o.name)}（${esc(o.id)}）</label>`);
@@ -93,7 +101,16 @@ function groupForm(v,g){
  <p class="hint">每个对象可加入一个分组。移出的成员将沿用全局策略。</p>
  <div class="rules"><label>维护开始<input type="datetime-local" step="1" name="Start" value="${maintenanceInput(g.Start)}"></label>
  <label>维护结束<input type="datetime-local" step="1" name="End" value="${maintenanceInput(g.End)}"></label></div>
- <p class="hint">按浏览器时区设置一次性维护，两个时间都清空即可取消。维护期间跳过组内巡检，暂停对应巡检通知，备份和复制继续运行。</p>
+ <label>重复方式<select name="Repeat">
+ <option value="">仅一次</option><option value="weekly" ${w.Repeat==="weekly"?"selected":""}>每周同一星期</option>
+ <option value="monthly" ${w.Repeat==="monthly"?"selected":""}>每月同一日</option></select></label>
+ <p class="hint">首轮起止时间按浏览器时区输入，后续按 ${esc(zone)} 的当地开始时间和首轮时长重复。缺少对应日期或时间时跳过该次。清空两个时间即可取消维护。</p>
+ <fieldset><legend>维护期间额外暂停的任务</legend>
+ <label class="batch-item"><input type="checkbox" name="Backups" ${w.Backups?"checked":""}>来源主备份</label>
+ <label class="batch-item"><input type="checkbox" name="Copies" ${w.Copies?"checked":""}>目标池复制及副本复检</label>
+ <label class="batch-item"><input type="checkbox" name="Drills" ${w.Drills?"checked":""}>来源主池演练及目标池副本演练</label>
+ </fieldset>
+ <p class="hint">巡检及相关通知在维护期间自动暂停。已运行的任务继续执行，选中的新任务排队等待。来源维护不影响已备份版本的复制。</p>
  <button class="primary">保存分组</button></form>`;
 }
 
@@ -106,7 +123,14 @@ function groupValues(form,g){
  const unix=k=>f[k].value?Date.parse(f[k].value)/1000:0;
  const Start=unix("Start"),End=unix("End");
  if(!(Start===0&&End===0)&&!(Start>0&&End>Start))throw Error("请填写有效的维护起止时间，或同时清空");
- return {ID:g.ID,Token:g.Token,Name,Minutes,Members,Start,End};
+ const request={ID:g.ID,Token:g.Token,Name,Minutes,Members,Start,End};
+ if(Start){
+  const Repeat=f.Repeat.value;
+  if((Repeat==="weekly"&&End-Start>=604800)||(Repeat==="monthly"&&End-Start>=2419200))throw Error("每周维护须短于 7 天，每月维护须短于 28 天");
+  request.Window={Repeat,Zone:Repeat?(g.Window?.Zone||Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC"):"",
+   Backups:f.Backups.checked,Copies:f.Copies.checked,Drills:f.Drills.checked};
+ }
+ return request;
 }
 
 async function diagnosticGroupEditor(id,remove){
@@ -127,7 +151,9 @@ async function diagnosticGroupEditor(id,remove){
   submit.disabled=true;
   try{
    const DiagnosticGroup=groupValues(form,g);
-   if(!confirm("确认将 "+DiagnosticGroup.Members.length+" 个对象设为"+groupInterval(DiagnosticGroup.Minutes)+"？移出成员将恢复全局策略。"))return;
+   const w=DiagnosticGroup.Window;
+   const summary=w?"\n"+windowFrequency(w)+"维护，暂停"+windowTasks(w)+"。":g.End?"\n将取消原维护窗口。":"";
+   if(!confirm("确认将 "+DiagnosticGroup.Members.length+" 个对象设为"+groupInterval(DiagnosticGroup.Minutes)+"？移出成员将恢复全局策略。"+summary))return;
    await api("diagnostic-groups/save","POST",{DiagnosticGroup});
    if(form.isConnected&&dialog.open){dialog.close();await refresh();toast("巡检分组已保存")}
   }catch(err){if(form.isConnected)$("#dialogError").textContent=err.message}
@@ -139,7 +165,7 @@ function diagnosticSchedule(report){
  const v=report.Schedule;
  if(!v)return "";
  const p=v.Policy;
- const times=[v.NextLocal,v.NextConnections,...(v.Groups||[]).map(g=>g.Due?Math.max(g.Due,g.Start<=g.Due?g.End:0):0)].filter(Boolean);
+ const times=[v.NextLocal,v.NextConnections,...(v.Groups||[]).map(g=>g.Due?Math.max(g.Due,(g.WindowStart??g.Start)<=g.Due?(g.WindowEnd??g.End):0):0)].filter(Boolean);
  const local=times.length?Math.min(...times):0;
  const pending=(v.Pending||[]).map(r=>esc(r.name)+"（连续失败 "+esc(r.failures)+" 次）");
  return '<article class="panel"><div class="title"><h2>自动巡检策略</h2>'+

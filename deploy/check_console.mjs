@@ -69,6 +69,15 @@ for(const [key,value] of Object.entries({Name:"files",Minutes:"15",Start:"",End:
 await group.onsubmit({preventDefault(){}});
 assert.deepEqual(JSON.parse(run('JSON.stringify(calls.find(c=>c.path==="diagnostic-groups/save").body.DiagnosticGroup)')),
  {ID:"",Token:"",Name:"files",Minutes:15,Start:0,End:0,Members:["s"]});
+for(const [key,value] of Object.entries({Repeat:"weekly",Start:"2026-12-20T10:00",End:"2026-12-20T12:00"}))group.elements[key]={value};
+for(const key of ["Copies","Drills","Backups"])group.elements[key]={checked:key==="Copies"};
+await press("diagnostic-group");
+await group.onsubmit({preventDefault(){}});
+const savedWindow=JSON.parse(run('JSON.stringify(calls.filter(c=>c.path==="diagnostic-groups/save").at(-1).body.DiagnosticGroup)'));
+assert.equal(savedWindow.Window.Repeat,"weekly");
+assert.equal(savedWindow.Window.Copies,true);
+assert.equal(savedWindow.Window.Backups,false);
+assert.ok(savedWindow.Window.Zone);
 run('data.diagnostics.Schedule.Groups=[{ID:"g",Token:"rev1",Name:"files",Members:["s"],Minutes:15}]');
 await press("diagnostic-remove","g");
 assert.equal(run('calls.find(c=>c.path==="diagnostic-groups/delete").body.DiagnosticGroup.Token'),"rev1");
@@ -136,4 +145,4 @@ assert.doesNotMatch(body(),/浏览 \/ 恢复/);
 run('data.me.Role="restorer";render()');
 assert.match(body(),/浏览 \/ 恢复/);
 assert.doesNotMatch(body(),/读回校验/);
-console.log("首页筛选、本机巡检、巡检策略确认、分组增删、巡检历史对比、风险跳转、提醒策略、告警备注、历史翻页、计划确认、备份与副本时效、角色操作与阶段进度的离线渲染检查通过。");
+console.log("首页筛选、本机巡检、巡检策略确认、分组增删、周期维护、巡检历史对比、风险跳转、提醒策略、告警备注、历史翻页、计划确认、备份与副本时效、角色操作与阶段进度的离线渲染检查通过。");

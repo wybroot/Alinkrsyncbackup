@@ -510,6 +510,23 @@ test("diagnostic group maintenance, membership and rights",()=>{
  run('data.me.Role="operator";render()');
  assert.doesNotMatch(html(),/巡检分组|&lt;group&gt;/);
 });
+test("recurring maintenance scope and dates",()=>{
+ const {run,html}=consoleUI();
+ run(`page="diagnostics";data.diagnostics={Checks:[],Schedule:{At:1100,Policy:{LocalMinutes:30,ConnectionMinutes:0,Failures:1,KeepDays:0},
+ Objects:[],Groups:[{ID:"g",Name:"每周升级",Start:100,End:300,WindowStart:1000,WindowEnd:1200,Minutes:60,Members:[],
+ Window:{Repeat:"weekly",Zone:"Asia/Shanghai",Backups:true,Copies:false,Drills:true}}]}};render();
+ const g=data.diagnostics.Schedule.Groups[0];
+ const fields={Name:{value:"demo"},Mode:{value:"manual"},Minutes:{value:""},Start:{value:"2026-01-30T23:00"},End:{value:"2026-01-31T00:00"},
+ Repeat:{value:"monthly"},Backups:{checked:false},Copies:{checked:true},Drills:{checked:true}};
+ const draft={elements:fields,querySelectorAll(){return [{value:"m"}]}};`);
+ assert.match(html(),/维护中/);
+ assert.match(html(),/暂停巡检与巡检通知、来源备份、恢复演练/);
+ assert.match(run("groupForm(data.diagnostics.Schedule,g)"),/Asia\/Shanghai/);
+ assert.deepEqual(JSON.parse(run("JSON.stringify(groupValues(draft,g).Window)")),
+ {Repeat:"monthly",Zone:"Asia/Shanghai",Backups:false,Copies:true,Drills:true});
+ assert.throws(()=>run('fields.End.value="2026-03-01T01:00";groupValues(draft,g)'),/28 天/);
+ assert.equal(run('fields.Start.value="";fields.End.value="";groupValues(draft,g).Window'),undefined);
+});
 test("diagnostic policy, due times, pending checks and roles",()=>{
  const {run,html}=consoleUI();
  run(`page="diagnostics";data.diagnostics={Checks:[],Progress:{Mode:"auto-connections",Started:1,Ended:3},

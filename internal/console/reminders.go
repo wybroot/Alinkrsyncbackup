@@ -139,6 +139,10 @@ func (c *Console) scheduleReminders(at int64) error {
 	if v.Quiet || p.UnclaimedMinutes == 0 && p.EscalateMinutes == 0 {
 		return nil
 	}
+	muted, err := c.mutedDiagnostics(at)
+	if err != nil {
+		return err
+	}
 	for _, rule := range []struct {
 		stage   string
 		minutes int
@@ -150,14 +154,13 @@ func (c *Console) scheduleReminders(at int64) error {
  JOIN incident_routes r ON r.incident=i.id JOIN outbox b ON b.incident=i.id AND b.route=r.route AND b.fingerprint=r.fingerprint AND b.event='raised'
  WHERE i.closed IS NULL AND b.state IN ('succeeded','failed') AND i.opened<=?
  AND (?='escalated' OR (i.ack='' AND (?='0' OR i.opened>?)))
- AND NOT EXISTS(SELECT 1 FROM diagnostic_members m JOIN diagnostic_groups g ON g.id=m.group_id
- WHERE i.job='@system' AND m.kind=i.kind AND g.starts<=? AND g.ends>?)
+ AND NOT (i.job='@system' AND instr(?,char(10)||i.kind||char(10))>0)
  AND NOT EXISTS(SELECT 1 FROM notice_followups f JOIN outbox o ON o.id=f.id
  WHERE f.initial=b.id AND (o.state IN ('queued','sending') OR
  (f.stage=? AND f.attempted>0 AND (?='0' OR f.attempted>?))))
  ORDER BY i.id,b.route LIMIT 100`,
 			stamp(at-int64(rule.minutes)*60), rule.stage, enabledFlag(p.EscalateMinutes), stamp(at-int64(p.EscalateMinutes)*60),
-			stamp(at), stamp(at), rule.stage, enabledFlag(p.RepeatMinutes), stamp(at-int64(p.RepeatMinutes)*60))
+			muted, rule.stage, enabledFlag(p.RepeatMinutes), stamp(at-int64(p.RepeatMinutes)*60))
 		if e != nil {
 			return e
 		}

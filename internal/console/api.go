@@ -633,5 +633,8 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 		}
 		result["settings"], err = c.settingsHistory()
 	}
+	if err == nil {
+		err = c.showMaintenance(result, now())
+	}
 	return result, err
 }

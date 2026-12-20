@@ -153,16 +153,21 @@ func (c *Console) runDrillLane(parent context.Context, lane int) (bool, error) {
 	query := `SELECT d.id,d.job,d.samples,d.mib,
  (SELECT r.id FROM runs r JOIN snapshots b USING(id) WHERE r.job=d.job AND b.status='ready'
  AND r.id NOT IN(SELECT id FROM removals) ORDER BY r.rowid DESC LIMIT 1)
- FROM drills d WHERE d.state='queued' ORDER BY d.rowid LIMIT 1`
+ FROM drills d JOIN plans p ON p.id=d.job WHERE d.state='queued'`
 	table, firstPhase, hours := "drills", "全量校验主池版本", c.settings.Values.BackupHours
 	if lane == copyLane {
 		table, firstPhase, hours = "replica_drills", "全量校验副本版本", c.settings.Values.CopyHours
 		query = `SELECT d.id,r.job,d.samples,d.mib,c.origin,r.target,r.config,c.digest,r.pool
  FROM replica_drills d JOIN replicas r ON r.id=d.replica
  LEFT JOIN copies c ON c.id=(SELECT id FROM copies WHERE replica=r.id AND state='succeeded' AND checked>0 ORDER BY data_time DESC,id DESC LIMIT 1)
- WHERE d.state='queued' ORDER BY d.rowid LIMIT 1`
+ WHERE d.state='queued'`
 	}
-	rows, err := c.db.Query(query)
+	filter, args, err := c.maintenanceFilter(now(), true, lane == copyLane)
+	if err != nil {
+		c.mu.Unlock()
+		return false, err
+	}
+	rows, err := c.db.Query(query+filter+" ORDER BY d.rowid LIMIT 1", args...)
 	if err != nil || len(rows) == 0 {
 		c.mu.Unlock()
 		return false, err

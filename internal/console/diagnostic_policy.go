@@ -72,6 +72,10 @@ func (c *Console) diagnosticScheduleView() (*diagnosticSchedule, error) {
 	if err != nil {
 		return nil, err
 	}
+	for i := range v.Groups {
+		g := &v.Groups[i]
+		g.WindowStart, g.WindowEnd = g.occurrence(v.At)
+	}
 	v.Objects, err = c.diagnosticObjects()
 	if err != nil {
 		return nil, err
