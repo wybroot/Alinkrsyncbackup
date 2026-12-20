@@ -2,9 +2,11 @@ package console
 
 import (
 	"alinkbackup/internal/backup"
+	"context"
 	"encoding/json"
 	"net/http"
 	"path"
+	"time"
 )
 
 func (c *Console) archiveBases(s session, id, dest, before string) (any, error) {
@@ -35,10 +37,11 @@ func (c *Console) archiveBases(s session, id, dest, before string) (any, error) 
 // reads. The selected old point becomes the sole source of a deleted restore.
 func (c *Console) archiveFiles(r *http.Request, s session, id string, in action) (any, error) {
 	op := path.Base(r.Pattern)
-	alternative := op == "alternative-preview"
+	checkOnly := op == "alternative-check"
+	alternative := checkOnly || op == "alternative-preview"
 	if alternative {
 		op = "preview"
-		if in.Paths != nil {
+		if !checkOnly && in.Paths != nil {
 			op = "selection"
 		}
 	}
@@ -82,6 +85,11 @@ func (c *Console) archiveFiles(r *http.Request, s session, id string, in action)
 	point := backup.ReplicaPoint{Target: c.targets[p.Pool], Version: p.version}
 	dest := c.destinations[in.Target]
 	ctx := backup.WithBandwidth(r.Context(), c.settings.Values.CopyKiB)
+	if checkOnly {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+	}
 	var page any
 	var scope backup.ArchiveScope
 	var budget backup.ArchiveBudget
@@ -101,7 +109,7 @@ func (c *Console) archiveFiles(r *http.Request, s session, id string, in action)
 	case "preview":
 		scope, err = c.store.ReplicaTotals(ctx, point.Target, p.version)
 	}
-	if err == nil && (selectPaths || op == "preview") {
+	if err == nil && !checkOnly && (selectPaths || op == "preview") {
 		budget, checkErr = c.store.CheckArchiveDestination(dest, scope)
 	}
 	c.mu.Lock()
@@ -125,6 +133,11 @@ func (c *Console) archiveFiles(r *http.Request, s session, id string, in action)
 		if e := c.validateAlternative(current, in.Base, source); e != nil {
 			return nil, e
 		}
+	}
+	if checkOnly {
+		// A fresh manifest does not certify the payload or authorize a restore.
+		return map[string]any{"Copy": p.Copy, "Pool": p.Pool, "Origin": p.Origin, "Reference": in.Base,
+			"At": now(), "Entries": scope.Entries, "Files": scope.Files, "Bytes": scope.Bytes}, nil
 	}
 	if checkErr != nil {
 		return nil, problem("隔离目录不可用，或预计写入会触及空间或 inode 的 95% 上限")

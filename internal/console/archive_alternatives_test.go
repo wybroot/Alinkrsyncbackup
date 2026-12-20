@@ -42,7 +42,35 @@ func TestArchiveAlternativesOffline(t *testing.T) {
 	for _, user := range []*client{a, wrong, op} {
 		user.call(t, "GET", list, "", 403)
 	}
+	var initial archivePreview
+	must(t, json.Unmarshal([]byte(u.call(t, "POST", "archive-points/1/selection", `{"Target":"safe","Paths":["报告"]}`, 200)), &initial))
+	failed := u.post(t, "archive-points/1/apply", `{"Token":"`+initial.Token+`"}`)
 	must(t, os.Rename(first.Root, first.Root+"-offline"))
+	ran, err := c.restoreArchiveOne(t.Context())
+	must(t, err)
+	if !ran {
+		t.Fatal("restore missing")
+	}
+	reportURL := "archive-restores/" + failed
+	wrong.call(t, "GET", reportURL, "", 403)
+	a.call(t, "GET", reportURL, "", 403)
+	report := u.call(t, "GET", reportURL, "", 200)
+	for _, field := range []string{`"RetryAvailable":true`, `"state":"failed"`, `"Paths":["报告"]`} {
+		if !strings.Contains(report, field) {
+			t.Fatal(report)
+		}
+	}
+	must(t, c.db.Exec("UPDATE replica_restores SET state='interrupted' WHERE id=?", failed))
+	for _, tc := range []struct{ scope, want string }{{"null", "true"}, {`{"Paths":[]}`, "false"}, {`{"Paths":["../x"]}`, "false"}} {
+		must(t, c.db.Exec("UPDATE replica_restore_details SET scope=? WHERE run=?", tc.scope, failed))
+		if raw := u.call(t, "GET", reportURL, "", 200); !strings.Contains(raw, `"RetryAvailable":`+tc.want) {
+			t.Fatal(raw)
+		}
+	}
+	must(t, c.db.Exec("DELETE FROM replica_restore_details WHERE run=?", failed))
+	if raw := u.call(t, "GET", reportURL, "", 200); !strings.Contains(raw, `"RetryAvailable":false`) {
+		t.Fatal(raw)
+	}
 	must(t, os.Rename(c.store.Pool, c.store.Pool+"-offline"))
 	must(t, os.Rename(f.src, f.src+"-offline"))
 	a.call(t, "POST", "copies/1/verify", "{}", 200)
@@ -84,11 +112,23 @@ func TestArchiveAlternativesOffline(t *testing.T) {
 		}
 		return p
 	}
+	check := "archive-points/2/alternative-check"
+	wrong.call(t, "POST", check, body, 403)
+	u.call(t, "POST", check, chosen, 403)
+	must(t, os.Rename(second.Root, second.Root+"-offline"))
+	u.call(t, "POST", check, body, 403)
+	must(t, os.Rename(second.Root+"-offline", second.Root))
+	checked := alternatives()[0]["checked"]
+	rawCheck := u.call(t, "POST", check, body, 200)
+	if strings.Contains(rawCheck, "Token") || !strings.Contains(rawCheck, `"Copy":"2"`) || !strings.Contains(rawCheck, `"Files":`) || alternatives()[0]["checked"] != checked {
+		t.Fatal(rawCheck)
+	}
 	old := preview(body)
 	must(t, c.db.Exec("INSERT INTO incidents(job,kind,opened) VALUES(?,'readback-2',unixepoch())", job))
 	if alternatives()[0]["warningSince"] == "" {
 		t.Fatal("missing warning")
 	}
+	u.call(t, "POST", check, body, 403)
 	u.call(t, "POST", url, body, 403)
 	u.call(t, "POST", "archive-points/2/apply", `{"Token":"`+old.Token+`"}`, 403)
 	a.call(t, "POST", "copies/2/verify", "{}", 200)
@@ -98,6 +138,7 @@ func TestArchiveAlternativesOffline(t *testing.T) {
 		t.Fatal(p)
 	}
 	id := u.post(t, "archive-points/2/apply", `{"Token":"`+p.Token+`"}`)
+	u.call(t, "POST", check, body, 403)
 	if alternatives()[0]["busy"] != "1" {
 		t.Fatal("missing busy status")
 	}
@@ -112,7 +153,7 @@ func TestArchiveAlternativesOffline(t *testing.T) {
 		t.Fatal(string(b))
 	}
 	raw := u.call(t, "GET", "archive-restores/"+id, "", 200)
-	for _, s := range []string{`"reference":"1"`, `"copy":"2"`, `"state":"succeeded"`, `"VerifiedFiles":1`} {
+	for _, s := range []string{`"reference":"1"`, `"copy":"2"`, `"state":"succeeded"`, `"VerifiedFiles":1`, `"RetryAvailable":false`} {
 		if !strings.Contains(raw, s) {
 			t.Fatal(raw)
 		}

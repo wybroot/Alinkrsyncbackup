@@ -1,0 +1,146 @@
+"use strict";
+const assert = require("node:assert/strict");
+const { execFileSync, spawn } = require("node:child_process");
+const { randomBytes } = require("node:crypto");
+const { once } = require("node:events");
+const fs = require("node:fs");
+const net = require("node:net");
+const os = require("node:os");
+const path = require("node:path");
+const { setTimeout: sleep } = require("node:timers/promises");
+const { chromium } = require("playwright-core");
+
+const binary = process.env.ALINKBACKUP_BIN || path.resolve(__dirname, "../../bin/alinkbackup");
+
+async function waitUntil(check, label) {
+  const deadline = Date.now() + 90000;
+  do {
+    if (await check()) return;
+    await sleep(600);
+  } while (Date.now() < deadline);
+  throw Error("Timeout waiting for " + label);
+}
+
+async function main() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "alink-browser-"));
+  const file = name => path.join(root, name);
+  const dir = name => {
+    fs.mkdirSync(file(name), { mode: 0o700 });
+    return file(name);
+  };
+  const config = (name, obj) => {
+    fs.writeFileSync(file(name), JSON.stringify(obj), { mode: 0o600 });
+    return file(name);
+  };
+  const args = (cmd, ...opts) => [cmd, "-state", file("state"), ...opts];
+  const cli = (opts, input = "") => execFileSync(binary, opts, { input, timeout: 30000, encoding: "utf8" });
+  const password = randomBytes(24).toString("hex");
+  const errors = [];
+  let browser, server, page;
+  try {
+    const src = dir("src"), dest = dir("out");
+    fs.writeFileSync(path.join(src, "报告"), "only this file");
+    fs.writeFileSync(path.join(src, "不选"), "omit");
+    cli(args("init", "-pool", file("primary")));
+    cli(args("user", "-name", "boss", "-role", "admin", "-scope", "*"), password + "\n");
+    const sources = config("sources.json", { web: { Local: src } });
+    const destinations = config("destinations.json", {
+      safe: { Root: dest, Work: dir("work"), Allow: ["boss"], Isolated: true }
+    });
+    const pools = {};
+    for (const key of ["vault", "mirror"]) {
+      pools[key] = { Driver: "local", Root: dir(key) };
+      const targets = config("targets.json", pools);
+      pools[key].ID = JSON.parse(cli(args("pool-init", "-targets", targets, "-target", key))).ID;
+    }
+    const probe = net.createServer().listen(0, "127.0.0.1");
+    await once(probe, "listening");
+    const address = "127.0.0.1:" + probe.address().port;
+    await new Promise(resolve => probe.close(resolve));
+    server = spawn(binary, args("serve", "-listen", address, "-sources", sources,
+      "-destinations", destinations, "-targets", config("targets.json", pools)), { stdio: ["ignore", "ignore", "inherit"] });
+    const url = "http://" + address;
+    await waitUntil(async () => {
+      assert.equal(server.exitCode, null, "server exited");
+      return fetch(url, { method: "GET" }).then(async r => { await r.text(); return r.ok; }, () => false);
+    }, "server");
+    browser = await chromium.launch({ executablePath: process.env.CHROMIUM_BIN || undefined });
+    page = await browser.newPage();
+    page.on("pageerror", e => errors.push(e.message));
+    page.on("dialog", d => d.accept());
+    page.setDefaultTimeout(60000);
+    await page.goto(url, { waitUntil: "domcontentloaded" });
+    await page.locator("#login [name=Name]").fill("boss");
+    await page.locator("#login [name=Password]").fill(password);
+    await page.locator("#login button").click();
+    await page.locator("#app").waitFor();
+
+    // Prepare two real copies via the authenticated web API.
+    const request = (endpoint, body) => page.evaluate(([endpoint, body]) =>
+      api(endpoint, body === undefined ? "GET" : "POST", body), [endpoint, body]);
+    await request("hosts", { Name: "文件主机", Host: "web" });
+    const job = await request("jobs", { Name: "文档备份", Host: "web", Cron: "0 2 * * *", Zone: "Asia/Shanghai", Enabled: false });
+    const base = "jobs/" + job.id;
+    for (const target of ["vault", "mirror"]) {
+      await request("targets/" + target + "/probe", {});
+      await request(base + "/replicas", { Target: target });
+      if (target === "vault") await request(base + "/runs", {});
+      await waitUntil(async () => (await request("archive-points")).Items.some(r => r.pool === target), target);
+    }
+
+    const action = (op, parent = page) => parent.locator('[data-do="' + op + '"]');
+    const row = text => page.locator("#detail tbody tr").filter({ hasText: text });
+    await page.locator('nav [data-id="versions"]').click();
+    await action("archive-open").click();
+    await action("archive-files", row("vault")).click();
+    await action("archive-pick", row("报告")).click();
+    await page.getByRole("button", { name: /预览所选 · 1/ }).click();
+    await action("archive-apply").waitFor();
+    fs.renameSync(file("vault"), file("offline"));
+    await action("archive-apply").click();
+    await action("archive-report", row(/vault/).filter({ hasText: "失败" })).click();
+    await action("archive-alt-restore").click();
+    await action("archive-alt-check", row("mirror")).waitFor();
+    fs.renameSync(file("mirror"), file("mirror-offline"));
+    await action("archive-alt-check", row("mirror")).click();
+    await row("无法核对副本清单").waitFor();
+    assert.equal((await request("archive-restores")).Items.length, 1);
+    fs.renameSync(file("mirror-offline"), file("mirror"));
+    await action("archive-alt-check", row("mirror")).click();
+    await row("签名清单通过").waitFor();
+    await action("archive-alt-preview").click();
+    await action("archive-apply").click();
+    await action("archive-report", row(/mirror/).filter({ hasText: "成功" })).click();
+    await action("archive-export").waitFor();
+    const download = page.waitForEvent("download");
+    await action("archive-export").click();
+    const report = JSON.parse(fs.readFileSync(await (await download).path(), "utf8"));
+    assert.equal(report.Run.state, "succeeded");
+    assert.equal(report.Run.pool, "mirror");
+    assert.equal(report.Run.reference, "1");
+    assert.equal(report.Run.copy, "2");
+    assert.deepEqual(report.Scope.Paths, ["报告"]);
+    assert.equal(report.Result.VerifiedFiles, 1);
+    const restored = path.join(dest, "archive-" + report.Run.id);
+    assert.deepEqual(fs.readdirSync(restored), ["报告"]);
+    assert.equal(fs.readFileSync(path.join(restored, "报告"), "utf8"), "only this file");
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({ chromium: browser.version(), original: "failed", retry: report.Run.state,
+      source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
+      otherFilesRestored: 0, pageErrors: errors.length }));
+  } catch (error) {
+    if (page && !page.isClosed()) console.error(await page.locator("#error,#dialogError,#detail").allTextContents(), errors);
+    throw error;
+  } finally {
+    if (browser) await browser.close();
+    if (server && server.exitCode === null && server.signalCode === null) {
+      const stopped = once(server, "exit");
+      server.kill();
+      const timer = setTimeout(() => server.kill("SIGKILL"), 5000);
+      await stopped;
+      clearTimeout(timer);
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+main().catch(e => { console.error(e); process.exitCode = 1; });

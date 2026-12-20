@@ -73,7 +73,10 @@ func (c *Console) archiveReport(s session, id string) (any, error) {
 	if row["report"] != "" && json.Unmarshal([]byte(row["report"]), &report) != nil {
 		return nil, problem("恢复报告异常")
 	}
+	// Missing legacy detail rows cannot establish the original selection.
+	knownScope := row["scope"] == "null" || (scope != nil && len(scope.Paths) > 0 && (backup.Delivery{Paths: scope.Paths}).ValidSelection())
+	retry := knownScope && (row["state"] == "failed" || row["state"] == "interrupted")
 	delete(row, "scope")
 	delete(row, "report")
-	return map[string]any{"Run": row, "Scope": scope, "Result": report}, nil
+	return map[string]any{"Run": row, "Scope": scope, "Result": report, "RetryAvailable": retry}, nil
 }

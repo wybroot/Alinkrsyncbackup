@@ -1014,11 +1014,21 @@ test("same version choices restrict busy and warned pools and preserve paths",()
  ]},paths:["<dir>/file"],dest:"b"})`);
  assert.match(html,/预览所选路径/);
  assert.equal(html.match(/archive-alt-preview/g).length,1);
+ assert.equal(html.match(/archive-alt-check/g).length,1);
  assert.match(html,/已有恢复任务/);
  assert.match(html,/待整版复核/);
  assert.match(html,/value="b" selected/);
  assert.match(html,/&lt;dir&gt;/);
  assert.doesNotMatch(html,/<pool>|<id>|<dir>|整版预览/);
+});
+test("alternative checks escape failures and retries require known scope",()=>{
+ const {run}=consoleUI();
+ const html=run(`alternativeHTML({list:{Items:[{id:"2"}],Destinations:["x"]},checks:{2:{error:"<offline>"}},paths:[],run:"3"})`);
+ assert.match(html,/&lt;offline&gt;/);
+ assert.match(html,/返回恢复详情/);
+ assert.match(html,/原目标不可用，请重新选择/);
+ assert.doesNotMatch(run(`archiveReportHTML({Run:{state:"failed"}})`),/换池重试/);
+ assert.match(run(`archiveReportHTML({Run:{state:"interrupted"},Scope:null,RetryAvailable:true})`),/换池重试整版/);
 });
 test("alternative recovery receipts identify requested and used copies",()=>{
  const {run}=consoleUI();

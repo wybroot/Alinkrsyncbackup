@@ -95,7 +95,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/replicas/{id}/drills/{op}",
 		"GET /api/v1/incidents/{id}", "POST /api/v1/incidents/{id}/notes", "POST /api/v1/incidents/{id}/recheck",
 		"POST /api/v1/archive-points/{id}/previous", "POST /api/v1/archive-points/{id}/timeline", "POST /api/v1/archive-points/{id}/verify-file",
-		"GET /api/v1/archive-points/{id}/alternatives", "POST /api/v1/archive-points/{id}/alternative-preview",
+		"GET /api/v1/archive-points/{id}/alternatives", "POST /api/v1/archive-points/{id}/alternative-preview", "POST /api/v1/archive-points/{id}/alternative-check",
 		"GET /api/v1/archive-points/{id}/bases", "POST /api/v1/archive-points/{id}/compare", "POST /api/v1/archive-points/{id}/deleted",
 		"POST /api/v1/archive-points/{id}/explore", "POST /api/v1/archive-points/{id}/selection", "GET /api/v1/archive-restores/{id}",
 		"GET /api/v1/archive-points", "POST /api/v1/archive-points/{id}/preview", "POST /api/v1/archive-points/{id}/apply",
@@ -173,7 +173,7 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		out, err = c.archivePoints(s, r.URL.Query().Get("before"), r.URL.Query().Get("q"))
 	case "GET /api/v1/archive-points/{id}/alternatives":
 		out, err = c.archiveAlternatives(s, id)
-	case "POST /api/v1/archive-points/{id}/alternative-preview":
+	case "POST /api/v1/archive-points/{id}/alternative-preview", "POST /api/v1/archive-points/{id}/alternative-check":
 		out, err = c.archiveFiles(r, s, id, in)
 	case "GET /api/v1/archive-points/{id}/bases":
 		out, err = c.archiveBases(s, id, r.URL.Query().Get("target"), r.URL.Query().Get("before"))
