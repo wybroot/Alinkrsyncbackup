@@ -144,3 +144,10 @@ dialog:has(#taskCalendar){width:min(96%,1100px);max-height:92dvh;overflow:auto}
 .taskHours .busy meter::-webkit-meter-optimum-value{background:#d77d1d}
 .taskFilters{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
 @media(max-width:760px){.taskHours{grid-template-columns:repeat(12,minmax(36px,1fr))}}
+
+dialog:has(#backfill){width:min(96%,1050px);max-height:92dvh;overflow:auto}
+#backfill .pager{flex-wrap:wrap;gap:8px}
+#backfill .summary{padding:12px 0;line-height:1.8}
+#backfill label{display:inline-flex;align-items:center;gap:8px;margin:0}
+#backfill input[type=checkbox]{width:18px;height:18px;flex-shrink:0}
+#backfill>progress{width:100%;height:14px;accent-color:var(--green)}

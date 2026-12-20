@@ -46,6 +46,8 @@ func decodeLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) b
 }
 
 type action struct {
+	Origins                []string
+	Immediate              bool
 	Selections             []scheduleRef
 	DiagnosticGroup        *diagnosticGroup
 	Reminders              *reminderPolicy
@@ -86,6 +88,8 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/jobs/{id}/drills/{op}",
 		"POST /api/v1/replicas/{id}/drills/{op}",
 		"GET /api/v1/incidents/{id}", "POST /api/v1/incidents/{id}/notes",
+		"GET /api/v1/replicas/{id}/coverage", "POST /api/v1/replicas/{id}/backfills/preview", "POST /api/v1/replicas/{id}/backfills/apply",
+		"GET /api/v1/replicas/{id}/backfills", "GET /api/v1/backfills/{id}", "POST /api/v1/backfills/{id}/retry",
 		"POST /api/v1/stagger-batches/preview", "POST /api/v1/stagger-batches/apply", "POST /api/v1/stagger-batches/{id}/restore", "GET /api/v1/stagger-batches", "GET /api/v1/stagger-batches/{id}",
 		"POST /api/v1/jobs/{id}/stagger/preview", "POST /api/v1/jobs/{id}/stagger/apply", "GET /api/v1/task-calendar", "GET /api/v1/maintenance-calendar", "GET /api/v1/diagnostics/{id}", "POST /api/v1/diagnostics/{op}", "PUT /api/v1/diagnostics/policy", "POST /api/v1/diagnostic-groups/{op}", "PUT /api/v1/reminders", "POST /api/v1/notices/{id}/{op}",
 		"POST /api/v1/targets/{id}/register",
@@ -143,6 +147,14 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		return
 	case "GET /api/v1/jobs/{id}/lifecycle":
 		out, err = c.lifecycleView(s, id)
+	case "GET /api/v1/replicas/{id}/coverage":
+		out, err = c.replicaCoverage(s, id, r.URL.Query().Get("before"), r.URL.Query().Get("filter"))
+	case "GET /api/v1/replicas/{id}/backfills":
+		out, err = c.backfillHistory(s, id, r.URL.Query().Get("before"))
+	case "GET /api/v1/backfills/{id}":
+		out, err = c.backfillDetail(s, id)
+	case "POST /api/v1/replicas/{id}/backfills/preview":
+		out, err = c.previewBackfill(s, id, in)
 	case "GET /api/v1/stagger-batches":
 		out, err = c.batchHistory(s, r.URL.Query().Get("before"))
 	case "GET /api/v1/stagger-batches/{id}":
@@ -281,6 +293,12 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 				} else {
 					e = c.replicaAction(s, id, r.PathValue("op"))
 				}
+			case "POST /api/v1/replicas/{id}/backfills/apply":
+				out, e = c.applyBackfill(s, id, in.Token)
+				after = func() { delete(c.backfills, s.CSRF); c.notify() }
+			case "POST /api/v1/backfills/{id}/retry":
+				e = c.retryBackfill(s, id, in.Token)
+				after = c.notify
 			case "POST /api/v1/stagger-batches/apply":
 				out, e = c.applyStaggerBatch(s, in.Token)
 				after = func() { delete(c.staggerBatches, s.CSRF); c.notify() }

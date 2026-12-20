@@ -113,7 +113,7 @@ async function refreshHistory(){
  await refresh();
 }
 const dialog=$("dialog");
-dialog.onclose=()=>{logID="";if(!dialog.open&&$("#accountForm,#settingsForm,#connectionForm,#restoreForm,#applyRestore,.incident"))$("#detail").replaceChildren()};
+dialog.onclose=()=>{logID="";if(!dialog.open)stopBackfill();if(!dialog.open&&$("#accountForm,#settingsForm,#connectionForm,#restoreForm,#applyRestore,.incident"))$("#detail").replaceChildren()};
 function signedOut(){
  taskCalendarView=null;taskCalendarRequest++;
  diagnosticFilter="";diagnosticCursors=[];
@@ -218,7 +218,7 @@ function render(){
   table("复制任务",["来源 → 目标","触发方式","本地最近可用","副本最近通过","待同步 / 保护容量","已核验逻辑大小",...(admin?["操作"]:[])],replicas.filter(r=>focusList!=="replica-alert"||replicaWarnings(r).length).map(r=>[
    esc(r.name)+" → "+esc(r.target),(r.enabled==="0"?"已暂停":r.cron?esc(r.cron)+"<small>"+esc(r.zone)+"</small>":"主版本发布后")+(r.recheck==="1"?"<small>每 "+esc(r.days||30)+" 天复核</small>":""),
    when(jobs.find(j=>j.id===r.job)?.latest),when(r.latest)+replicaHealth(r),replicaPending(r),replicaUsage(r),
-   ...(admin?[(r.enabled==="1"?button("pause","暂停",r.id):button("resume","恢复",r.id))+button("replica-freshness","副本时效",r.id)+(r.gap?button("replica-catch-up","补复制最新版本",r.id):"")+button("replica-retention","保留与预警",r.id)+button("cleanup-list","安全清理",r.id)]:[])
+   ...(admin?[(r.enabled==="1"?button("pause","暂停",r.id):button("resume","恢复",r.id))+button("backfill-open","历史覆盖与补复制",r.id)+button("replica-freshness","副本时效",r.id)+(r.gap?button("replica-catch-up","补复制最新版本",r.id):"")+button("replica-retention","保留与预警",r.id)+button("cleanup-list","安全清理",r.id)]:[])
   ]),focusList==="replica-alert"?"当前没有时效与一致性异常":"先在「存储池」测试目标，再从「备份任务」创建副本。")+
   table("同一版本的复制记录",["任务 / 目标","数据时间 / 源版本","状态","阶段 / 尝试次数","上次读回通过",...(write?["操作"]:[])],copies.map(c=>[
    esc(c.name)+"<small>"+esc(c.target)+"</small>",when(c.dataTime)+"<small>"+esc(c.origin)+"</small>",badge(c.state),
@@ -433,6 +433,7 @@ document.addEventListener("click",async e=>{
  const {do:op,id}=btn.dataset;
  btn.disabled=true;
  try{
+  if(op.startsWith("backfill-")){await backfillCommand(op,id);return}
   if(op.startsWith("task-")){await taskCalendarCommand(op,id);return}
   if(op==="diagnose"||op.startsWith("diagnostic-")){await diagnosticCommand(op,id);return}
   if(op.startsWith("risk-")){await riskCommand(op,id);return}
@@ -521,7 +522,7 @@ document.addEventListener("click",async e=>{
   toast(result.message||(op==="run"?"已提交，重复触发将合并":"已请求取消"));
   await refresh();
  }catch(err){
-  if(dialog.open&&(op.startsWith("incident-")||op.startsWith("task-")))$("#dialogError").textContent=err.message;
+  if(dialog.open&&(op.startsWith("incident-")||op.startsWith("task-")||op.startsWith("backfill-")))$("#dialogError").textContent=err.message;
   else toast(err.message);
  }finally{btn.disabled=false}
 });

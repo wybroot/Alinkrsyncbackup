@@ -11,7 +11,7 @@ function consoleUI(){
  }
  const ctx=vm.createContext({URLSearchParams,Blob,document:{querySelector:element,addEventListener(){}},fetch:()=>new Promise(()=>{}),clearTimeout(){},AbortSignal});
  const run=s=>vm.runInContext(s,ctx);
- for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-freshness","replica-retention","health","incidents","reminders","diagnostics","task-calendar","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
+ for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-freshness","backfill","replica-retention","health","incidents","reminders","diagnostics","task-calendar","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
  run(`data={me:{Role:"admin",Name:"owner"},runs:[],versions:[],jobs:[{id:"first",name:"<demo>",host:"files",due:"0"}],replicas:[],alarms:[],
  operations:{at:2000000,completed:[],failedCopies:[],runs:[{state:"succeeded",count:"3"},{state:"failed",count:"1"},{state:"canceled",count:"2"}],
  trend:[{at:"1999999",poolTotal:"100",poolFree:"5",controlTotal:"0",controlFree:"0"}],config:{version:"preview"},controlBackup:[]}}`);
@@ -783,4 +783,34 @@ test("batch review distinguishes missing samples, exports the visible report, hi
  taskCalendarCommand("task-batch-export","")`);
  assert.equal(run("download"),"stagger-5.json");
  assert.equal(JSON.parse(await run("file.text()")).ID,"5");
+});
+
+test("historical coverage only offers missing versions and honors blocks",()=>{
+ const {run}=consoleUI();
+ const html=run(`const coverage={Target:"<vault>",Name:"<files>",Counts:{total:3,missing:1},Items:[
+ {origin:"<version>",bytes:"500",state:"missing"},{origin:"ab",state:"abandoned"},{origin:"ok",state:"succeeded"}
+ ]};coverageHTML(coverage,false)`);
+ assert.match(html,/&lt;version&gt;/);
+ assert.match(html,/&lt;vault&gt;/);
+ assert.match(html,/已放弃/);
+ assert.equal(html.match(/type="checkbox"/g).length,1);
+ assert.doesNotMatch(run('coverageHTML({...coverage,Blocked:"暂停"},false)'),/checkbox|预览补复制/);
+});
+
+test("batch progress distinguishes a previous publication from current status",()=>{
+ const {run}=consoleUI();
+ const html=run(`backfillStatusHTML({Name:"job",Target:"vault",Actor:"<actor>",Published:1,Passed:0,Pending:1,Failed:1,Items:[
+ {origin:"<v1>",state:"failed",phase:"<failed>"},{origin:"v2",state:"running",phase:"传输 72% · 72/100 B"}
+ ]})`);
+ assert.match(html,/曾发布 1 . 2 · 当前读回通过 0/);
+ assert.match(html,/value="72"/);
+ assert.match(html,/&lt;failed&gt;/);
+ assert.doesNotMatch(html,/backfill-retry|<actor>/);
+});
+
+test("a delayed coverage response cannot open a dialog after leaving copies",async()=>{
+ const {run}=consoleUI();
+ await run(`page="copies";let resolveCoverage;api=()=>new Promise(r=>resolveCoverage=r);
+ const opening=backfillCommand("backfill-open","r");page="home";resolveCoverage({});opening`);
+ assert.ok(!run("dialog.open"));
 });

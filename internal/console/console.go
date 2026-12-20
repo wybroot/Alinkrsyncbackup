@@ -19,6 +19,7 @@ import (
 )
 
 type Console struct {
+	backfills       map[string]backfillPreview
 	staggers        map[string]staggerPreview
 	staggerBatches  map[string]staggerBatch
 	diagnostics     diagnosticState
@@ -65,6 +66,10 @@ func openDB(state string) (*catalog.DB, error) {
 	err = db.Transaction(func() error {
 		for _, q := range []string{
 			"CREATE TABLE IF NOT EXISTS accounts(name TEXT PRIMARY KEY,role TEXT,scope TEXT,salt TEXT,hash TEXT,revision TEXT)",
+			`CREATE TABLE IF NOT EXISTS backfills(id INTEGER PRIMARY KEY,replica TEXT NOT NULL REFERENCES replicas(id),actor TEXT NOT NULL,created INTEGER NOT NULL,mode TEXT NOT NULL)`,
+			"CREATE INDEX IF NOT EXISTS backfill_replica ON backfills(replica,id)",
+			"CREATE TABLE IF NOT EXISTS backfill_items(batch INTEGER NOT NULL REFERENCES backfills(id),copy INTEGER PRIMARY KEY REFERENCES copies(id))",
+			"CREATE INDEX IF NOT EXISTS backfill_batch ON backfill_items(batch)",
 			"CREATE TABLE IF NOT EXISTS replica_cleanup(copy INTEGER PRIMARY KEY REFERENCES copies(id),ticket TEXT NOT NULL,state TEXT NOT NULL,due INTEGER NOT NULL,manifest TEXT NOT NULL DEFAULT '',detail TEXT NOT NULL DEFAULT '')",
 			"CREATE INDEX IF NOT EXISTS cleanup_due ON replica_cleanup(state,due)",
 			"CREATE TABLE IF NOT EXISTS replica_freshness(replica TEXT PRIMARY KEY REFERENCES replicas(id) ON DELETE CASCADE,lag_hours INTEGER NOT NULL,max_hours INTEGER NOT NULL,revision TEXT NOT NULL)",
