@@ -1,0 +1,119 @@
+package console
+
+import (
+	"alinkbackup/internal/backup"
+	"encoding/json"
+	"net/http"
+	"path"
+)
+
+func (c *Console) archiveBases(s session, id, dest, before string) (any, error) {
+	p, err := c.availableArchive(s, id, dest)
+	if err != nil {
+		return nil, err
+	}
+	cursor, err := backfillCursor(before)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := c.records("id pool origin time bytes", `SELECT c.id,r.target,c.origin,c.data_time,c.bytes`+archiveEligible+`
+ AND r.job=? AND c.origin<>? AND c.id<?
+ AND NOT EXISTS(SELECT 1 FROM replica_restores z WHERE z.copy=c.id AND z.state IN ('queued','running'))
+ ORDER BY c.id DESC LIMIT 51`, s.Scope, s.Scope, p.version.Job, p.Origin, cursor)
+	if err != nil {
+		return nil, err
+	}
+	next := ""
+	if len(rows) > 50 {
+		rows = rows[:50]
+		next = rows[49]["id"]
+	}
+	return map[string]any{"Items": rows, "Next": next, "Current": p}, nil
+}
+
+// Snapshot both identities under c.mu and check them again after remote
+// reads. The selected old point becomes the sole source of a deleted restore.
+func (c *Console) archiveFiles(r *http.Request, s session, id string, in action) (any, error) {
+	op := path.Base(r.Pattern)
+	compare := op == "compare" || op == "deleted"
+	selectPaths := op == "deleted" || op == "selection"
+	var paths []string
+	if selectPaths {
+		if json.Unmarshal(in.Paths, &paths) != nil || len(paths) == 0 || !(backup.Delivery{Paths: paths}).ValidSelection() {
+			return nil, problem("请选择 1 至 100 个有效相对路径")
+		}
+	} else if in.Paths != nil {
+		return nil, problem("请求不能包含恢复路径")
+	}
+	if compare != (in.Base != "") {
+		return nil, problem("请核对基准版本")
+	}
+	p, err := c.availableArchive(s, id, in.Target)
+	if err != nil {
+		return nil, err
+	}
+	source := p
+	var base backup.ReplicaPoint
+	if compare {
+		old, e := c.availableArchive(s, in.Base, in.Target)
+		if e != nil || old.version.Job != p.version.Job || old.Origin == p.Origin {
+			return nil, problem("请选择同一任务的另一份可用版本")
+		}
+		base = backup.ReplicaPoint{Target: c.targets[old.Pool], Version: old.version}
+		source = old
+	}
+	point := backup.ReplicaPoint{Target: c.targets[p.Pool], Version: p.version}
+	dest := c.destinations[in.Target]
+	ctx := backup.WithBandwidth(r.Context(), c.settings.Values.CopyKiB)
+	var page any
+	var scope backup.ArchiveScope
+	var budget backup.ArchiveBudget
+	var checkErr error
+	c.mu.Unlock()
+	switch op {
+	case "compare":
+		page, err = c.store.CompareReplicas(ctx, base, point, in.Query, in.Filter, in.Offset)
+	case "explore":
+		page, err = c.store.ExploreReplica(ctx, point.Target, p.version, in.Dir, in.Query, in.Offset)
+	case "deleted":
+		scope, err = c.store.PreviewDeleted(ctx, base, point, paths)
+	case "selection":
+		scope, err = c.store.PreviewReplica(ctx, point.Target, p.version, paths)
+	case "preview":
+		scope, err = c.store.ReplicaTotals(ctx, point.Target, p.version)
+	}
+	if err == nil && (selectPaths || op == "preview") {
+		budget, checkErr = c.store.CheckArchiveDestination(dest, scope)
+	}
+	c.mu.Lock()
+	if err != nil {
+		return nil, problem("无法核对副本清单或所选范围，请检查版本与路径")
+	}
+	current, ok := c.current(r)
+	if !ok || current.CSRF != s.CSRF {
+		return nil, problem("会话已变化")
+	}
+	for _, snap := range []archivePreview{p, source} {
+		live, e := c.availableArchive(current, snap.Copy, in.Target)
+		if e != nil || live.binding != snap.binding {
+			return nil, problem("副本或恢复授权已变化，请刷新")
+		}
+		if !compare {
+			break
+		}
+	}
+	if checkErr != nil {
+		return nil, problem("隔离目录不可用，或预计写入会触及空间或 inode 的 95% 上限")
+	}
+	if !selectPaths && op != "preview" {
+		return page, nil
+	}
+	if op == "deleted" {
+		source.againstID, source.againstBinding = p.Copy, p.binding
+	}
+	if selectPaths {
+		source.Scope = &scope
+	}
+	source.Budget = &budget
+	return c.rememberArchive(current, source), nil
+}

@@ -5,8 +5,6 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
-
-	"golang.org/x/sys/unix"
 )
 
 var ErrArchiveSpace = errors.New("隔离恢复目录空间或 inode 不足")
@@ -43,14 +41,8 @@ func (s *Store) RestoreReplica(ctx context.Context, t Target, d Destination, run
 		return empty, ErrReplicaVerify
 	}
 	v.Bytes, v.Entries = scope.Bytes, scope.Files
-	var st unix.Statfs_t
-	if unix.Statfs(d.Work, &st) != nil {
-		return empty, ErrMeasure
-	}
-	vol := volume(st)
-	count := uint64(scope.Entries) + 1
-	if (Capacity{Pool: vol, Control: vol}).Check(uint64(v.Bytes)+count*4096, count) != nil {
-		return empty, ErrArchiveSpace
+	if _, err = s.CheckArchiveDestination(d, scope); err != nil {
+		return empty, err
 	}
 	reader := archiveReader{ctx: ctx, o: o, r: receipt, idx: idx}
 	progress.emit("恢复并读回文件", 0, 0, v)

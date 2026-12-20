@@ -855,3 +855,23 @@ test("archive result exports the reviewed paths and verified counts",async()=>{
  assert.equal(run("download"),"archive-restore-test.json");
  assert.equal(JSON.parse(await run("file.text()")).Result.VerifiedBytes,5);
 });
+
+test("archive comparison only offers deleted paths, protects HTML and shows both identities",()=>{
+ const {run}=consoleUI();
+ const view=run(`const before={Bytes:10,Modified:0,Kind:"file"};
+ archiveDiffHTML({current:{Origin:"<new>",Pool:"n"},base:{origin:"<old>",pool:"o"},query:"<tag>",dest:"<target>",offset:0,chosen:new Set(),page:{Next:100,Counts:{deleted:2},Items:[
+ {Path:"<gone>",Change:"deleted",Before:before},{Path:"link",Change:"deleted",Before:{...before,Kind:"link"}},
+ {Path:"existing",Change:"content",Before:before,After:before},{Path:"new",Change:"added",After:before}]}})`);
+ assert.equal(view.match(/archive-pick/g).length,1);
+ assert.match(view,/下一页/);
+ assert.match(view,/&lt;old&gt;/);
+ assert.doesNotMatch(view,/<new>|<tag>|<gone>|<target>/);
+});
+test("recovery preview distinguishes estimated space, free space and the comparison version",()=>{
+ const {run}=consoleUI();
+ const html=run(`archivePreviewHTML({Scope:{MissingFrom:"<later>",Paths:["x"],Files:1,Entries:1,Bytes:50},Budget:{Estimate:8242,Files:1,Inodes:2,Free:1000000,Warning:true}})`);
+ assert.match(html,/&lt;later&gt;/);
+ assert.match(html,/80%/);
+ assert.match(html,/可用空间/);
+ assert.match(html,/预计写入/);
+});

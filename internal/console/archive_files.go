@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"strconv"
 	"strings"
 )
@@ -17,51 +16,6 @@ func scopeBinding(binding, scope string) string {
 		return binding
 	}
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(binding+"\n"+scope)))
-}
-
-// Called with the console locked. Release it during remote reads, then
-// recheck session and source identity before exposing any manifest data.
-func (c *Console) archiveFiles(r *http.Request, s session, id string, in action) (any, error) {
-	p, err := c.availableArchive(s, id, in.Target)
-	if err != nil {
-		return nil, err
-	}
-	selecting := strings.HasSuffix(r.Pattern, "/selection")
-	var paths []string
-	if selecting {
-		if json.Unmarshal(in.Paths, &paths) != nil || len(paths) == 0 || !(backup.Delivery{Paths: paths}).ValidSelection() {
-			return nil, problem("请选择 1 至 100 个有效相对路径")
-		}
-	} else if in.Paths != nil {
-		return nil, problem("浏览请求包含无效参数")
-	}
-	target := c.targets[p.Pool]
-	ctx := backup.WithBandwidth(r.Context(), c.settings.Values.CopyKiB)
-	var page backup.FilePage
-	var scope backup.ArchiveScope
-	c.mu.Unlock()
-	if selecting {
-		scope, err = c.store.PreviewReplica(ctx, target, p.version, paths)
-	} else {
-		page, err = c.store.ExploreReplica(ctx, target, p.version, in.Dir, in.Query, in.Offset)
-	}
-	c.mu.Lock()
-	if err != nil {
-		return nil, problem("无法核对副本清单或选择范围，请检查存储池和版本")
-	}
-	current, ok := c.current(r)
-	if !ok || current.CSRF != s.CSRF {
-		return nil, problem("会话已变化")
-	}
-	live, e := c.availableArchive(current, id, in.Target)
-	if e != nil || live.binding != p.binding {
-		return nil, problem("副本或恢复授权已变化，请刷新")
-	}
-	if !selecting {
-		return page, nil
-	}
-	p.Scope = &scope
-	return c.rememberArchive(s, p), nil
 }
 
 type archiveReceipt struct {

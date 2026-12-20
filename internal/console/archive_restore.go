@@ -11,6 +11,8 @@ import (
 )
 
 type archivePreview struct {
+	Budget                                                          *backup.ArchiveBudget `json:",omitempty"`
+	againstID, againstBinding                                       string
 	Scope                                                           *backup.ArchiveScope `json:",omitempty"`
 	ID, Copy, Name, Pool, Origin, Time, Checked, Destination, Token string
 	Bytes, Expires                                                  int64
@@ -108,14 +110,6 @@ func (c *Console) availableArchive(s session, copyID, dest string) (archivePrevi
 	return p, err
 }
 
-func (c *Console) previewArchive(s session, copyID, dest string) (archivePreview, error) {
-	p, err := c.availableArchive(s, copyID, dest)
-	if err != nil {
-		return archivePreview{}, err
-	}
-	return c.rememberArchive(s, p), nil
-}
-
 func (c *Console) rememberArchive(s session, p archivePreview) archivePreview {
 	if c.archivePreviews == nil {
 		c.archivePreviews = map[string]archivePreview{}
@@ -141,6 +135,12 @@ func (c *Console) enqueueArchive(s session, copyID, key string) (record, error) 
 	}
 	if live.binding != p.binding {
 		return nil, problem("副本或隔离目标已变化，请重新预览")
+	}
+	if p.againstID != "" {
+		against, e := c.availableArchive(s, p.againstID, p.Destination)
+		if e != nil || against.binding != p.againstBinding {
+			return nil, problem("对比版本已变化，请重新预览")
+		}
 	}
 	scope, err := json.Marshal(p.Scope)
 	if err != nil {

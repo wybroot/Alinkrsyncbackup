@@ -200,10 +200,51 @@ func (s *Store) Explore(q Delivery, base *Delivery, dir string, offset int) (Fil
 func filePage(current, old indexedManifest, compare bool, query, dir string, offset int) FilePage {
 	page := FilePage{Items: []FileItem{}}
 	page.Hidden = current.hidden + old.hidden
-	a, b := current.entries, old.entries
 	seen := 0
+	visitEntries(current, old, compare, func(e, _ Entry, change string) bool {
+		path := string(e.Path)
+		if !compare && query == "" {
+			parent := ""
+			if n := strings.LastIndexByte(path, '/'); n >= 0 {
+				parent = path[:n]
+			}
+			if parent != dir {
+				return true
+			}
+		} else if !strings.Contains(path, query) {
+			return true
+		}
+		if seen < offset {
+			seen++
+			return true
+		}
+		if len(page.Items) == 100 {
+			page.Next = seen
+			return false
+		}
+		page.Items = append(page.Items, fileItem(e, change))
+		seen++
+		return true
+	})
+	return page
+}
+
+func fileItem(e Entry, change string) FileItem {
+	kind := "file"
+	switch e.Mode & unix.S_IFMT {
+	case unix.S_IFDIR:
+		kind = "dir"
+	case unix.S_IFLNK:
+		kind = "link"
+	}
+	return FileItem{Path: string(e.Path), Kind: kind, Change: change, Bytes: e.Size, Modified: e.MtimeNS / 1e6}
+}
+
+// Both primary and replica views use the same ordered manifest merge.
+func visitEntries(current, old indexedManifest, compare bool, visit func(Entry, Entry, string) bool) {
+	a, b := current.entries, old.entries
 	for len(a)+len(b) > 0 {
-		var e Entry
+		var e, previous Entry
 		change := ""
 		switch {
 		case len(a) == 0 || len(b) > 0 && bytes.Compare(a[0].Path, b[0].Path) > 0:
@@ -214,41 +255,15 @@ func filePage(current, old indexedManifest, compare bool, query, dir string, off
 				change = "added"
 			}
 		default:
+			previous = b[0]
 			e, change = a[0], entryDifference(a[0], b[0])
 			a, b = a[1:], b[1:]
 			if change == "" {
 				continue
 			}
 		}
-		path := string(e.Path)
-		if !compare && query == "" {
-			parent := ""
-			if n := strings.LastIndexByte(path, '/'); n >= 0 {
-				parent = path[:n]
-			}
-			if parent != dir {
-				continue
-			}
-		} else if !strings.Contains(path, query) {
-			continue
+		if !visit(e, previous, change) {
+			return
 		}
-		if seen < offset {
-			seen++
-			continue
-		}
-		if len(page.Items) == 100 {
-			page.Next = seen
-			break
-		}
-		kind := "file"
-		switch e.Mode & unix.S_IFMT {
-		case unix.S_IFDIR:
-			kind = "dir"
-		case unix.S_IFLNK:
-			kind = "link"
-		}
-		page.Items = append(page.Items, FileItem{Path: path, Kind: kind, Change: change, Bytes: e.Size, Modified: e.MtimeNS / 1e6})
-		seen++
 	}
-	return page
 }

@@ -46,6 +46,7 @@ func decodeLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) b
 }
 
 type action struct {
+	Base, Filter           string
 	Paths                  json.RawMessage
 	Dir, Query             string
 	Offset                 int
@@ -91,6 +92,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/jobs/{id}/drills/{op}",
 		"POST /api/v1/replicas/{id}/drills/{op}",
 		"GET /api/v1/incidents/{id}", "POST /api/v1/incidents/{id}/notes",
+		"GET /api/v1/archive-points/{id}/bases", "POST /api/v1/archive-points/{id}/compare", "POST /api/v1/archive-points/{id}/deleted",
 		"POST /api/v1/archive-points/{id}/explore", "POST /api/v1/archive-points/{id}/selection", "GET /api/v1/archive-restores/{id}",
 		"GET /api/v1/archive-points", "POST /api/v1/archive-points/{id}/preview", "POST /api/v1/archive-points/{id}/apply",
 		"GET /api/v1/archive-restores", "POST /api/v1/archive-restores/{id}/cancel",
@@ -124,7 +126,7 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 	var in action
 	if r.Method == "POST" || r.Method == "PUT" {
 		limit := int64(8192)
-		if r.Pattern == "POST /api/v1/diagnostic-groups/{op}" || r.Pattern == "POST /api/v1/archive-points/{id}/selection" {
+		if r.Pattern == "POST /api/v1/diagnostic-groups/{op}" || r.Pattern == "POST /api/v1/archive-points/{id}/selection" || r.Pattern == "POST /api/v1/archive-points/{id}/deleted" {
 			limit = 256 << 10
 		}
 		if !decodeLimit(w, r, &in, limit) {
@@ -155,13 +157,9 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		out, err = c.lifecycleView(s, id)
 	case "GET /api/v1/archive-points":
 		out, err = c.archivePoints(s, r.URL.Query().Get("before"), r.URL.Query().Get("q"))
-	case "POST /api/v1/archive-points/{id}/preview":
-		if in.Paths != nil {
-			err = problem("请使用按路径预览")
-			break
-		}
-		out, err = c.previewArchive(s, id, in.Target)
-	case "POST /api/v1/archive-points/{id}/explore", "POST /api/v1/archive-points/{id}/selection":
+	case "GET /api/v1/archive-points/{id}/bases":
+		out, err = c.archiveBases(s, id, r.URL.Query().Get("target"), r.URL.Query().Get("before"))
+	case "POST /api/v1/archive-points/{id}/compare", "POST /api/v1/archive-points/{id}/deleted", "POST /api/v1/archive-points/{id}/preview", "POST /api/v1/archive-points/{id}/explore", "POST /api/v1/archive-points/{id}/selection":
 		out, err = c.archiveFiles(r, s, id, in)
 	case "GET /api/v1/archive-restores/{id}":
 		out, err = c.archiveReport(s, id)

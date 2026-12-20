@@ -12,7 +12,7 @@ function archiveButtons(){
 function archiveListHTML(v,q,before){
  const rows=v.Items.map(r=>[
   esc(r.name)+"<small>"+esc(r.pool)+"</small>",when(r.time)+"<small>"+esc(r.origin)+"</small>",
-  size(r.bytes),when(r.checked),r.busy==="1"?"已有恢复任务":button("archive-files","浏览文件",r.id)+button("archive-preview","整版预览",r.id)
+  size(r.bytes),when(r.checked),r.busy==="1"?"已有恢复任务":button("archive-files","浏览文件",r.id)+button("archive-bases","版本对比",r.id)+button("archive-preview","整版预览",r.id)
  ]);
  return '<section id="archiveRestore"><div class="file-tools"><input type="search" id="archiveFind" aria-label="查找副本" placeholder="任务名、存储池或版本 ID" value="'+esc(q)+'">'+button("archive-search","查找")+"</div>"+
   '<label>隔离恢复目标<select id="archiveDest">'+v.Destinations.map(d=>'<option value="'+esc(d)+'">'+esc(d)+"</option>").join("")+"</select></label>"+
@@ -23,7 +23,7 @@ function archiveListHTML(v,q,before){
 function archivePreviewHTML(p){
  return '<section id="archiveRestore"><h3>核对恢复范围</h3>'+
   table("来源副本",["任务 / 存储池","源版本 / 数据时间","整版大小","上次读回"],[[esc(p.Name)+"<small>"+esc(p.Pool)+"</small>",esc(p.Origin)+"<small>"+when(p.Time)+"</small>",size(p.Bytes),when(p.Checked)]])+
-  archiveScopeHTML(p.Scope)+
+  archiveScopeHTML(p.Scope)+archiveBudgetHTML(p.Budget)+
   '<p>隔离目标 · '+esc(p.Destination)+"<small>新目录 archive-"+esc(p.ID)+"</small></p>"+
   '<p class="hint">不覆盖已有目录。'+(p.Owners?"按配置尝试还原属主。":"未启用属主还原。")+"请核对目标容量。预览有效至 "+when(p.Expires)+"。</p>"+
   '<div class="pager">'+(p.Scope?button("archive-edit","修改选择"):button("archive-first","返回副本列表"))+button("archive-apply",p.Scope?"确认按路径恢复":"确认整版恢复","","primary")+"</div></section>";
@@ -74,10 +74,30 @@ async function archiveCommand(op,id=""){
   a.href=URL.createObjectURL(new Blob([JSON.stringify(v.report,null,2)],{type:"application/json"}));
   a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
   return;
+ }else if(op==="archive-bases"||op==="archive-morebases"){
+  const copy=op==="archive-bases"?id:v.bases.Current.Copy;
+  const dest=op==="archive-bases"?$("#archiveDest").value:v.bases.Current.Destination;
+  const before=op==="archive-morebases"?id:"";
+  const bases=await api("archive-points/"+encodeURIComponent(copy)+"/bases?target="+encodeURIComponent(dest)+(before?"&before="+encodeURIComponent(before):""));
+  if(!valid())return;
+  v.bases=bases;
+  html=archiveBasesHTML(bases,before);
+ }else if(["archive-compare","archive-diffpage","archive-difffind","archive-difffilter"].includes(op)){
+  const current=v.bases.Current;
+  const f=op==="archive-compare"?{copy:current.Copy,dest:current.Destination,base:v.bases.Items.find(x=>x.id===id),current,query:"",filter:"",chosen:new Set()}:{...v.files};
+  f.offset=op==="archive-diffpage"?Number(id):0;
+  if(op==="archive-difffind")f.query=$("#archiveDiffQuery").value;
+  if(op==="archive-difffilter")f.filter=id;
+  const page=await api("archive-points/"+encodeURIComponent(f.copy)+"/compare","POST",{Base:f.base.id,Target:f.dest,Query:f.query,Filter:f.filter,Offset:f.offset});
+  if(!valid())return;
+  f.page=page;v.files=f;
+  html=archiveDiffHTML(f);
  }else if(op==="archive-selection"){
   const f=v.files;
   if(!f.chosen.size)throw Error("请先选择文件或目录");
-  const p=await api("archive-points/"+encodeURIComponent(f.copy)+"/selection","POST",{Target:f.dest,Paths:[...f.chosen]});
+  const body={Target:f.dest,Paths:[...f.chosen]};
+  if(f.base)body.Base=f.base.id;
+  const p=await api("archive-points/"+encodeURIComponent(f.copy)+(f.base?"/deleted":"/selection"),"POST",body);
   if(!valid())return;
   v.plan=p;html=archivePreviewHTML(p);
  }else if(op==="archive-edit"||op==="archive-clear"||op==="archive-remove"||op==="archive-pick"){
@@ -90,7 +110,7 @@ async function archiveCommand(op,id=""){
    else if(f.chosen.size<100)f.chosen.add(path);
    else throw Error("一次最多选择 100 个路径");
   }
-  html=archiveFilesHTML(f);
+  html=f.base?archiveDiffHTML(f):archiveFilesHTML(f);
  }else if(["archive-files","archive-dir","archive-up","archive-root","archive-find","archive-filepage"].includes(op)){
   const f=op==="archive-files"?{copy:id,dest:$("#archiveDest").value,chosen:new Set(),dir:"",query:""}:{...v.files};
   f.offset=0;
@@ -143,7 +163,7 @@ async function archiveCommand(op,id=""){
 
 function archiveScopeHTML(scope){
  if(!scope)return "<p>恢复范围 · 整个版本</p>";
- return "<p>选中 "+scope.Paths.length+" 个路径 · 含父目录共 "+scope.Entries+" 项 · 普通文件 "+scope.Files+" 个 · "+size(scope.Bytes)+"</p>"+
+ return (scope.MissingFrom?"<p>找回对比版本 "+esc(scope.MissingFrom)+" 中缺失的路径</p>":"")+"<p>选中 "+scope.Paths.length+" 个路径 · 含父目录共 "+scope.Entries+" 项 · 普通文件 "+scope.Files+" 个 · "+size(scope.Bytes)+"</p>"+
   selectionSummary(scope.Paths)+'<p class="hint">只校验所读分卷和恢复文件。整份副本完整性请通过副本复核确认。</p>';
 }
 
@@ -170,4 +190,46 @@ function archiveReportHTML({Run:r,Scope:s,Result:x},before){
   (x?"<p>已恢复 "+esc(r.restored)+" 项 · 读回通过 "+x.VerifiedFiles+" 个文件 · "+size(x.VerifiedBytes)+" · 提示 "+esc(r.warnings)+" 条</p>"+
    (x.Notes.length?'<details open><summary>提示明细，最多 100 条</summary><ol>'+x.Notes.map(n=>"<li>"+esc(n)+"</li>").join("")+"</ol></details>":""):'<p class="hint">此记录没有读回统计。</p>')+
   '<div class="pager">'+button("archive-history","返回记录",before)+button("archive-report","刷新详情",r.id)+button("archive-export","导出 JSON")+"</div></section>";
+}
+
+function archiveBudgetHTML(b){
+ if(!b)return "";
+ return table("隔离目录容量预检",["普通文件","预计写入（含条目开销）","可用空间","所需 inode"],[
+  [esc(b.Files),size(b.Estimate),size(b.Free),esc(b.Inodes)]
+ ])+'<p class="hint">'+(b.Warning?"工作卷使用率已达到 80%，请留意剩余容量。":"")+"预检不预留空间，任务启动时会再次检查。</p>";
+}
+
+function archiveBasesHTML(b,before){
+ const p=b.Current;
+ return '<section id="archiveRestore"><h3>选择基准版本 · '+esc(p.Name)+'</h3>'+
+  '<p>对比版本 · '+when(p.Time)+" · "+esc(p.Pool)+"<small>"+esc(p.Origin)+"</small></p>"+
+  '<p class="hint">查找误删文件时，选择删除之前的版本作为基准。请按数据时间核对先后顺序。</p>'+
+  table("同一任务的其他副本",["数据时间","副本池","版本","逻辑大小","操作"],b.Items.map(x=>[
+   when(x.time),esc(x.pool),esc(x.origin),size(x.bytes),button("archive-compare","作为基准",x.id)
+  ]),"没有其他可对比的版本")+
+  '<div class="pager">'+button("archive-first","返回副本列表")+(before?button("archive-morebases","回到首页"):"")+(b.Next?button("archive-morebases","更早记录",b.Next):"")+"</div></section>";
+}
+
+function archiveDiffHTML(f){
+ const item=x=>x?(x.Kind==="link"?"链接":x.Kind==="dir"?"目录":size(x.Bytes))+"<small>"+new Date(x.Modified).toLocaleString("zh-CN")+"</small>":"—";
+ const rows=f.page.Items.map((x,i)=>[
+  esc(x.Path),esc(changes[x.Change]),item(x.Before),item(x.After),
+  x.Change==="deleted"&&x.Before.Kind!=="link"?button("archive-pick",f.chosen.has(x.Path)?"已选 · 移除":"选择找回",String(i),f.chosen.has(x.Path)?"primary":""):"—"
+ ]);
+ const filters=Object.entries({"":"全部",...changes}).map(([k,label])=>
+  button("archive-difffilter",label+(k?" "+Number(f.page.Counts[k]||0):""),k,f.filter===k?"primary":"")).join("");
+ const picked=[...f.chosen].map((x,i)=>"<li>"+esc(x)+button("archive-remove","移除",String(i))+"</li>").join("");
+ return '<section id="archiveRestore"><h3>基准版本 → 对比版本 · '+esc(f.current.Name)+"</h3>"+
+  table("对比方向",["版本","数据时间","副本池","源版本 ID"],[
+   ["基准 · 找回来源",when(f.base.time),esc(f.base.pool),esc(f.base.origin)],
+   ["对比",when(f.current.Time),esc(f.current.Pool),esc(f.current.Origin)]
+  ])+
+  '<div class="file-tools"><input type="search" id="archiveDiffQuery" aria-label="搜索差异路径" placeholder="搜索差异路径" value="'+esc(f.query)+'">'+button("archive-difffind","搜索")+"</div>"+
+  '<div class="pager">'+filters+"</div>"+
+  (f.page.Hidden?'<p class="alert">两份清单共隐藏 '+f.page.Hidden+" 条非 UTF-8 路径。</p>":"")+
+  table("路径差异",["路径","变化","基准","对比","找回"],rows,"当前条件没有差异")+
+  '<div class="pager">'+(f.offset?button("archive-diffpage","上一页",String(f.offset-100)):"")+"第 "+(f.offset/100+1)+" 页"+(f.page.Next?button("archive-diffpage","下一页",String(f.page.Next)):"")+"</div>"+
+  '<p class="hint">已删除表示路径仅存在于基准版本。可选中缺失的文件或目录，从基准版本恢复到隔离目标 '+esc(f.dest)+"。选中目录会包含所有子项。</p>"+
+  (picked?'<ol class="selected-paths">'+picked+"</ol>":"")+
+  '<div class="pager">'+button("archive-morebases","重选基准")+(picked?button("archive-clear","清空选择"):"")+button("archive-selection","预览找回 · "+f.chosen.size,"","primary")+"</div></section>";
 }

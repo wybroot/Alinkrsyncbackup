@@ -126,6 +126,7 @@ func TestArchiveRestoreRevocation(t *testing.T) {
 	_, err = c.copyOne(t.Context())
 	must(t, err)
 	c.destinations = map[string]backup.Destination{"safe": {Isolated: true, Root: t.TempDir(), Work: t.TempDir(), Allow: []string{"boss"}}}
+	must(t, os.Chmod(c.destinations["safe"].Work, 0700))
 	must(t, c.db.Exec("INSERT INTO replica_cleanup(copy,ticket,state,due) VALUES(1,'ticket','waiting',1)"))
 	input := `{"Target":"safe"}`
 	a.call(t, "POST", "archive-points/1/preview", input, 403)

@@ -10,6 +10,7 @@ import (
 )
 
 type ArchiveScope struct {
+	MissingFrom    string `json:",omitempty"`
 	Paths          []string
 	Entries, Files int
 	Bytes          int64
@@ -61,6 +62,9 @@ func (s *Store) ExploreReplica(ctx context.Context, t Target, want Version, dir,
 	if err != nil {
 		return FilePage{}, err
 	}
+	return filePage(visibleEntries(entries), indexedManifest{}, false, query, dir, offset), nil
+}
+func visibleEntries(entries []Entry) indexedManifest {
 	var current indexedManifest
 	// Compact the privately decoded index in place, keeping manifest order.
 	current.entries = entries[:0]
@@ -71,7 +75,7 @@ func (s *Store) ExploreReplica(ctx context.Context, t Target, want Version, dir,
 		}
 		current.entries = append(current.entries, e)
 	}
-	return filePage(current, indexedManifest{}, false, query, dir, offset), nil
+	return current
 }
 
 func (s *Store) PreviewReplica(ctx context.Context, t Target, want Version, paths []string) (ArchiveScope, error) {
