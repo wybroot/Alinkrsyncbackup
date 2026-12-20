@@ -11,7 +11,7 @@ function consoleUI(){
  }
  const ctx=vm.createContext({URLSearchParams,Blob,document:{querySelector:element,addEventListener(){}},fetch:()=>new Promise(()=>{}),clearTimeout(){},AbortSignal});
  const run=s=>vm.runInContext(s,ctx);
- for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-freshness","replica-retention","health","incidents","reminders","diagnostics","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
+ for(const name of ["restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-freshness","replica-retention","health","incidents","reminders","diagnostics","task-calendar","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
  run(`data={me:{Role:"admin",Name:"owner"},runs:[],versions:[],jobs:[{id:"first",name:"<demo>",host:"files",due:"0"}],replicas:[],alarms:[],
  operations:{at:2000000,completed:[],failedCopies:[],runs:[{state:"succeeded",count:"3"},{state:"failed",count:"1"},{state:"canceled",count:"2"}],
  trend:[{at:"1999999",poolTotal:"100",poolFree:"5",controlTotal:"0",controlFree:"0"}],config:{version:"preview"},controlBackup:[]}}`);
@@ -509,6 +509,23 @@ test("diagnostic group maintenance, membership and rights",()=>{
  assert.match(html(),/已结束/);
  run('data.me.Role="operator";render()');
  assert.doesNotMatch(html(),/巡检分组|&lt;group&gt;/);
+});
+test("task calendar shows load, pagination, estimates and role limits",()=>{
+ const {run,html}=consoleUI();
+ run(`page="jobs";render();const slots=Array.from({length:31},(_,i)=>({Task:"<job>"+i,Kind:"backup",Start:1800000000,Seconds:60,Samples:0,Target:"",Maintenance:"",Conflict:i===0?"主队列重叠":"",Peer:"<peer>"}));
+ const view={hour:null,index:0,filter:"all",report:{Days:7,At:1800000000,Until:1800604800,Entries:slots,OnPublish:[{Task:"copy",Target:"<dest>"}],Truncated:true,Concurrency:2}}`);
+ assert.match(html(),/任务日历与资源冲突/);
+ const detail=run("taskCalendarHTML(view)");
+ assert.match(detail,/只分析最早的 5000/);
+ assert.match(detail,/&lt;peer&gt;/);
+ assert.match(detail,/&lt;dest&gt;/);
+ assert.match(detail,/默认估算/);
+ assert.match(detail,/下一页/);
+ assert.match(run('view.index=1;taskCalendarHTML(view)'),/&lt;job&gt;30/);
+ assert.doesNotMatch(run('view.index=0;view.filter="conflict";taskCalendarHTML(view)'),/&lt;job&gt;1/);
+ assert.match(run('view.hour=(taskHour(slots[0])+1)%24;taskCalendarHTML(view)'),/没有匹配/);
+ run('data.me.Role="operator";render()');
+ assert.doesNotMatch(html(),/任务日历与资源冲突/);
 });
 test("maintenance agenda separates scheduled and conditional impacts",()=>{
  const {run,html}=consoleUI();

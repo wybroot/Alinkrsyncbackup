@@ -30,13 +30,13 @@ func (c *Console) calendarInputs() ([]diagnosticGroup, []record, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	plans, err := c.records("kind name host target cron zone due days", `
- SELECT 'backup',name,host,'',cron,zone,due,0 FROM plans WHERE due>0
- UNION ALL SELECT 'copy',p.name,p.host,r.target,r.cron,r.zone,r.due,0
+	plans, err := c.records("kind name host target cron zone due days job", `
+ SELECT 'backup',name,host,'',cron,zone,due,0,id FROM plans WHERE due>0
+ UNION ALL SELECT 'copy',p.name,p.host,r.target,r.cron,r.zone,r.due,0,p.id
  FROM replicas r JOIN plans p ON p.id=r.job WHERE r.enabled=1
- UNION ALL SELECT 'drill',p.name,p.host,'','','',d.due,d.days
+ UNION ALL SELECT 'drill',p.name,p.host,'','','',d.due,d.days,p.id
  FROM drill_plans d JOIN plans p ON p.id=d.job WHERE d.days>0 AND d.due>0
- UNION ALL SELECT 'drill',p.name,p.host,r.target,'','',d.due,d.days
+ UNION ALL SELECT 'drill',p.name,p.host,r.target,'','',d.due,d.days,p.id
  FROM replica_drill_plans d JOIN replicas r ON r.id=d.replica JOIN plans p ON p.id=r.job WHERE d.days>0 AND d.due>0
  ORDER BY 2,1,4`)
 	return groups, plans, err

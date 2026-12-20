@@ -85,7 +85,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/jobs/{id}/drills/{op}",
 		"POST /api/v1/replicas/{id}/drills/{op}",
 		"GET /api/v1/incidents/{id}", "POST /api/v1/incidents/{id}/notes",
-		"GET /api/v1/maintenance-calendar", "GET /api/v1/diagnostics/{id}", "POST /api/v1/diagnostics/{op}", "PUT /api/v1/diagnostics/policy", "POST /api/v1/diagnostic-groups/{op}", "PUT /api/v1/reminders", "POST /api/v1/notices/{id}/{op}",
+		"GET /api/v1/task-calendar", "GET /api/v1/maintenance-calendar", "GET /api/v1/diagnostics/{id}", "POST /api/v1/diagnostics/{op}", "PUT /api/v1/diagnostics/policy", "POST /api/v1/diagnostic-groups/{op}", "PUT /api/v1/reminders", "POST /api/v1/notices/{id}/{op}",
 		"POST /api/v1/targets/{id}/register",
 		"PUT /api/v1/jobs/{id}/freshness", "PUT /api/v1/jobs/{id}/flow", "POST /api/v1/jobs/preview", "PUT /api/v1/jobs/{id}/notifications",
 		"POST /api/v1/targets/{id}/probe", "POST /api/v1/jobs/{id}/replicas", "POST /api/v1/copies/{id}/{op}", "POST /api/v1/replicas/{id}/{op}",
@@ -141,6 +141,29 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		return
 	case "GET /api/v1/jobs/{id}/lifecycle":
 		out, err = c.lifecycleView(s, id)
+	case "GET /api/v1/task-calendar":
+		if s.Role != "admin" {
+			err = problem("仅管理员可查看全局任务日历")
+			break
+		}
+		days := r.URL.Query().Get("days")
+		if days == "" {
+			days = "7"
+		}
+		if days != "1" && days != "7" && days != "30" {
+			c.mu.Unlock()
+			fail(w, 400, "请选择 1、7 或 30 天")
+			return
+		}
+		n, _ := strconv.Atoi(days)
+		input, e := c.taskCalendarInputs(now(), n)
+		c.mu.Unlock()
+		if e != nil {
+			internal(w, e)
+			return
+		}
+		send(w, input.project())
+		return
 	case "GET /api/v1/maintenance-calendar":
 		if s.Role != "admin" {
 			err = problem("仅管理员可查看维护日历")

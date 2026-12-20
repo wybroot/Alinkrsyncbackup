@@ -115,6 +115,7 @@ async function refreshHistory(){
 const dialog=$("dialog");
 dialog.onclose=()=>{logID="";if(!dialog.open&&$("#accountForm,#settingsForm,#connectionForm,#restoreForm,#applyRestore,.incident"))$("#detail").replaceChildren()};
 function signedOut(){
+ taskCalendarView=null;taskCalendarRequest++;
  diagnosticFilter="";diagnosticCursors=[];
  incidentQuery="";incidentCursors=[""];
  riskFilter=riskLevel="";riskPage=0;
@@ -199,7 +200,7 @@ function render(){
  case "events":html=eventPage(data,eventCursors.length);break;
  case "risks":html=healthPanel(true);break;
  case "home":html=stats+(me.Role==="restorer"?warnings:healthPanel(false))+(runs.length?runTable(runs.slice(0,8)):"")+jobTable();break;
- case "jobs":html=jobFilters(jobs,focusList)+jobTable();break;
+ case "jobs":html=(admin?button("task-calendar","任务日历与资源冲突","7"):"")+jobFilters(jobs,focusList)+jobTable();break;
  case "notices":html=noticePage();break;
  case "incidents":html=incidentHistoryPage(data);break;
  case "hosts":html=table("已登记来源",["名称","来源标识","类型","最近检查","检查时间",...(admin?["操作"]:[])],hosts.map(h=>[esc(h.name),esc(h.id),esc(h.type),esc(h.probe||"未检查"),when(h.checked),...(admin?[button("probe","测试连接",h.id)]:[])]),"暂无已登记来源");break;
@@ -432,6 +433,7 @@ document.addEventListener("click",async e=>{
  const {do:op,id}=btn.dataset;
  btn.disabled=true;
  try{
+  if(op.startsWith("task-")){await taskCalendarCommand(op,id);return}
   if(op==="diagnose"||op.startsWith("diagnostic-")){await diagnosticCommand(op,id);return}
   if(op.startsWith("risk-")){await riskCommand(op,id);return}
   if(op==="page"||op==="focus"||op==="history"||op==="eventJob"){
