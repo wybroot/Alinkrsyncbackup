@@ -1038,3 +1038,25 @@ test("alternative recovery receipts identify requested and used copies",()=>{
  const empty=run(`alternativeHTML({list:{Items:[],Destinations:["x"]},paths:[]})`);
  assert.match(empty,/未找到符合条件的同版本副本/);
 });
+
+test("retry details require a fresh destination and preserve previous reports",()=>{
+ const {run}=consoleUI();
+ const html=run(`archiveReportHTML({Run:{id:"f",copy:"1",state:"failed",destination:"old"},RetryAvailable:true,Scope:null,Destinations:["new","<dir>"],NextRetry:{id:"c",pool:"<vault>",state:"canceled"}})`);
+ assert.match(html,/原目标不可用，请重新选择/);
+ assert.match(html,/原池重试整版/);
+ assert.match(html,/查看重试任务/);
+ assert.doesNotMatch(html,/<vault>|<dir>/);
+ const queued=run(`archiveReportHTML({Run:{id:"q",state:"queued",retryOf:"f"}})`);
+ assert.match(queued,/查看原任务/);
+ assert.match(queued,/取消排队/);
+ assert.match(queued,/每 3 秒刷新/);
+ assert.doesNotMatch(queued,/换池重试/);
+});
+test("history displays retry links and filtered pagination",()=>{
+ const {run}=consoleUI();
+ const html=run(`archiveHistoryHTML({Items:[{state:"failed",retryOf:"<abc>"}],Next:"12"},"18","retry")`);
+ assert.match(html,/查看原任务/);
+ assert.doesNotMatch(html,/<abc>/);
+ assert.match(html,/更早记录/);
+ assert.match(html,/失败或中断/);
+});

@@ -133,7 +133,13 @@ func TestArchiveAlternativesOffline(t *testing.T) {
 	u.call(t, "POST", "archive-points/2/apply", `{"Token":"`+old.Token+`"}`, 403)
 	a.call(t, "POST", "copies/2/verify", "{}", 200)
 	copyOne()
-	p := preview(chosen)
+	preview(chosen)
+	must(t, c.db.Exec("INSERT INTO replica_restore_details(run,scope) VALUES(?,?)", failed, `{"Paths":["报告"]}`))
+	var p archivePreview
+	must(t, json.Unmarshal([]byte(u.call(t, "POST", reportURL+"/retry-preview", `{"Copy":"2","Target":"safe"}`, 200)), &p))
+	if p.RetryOf != failed || p.Reference != "1" {
+		t.Fatal(p)
+	}
 	if p.Scope == nil || len(p.Scope.Paths) != 1 {
 		t.Fatal(p)
 	}

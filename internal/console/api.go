@@ -67,7 +67,7 @@ type action struct {
 	InspectionDays         *int
 	Setup                  *jobSetup
 	Drill                  *drillPlan
-	Target, Origin         string
+	Target, Origin, Copy   string
 	Recheck                bool
 	Policy                 *backup.Policy
 	Token                  string
@@ -101,7 +101,7 @@ func (c *Console) Handler() http.Handler {
 		"GET /api/v1/archive-points", "POST /api/v1/archive-points/{id}/preview", "POST /api/v1/archive-points/{id}/apply",
 		"POST /api/v1/archive-points/{id}/check-preview", "POST /api/v1/archive-points/{id}/check-apply",
 		"POST /api/v1/archive-checks/{id}/retry-preview", "GET /api/v1/archive-checks", "GET /api/v1/archive-checks/{id}", "POST /api/v1/archive-checks/{id}/cancel",
-		"GET /api/v1/archive-restores", "POST /api/v1/archive-restores/{id}/cancel",
+		"POST /api/v1/archive-restores/{id}/retry-preview", "GET /api/v1/archive-restores", "POST /api/v1/archive-restores/{id}/cancel",
 		"GET /api/v1/replicas/{id}/coverage", "POST /api/v1/replicas/{id}/backfills/preview", "POST /api/v1/replicas/{id}/backfills/apply",
 		"GET /api/v1/replicas/{id}/backfills", "GET /api/v1/backfills/{id}", "POST /api/v1/backfills/{id}/retry",
 		"POST /api/v1/stagger-batches/preview", "POST /api/v1/stagger-batches/apply", "POST /api/v1/stagger-batches/{id}/restore", "GET /api/v1/stagger-batches", "GET /api/v1/stagger-batches/{id}",
@@ -173,7 +173,7 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		out, err = c.archivePoints(s, r.URL.Query().Get("before"), r.URL.Query().Get("q"))
 	case "GET /api/v1/archive-points/{id}/alternatives":
 		out, err = c.archiveAlternatives(s, id)
-	case "POST /api/v1/archive-points/{id}/alternative-preview", "POST /api/v1/archive-points/{id}/alternative-check":
+	case "POST /api/v1/archive-restores/{id}/retry-preview", "POST /api/v1/archive-points/{id}/alternative-preview", "POST /api/v1/archive-points/{id}/alternative-check":
 		out, err = c.archiveFiles(r, s, id, in)
 	case "GET /api/v1/archive-points/{id}/bases":
 		out, err = c.archiveBases(s, id, r.URL.Query().Get("target"), r.URL.Query().Get("before"))
@@ -184,7 +184,7 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 	case "GET /api/v1/archive-restores/{id}":
 		out, err = c.archiveReport(s, id)
 	case "GET /api/v1/archive-restores":
-		out, err = c.archiveHistory(s, r.URL.Query().Get("before"))
+		out, err = c.archiveHistory(s, r.URL.Query().Get("before"), r.URL.Query().Get("filter"))
 	case "GET /api/v1/replicas/{id}/coverage":
 		out, err = c.replicaCoverage(s, id, r.URL.Query().Get("before"), r.URL.Query().Get("filter"))
 	case "GET /api/v1/replicas/{id}/backfills":

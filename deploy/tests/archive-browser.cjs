@@ -99,19 +99,26 @@ async function main() {
     fs.renameSync(file("vault"), file("offline"));
     await action("archive-apply").click();
     await action("archive-report", row(/vault/).filter({ hasText: "失败" })).click();
+    await action("archive-retry").waitFor();
+    fs.renameSync(file("offline"), file("vault"));
+    await action("archive-retry").click();
+    await action("archive-apply").waitFor();
+    await page.getByText(/重试原任务 archive-/).waitFor();
+    fs.renameSync(file("vault"), file("offline"));
+    await action("archive-apply").click();
+    await page.getByRole("button", { name: "查看原任务" }).waitFor();
     await action("archive-alt-restore").click();
     await action("archive-alt-check", row("mirror")).waitFor();
     fs.renameSync(file("mirror"), file("mirror-offline"));
     await action("archive-alt-check", row("mirror")).click();
     await row("无法核对副本清单").waitFor();
-    assert.equal((await request("archive-restores")).Items.length, 1);
+    assert.equal((await request("archive-restores")).Items.length, 2);
     fs.renameSync(file("mirror-offline"), file("mirror"));
     await action("archive-alt-check", row("mirror")).click();
     await row("签名清单通过").waitFor();
     await action("archive-alt-preview").click();
     await action("archive-apply").click();
-    await action("archive-report", row(/mirror/).filter({ hasText: "成功" })).click();
-    await action("archive-export").waitFor();
+    await page.getByText(/读回通过 1 个文件/).waitFor();
     const download = page.waitForEvent("download");
     await action("archive-export").click();
     const report = JSON.parse(fs.readFileSync(await (await download).path(), "utf8"));
@@ -119,13 +126,34 @@ async function main() {
     assert.equal(report.Run.pool, "mirror");
     assert.equal(report.Run.reference, "1");
     assert.equal(report.Run.copy, "2");
+    assert.ok(report.Run.retryOf);
+    const prior = await request("archive-restores/" + report.Run.retryOf);
+    assert.equal(prior.Run.state, "failed");
+    assert.equal(prior.Run.pool, "vault");
+    assert.ok(prior.Run.retryOf);
+    assert.deepEqual(prior.Scope.Paths, ["报告"]);
+    assert.equal(prior.NextRetry.id, report.Run.id);
+    assert.equal(prior.RetryAvailable, false);
+    await page.getByRole("button", { name: "查看原任务" }).click();
+    await page.getByRole("button", { name: "查看重试任务" }).waitFor();
+    assert.equal(await action("archive-retry").count(), 0);
+    await page.getByRole("button", { name: "查看重试任务" }).click();
+    await page.getByText(/读回通过 1 个文件/).waitFor();
+    await action("archive-history").click();
+    await page.getByRole("button", { name: "重试任务", exact: true }).click();
+    await page.locator("#detail tbody tr").nth(1).waitFor();
+    await waitUntil(async () => await page.locator("#detail tbody tr").count() === 2, "retry filter");
+    assert.equal(await row("mirror").count(), 1);
+    await page.getByRole("button", { name: "失败或中断" }).click();
+    await waitUntil(async () => await row("vault").count() === 2, "failure filter");
+    assert.equal(await row("mirror").count(), 0);
     assert.deepEqual(report.Scope.Paths, ["报告"]);
     assert.equal(report.Result.VerifiedFiles, 1);
     const restored = path.join(dest, "archive-" + report.Run.id);
     assert.deepEqual(fs.readdirSync(restored), ["报告"]);
     assert.equal(fs.readFileSync(path.join(restored, "报告"), "utf8"), "only this file");
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ chromium: browser.version(), original: "failed", retry: report.Run.state,
+    console.log(JSON.stringify({ chromium: browser.version(), original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
       otherFilesRestored: 0, pageErrors: errors.length }));
   } catch (error) {

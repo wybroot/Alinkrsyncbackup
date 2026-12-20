@@ -11,6 +11,8 @@ import (
 )
 
 type archivePreview struct {
+	RetryOf                                                         string `json:",omitempty"`
+	retryStamp                                                      string
 	Reference                                                       string `json:",omitempty"`
 	replica                                                         string
 	Budget                                                          *backup.ArchiveBudget `json:",omitempty"`
@@ -153,6 +155,9 @@ func (c *Console) enqueueArchive(s session, copyID, key string) (record, error) 
 			return nil, e
 		}
 	}
+	if err := c.validateRetry(s, p); err != nil {
+		return nil, err
+	}
 	if p.againstID != "" {
 		against, e := c.availableArchive(s, p.againstID, p.Destination)
 		if e != nil || against.binding != p.againstBinding {
@@ -180,10 +185,16 @@ func (c *Console) enqueueArchive(s session, copyID, key string) (record, error) 
 		}
 		label += "原副本 #" + p.Reference + " 改用 #" + p.Copy + " "
 	}
+	if p.RetryOf != "" {
+		if err = c.db.Exec("INSERT INTO replica_restore_retries(run,parent) VALUES(?,?)", p.ID, p.RetryOf); err != nil {
+			return nil, err
+		}
+		label += "重试自 " + p.RetryOf + " "
+	}
 	return record{"id": p.ID}, audit(c.db, s.Name, label+p.ID+" → "+p.Destination, p.Origin)
 }
 
-func (c *Console) archiveHistory(s session, before string) (any, error) {
+func (c *Console) archiveHistory(s session, before, filter string) (any, error) {
 	if s.Role != "admin" && s.Role != "restorer" {
 		return nil, problem("无恢复权限")
 	}
@@ -191,9 +202,24 @@ func (c *Console) archiveHistory(s session, before string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := c.records("seq id name origin pool destination created ended state phase restored warnings", `SELECT z.rowid,z.id,p.name,c.origin,r.target,z.destination,z.created,z.ended,z.state,z.phase,z.restored,z.warnings
+	var clause string
+	switch filter {
+	case "", "all":
+	case "active":
+		clause = " AND z.state IN ('queued','running')"
+	case "failed":
+		clause = " AND z.state IN ('failed','interrupted')"
+	case "partial":
+		clause = " AND z.state='partial'"
+	case "retry":
+		clause = " AND t.parent IS NOT NULL"
+	default:
+		return nil, problem("无效的恢复记录筛选")
+	}
+	rows, err := c.records("seq id name origin pool destination created ended state phase restored warnings retryOf", `SELECT z.rowid,z.id,p.name,c.origin,r.target,z.destination,z.created,z.ended,z.state,z.phase,z.restored,z.warnings,t.parent
  FROM replica_restores z JOIN copies c ON z.copy=c.id JOIN replicas r ON r.id=c.replica JOIN plans p ON r.job=p.id
- WHERE z.actor=? AND (?='*' OR p.host=?) AND z.rowid<? ORDER BY z.rowid DESC LIMIT 51`, s.Name, s.Scope, s.Scope, cursor)
+ LEFT JOIN replica_restore_retries t ON t.run=z.id
+ WHERE z.actor=? AND (?='*' OR p.host=?) AND z.rowid<?`+clause+` ORDER BY z.rowid DESC LIMIT 51`, s.Name, s.Scope, s.Scope, cursor)
 	next := ""
 	if len(rows) > 50 {
 		rows = rows[:50]

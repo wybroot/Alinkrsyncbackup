@@ -50,11 +50,20 @@ func (c *Console) saveArchiveResult(id string, result backup.ArchiveResult, runE
  ON CONFLICT(run) DO UPDATE SET report=excluded.report`, id, string(raw))
 }
 
-func (c *Console) archiveReport(s session, id string) (any, error) {
+type archiveReportData struct {
+	Run            record
+	Scope          *backup.ArchiveScope
+	Result         *archiveReceipt
+	RetryAvailable bool
+	Destinations   []string `json:",omitempty"`
+	NextRetry      record   `json:",omitempty"`
+}
+
+func (c *Console) archiveReport(s session, id string) (*archiveReportData, error) {
 	if s.Role != "admin" && s.Role != "restorer" {
 		return nil, problem("无恢复权限")
 	}
-	rows, err := c.records("id name origin pool destination created ended state phase restored warnings scope report copy reference", `SELECT z.id,p.name,c.origin,r.target,z.destination,z.created,z.ended,z.state,z.phase,z.restored,z.warnings,d.scope,d.report,z.copy,(SELECT reference FROM replica_restore_sources WHERE run=z.id)
+	rows, err := c.records("id name origin pool destination created ended state phase restored warnings scope report copy reference retryOf", `SELECT z.id,p.name,c.origin,r.target,z.destination,z.created,z.ended,z.state,z.phase,z.restored,z.warnings,d.scope,d.report,z.copy,(SELECT reference FROM replica_restore_sources WHERE run=z.id),(SELECT parent FROM replica_restore_retries WHERE run=z.id)
  FROM replica_restores z JOIN copies c ON z.copy=c.id JOIN replicas r ON r.id=c.replica JOIN plans p ON r.job=p.id
  LEFT JOIN replica_restore_details d ON d.run=z.id
  WHERE z.id=? AND z.actor=? AND (?='*' OR p.host=?)`, id, s.Name, s.Scope, s.Scope)
@@ -78,5 +87,22 @@ func (c *Console) archiveReport(s session, id string) (any, error) {
 	retry := knownScope && (row["state"] == "failed" || row["state"] == "interrupted")
 	delete(row, "scope")
 	delete(row, "report")
-	return map[string]any{"Run": row, "Scope": scope, "Result": report, "RetryAvailable": retry}, nil
+	out := &archiveReportData{Run: row, Scope: scope, Result: report}
+	if retry {
+		next, e := c.records("id state pool destination", `SELECT z.id,z.state,r.target,z.destination
+ FROM replica_restore_retries t JOIN replica_restores z ON t.run=z.id JOIN copies c ON c.id=z.copy
+ JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
+ WHERE t.parent=? AND z.actor=? AND (?='*' OR p.host=?) ORDER BY z.rowid DESC LIMIT 1`, id, s.Name, s.Scope, s.Scope)
+		if e != nil {
+			return nil, e
+		}
+		if len(next) > 0 {
+			out.NextRetry = next[0]
+		}
+		out.RetryAvailable = len(next) == 0 || out.NextRetry["state"] == "canceled"
+		if out.RetryAvailable {
+			out.Destinations = c.archiveDestinations(s)
+		}
+	}
+	return out, nil
 }

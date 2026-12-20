@@ -37,6 +37,30 @@ func (c *Console) archiveBases(s session, id, dest, before string) (any, error) 
 // reads. The selected old point becomes the sole source of a deleted restore.
 func (c *Console) archiveFiles(r *http.Request, s session, id string, in action) (any, error) {
 	op := path.Base(r.Pattern)
+	var retryID, retryStamp string
+	if op == "retry-preview" {
+		if in.Copy == "" || in.Paths != nil || in.Base != "" || in.Origin != "" {
+			return nil, problem("重试仅需选择副本和隔离目标")
+		}
+		retryID, id = id, in.Copy
+		parent, stamp, e := c.retrySource(s, retryID)
+		if e != nil {
+			return nil, e
+		}
+		retryStamp = stamp
+		op = "preview"
+		if parent.Scope != nil {
+			in.Paths, e = json.Marshal(parent.Scope.Paths)
+			if e != nil {
+				return nil, e
+			}
+			op = "selection"
+		}
+		if parent.Run["copy"] != id {
+			op = "alternative-preview"
+			in.Base, in.Origin = parent.Run["copy"], parent.Run["origin"]
+		}
+	}
 	checkOnly := op == "alternative-check"
 	alternative := checkOnly || op == "alternative-preview"
 	if alternative {
@@ -150,6 +174,10 @@ func (c *Console) archiveFiles(r *http.Request, s session, id string, in action)
 	}
 	if selectPaths {
 		source.Scope = &scope
+	}
+	source.RetryOf, source.retryStamp = retryID, retryStamp
+	if err := c.validateRetry(current, source); err != nil {
+		return nil, err
 	}
 	source.Budget = &budget
 	return c.rememberArchive(current, source), nil
