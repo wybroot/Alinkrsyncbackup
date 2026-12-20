@@ -21,6 +21,7 @@ import (
 type Console struct {
 	checkPreviews   map[string]checkPreview
 	checkCancels    map[string]context.CancelFunc
+	reviewCancels   map[string]context.CancelFunc
 	archivePreviews map[string]archivePreview
 	archiveRuns     map[string]*archiveRun
 	backfills       map[string]backfillPreview
@@ -76,6 +77,11 @@ func openDB(state string) (*catalog.DB, error) {
 			`CREATE TABLE IF NOT EXISTS archive_check_retries(run TEXT PRIMARY KEY REFERENCES archive_checks(id) ON DELETE CASCADE,parent TEXT NOT NULL REFERENCES archive_checks(id))`,
 			`CREATE TABLE IF NOT EXISTS archive_check_stats(run TEXT PRIMARY KEY REFERENCES archive_checks(id) ON DELETE CASCADE,logical INTEGER NOT NULL,parts INTEGER NOT NULL,planned INTEGER NOT NULL,dirs INTEGER NOT NULL,links INTEGER NOT NULL,read_parts INTEGER NOT NULL DEFAULT 0,read_bytes INTEGER NOT NULL DEFAULT 0)`,
 			`CREATE TABLE IF NOT EXISTS replica_restores(id TEXT PRIMARY KEY,copy INTEGER NOT NULL REFERENCES copies(id),actor TEXT NOT NULL,revision TEXT NOT NULL,destination TEXT NOT NULL,binding TEXT NOT NULL,created INTEGER NOT NULL,state TEXT NOT NULL,phase TEXT NOT NULL,ended INTEGER,restored INTEGER DEFAULT 0,warnings INTEGER DEFAULT 0)`,
+			`CREATE TABLE IF NOT EXISTS restore_locations(run TEXT PRIMARY KEY REFERENCES replica_restores(id) ON DELETE CASCADE,binding TEXT NOT NULL)`,
+			`CREATE TABLE IF NOT EXISTS restore_reviews(id TEXT PRIMARY KEY,run TEXT NOT NULL REFERENCES replica_restores(id) ON DELETE CASCADE,revision TEXT NOT NULL,state TEXT NOT NULL,created INTEGER NOT NULL,ended INTEGER,phase TEXT NOT NULL,body TEXT NOT NULL DEFAULT '')`,
+			`CREATE TABLE IF NOT EXISTS restore_repairs(run TEXT PRIMARY KEY REFERENCES replica_restores(id) ON DELETE CASCADE,review TEXT NOT NULL REFERENCES restore_reviews(id))`,
+			"CREATE UNIQUE INDEX IF NOT EXISTS restore_review_active ON restore_reviews(run) WHERE state IN ('queued','running','canceling')",
+			"CREATE INDEX IF NOT EXISTS restore_review_history ON restore_reviews(run,created)",
 			`CREATE TABLE IF NOT EXISTS replica_restore_progress(run TEXT PRIMARY KEY REFERENCES replica_restores(id) ON DELETE CASCADE,body TEXT NOT NULL)`,
 			`CREATE TABLE IF NOT EXISTS replica_restore_retries(run TEXT PRIMARY KEY REFERENCES replica_restores(id) ON DELETE CASCADE,parent TEXT NOT NULL REFERENCES replica_restores(id), CHECK(run<>parent))`,
 			"CREATE INDEX IF NOT EXISTS restore_retry_parent ON replica_restore_retries(parent)",
@@ -302,6 +308,9 @@ func Open(ctx context.Context, state, path string, store *backup.Store) (*Consol
 			return e
 		}
 		if e = db.Exec("UPDATE archive_checks SET state='interrupted',phase='服务中断，保留已完成明细',ended=unixepoch() WHERE state IN ('running','canceling')"); e != nil {
+			return e
+		}
+		if e = db.Exec("UPDATE restore_reviews SET state='interrupted',phase='服务中断，请重新复查',ended=unixepoch() WHERE state IN ('running','canceling')"); e != nil {
 			return e
 		}
 		if e = db.Exec("UPDATE replica_restores SET state='interrupted',phase='服务中断，请核对隔离目录',ended=unixepoch() WHERE state='running'"); e != nil {

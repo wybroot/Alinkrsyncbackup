@@ -176,7 +176,7 @@ func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection,
 			err = copyEntry(target, e)
 		case unix.S_IFLNK:
 			link := string(e.Link)
-			if !filepath.IsLocal(link) || strings.Contains("/"+link+"/", "/../") {
+			if unsafeRestoreLink(link) {
 				result.Warnings = append(result.Warnings, fmt.Sprintf("%q 跳过不安全链接", name))
 				continue
 			}

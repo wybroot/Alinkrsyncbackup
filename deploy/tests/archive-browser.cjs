@@ -188,9 +188,42 @@ async function main() {
     await page.getByRole("button", { name: "停止或取消" }).click();
     await waitUntil(async () => await page.locator("#detail tbody tr").count() === 1, "stop filter");
     assert.equal(await row(stopID).count(), 1);
+    await action("archive-report", row(stopID)).click();
+    await page.getByRole("button", { name: "查看重试任务" }).click();
+    await action("archive-review-start").click();
+    await page.getByText(/所选条目复查通过/).waitFor();
+    await page.getByRole("button", { name: "返回恢复详情" }).click();
+    fs.writeFileSync(path.join(retryDir, "报告"), "Only this file");
+    fs.writeFileSync(path.join(retryDir, "额外"), "keep");
+    await action("archive-review-start").click();
+    await action("archive-review-export").waitFor();
+    const reviewDownload = page.waitForEvent("download");
+    await action("archive-review-export").click();
+    const review = JSON.parse(fs.readFileSync(await (await reviewDownload).path(), "utf8"));
+    assert.equal(review.Result.Counts.content, 1);
+    assert.equal(review.Result.Extra, 1);
+    assert.equal(review.Run.run, child.id);
+    await page.getByRole("button", { name: /内容变化 · 1/ }).click();
+    await row("报告").getByRole("checkbox").check();
+    await action("archive-review-repair").click();
+    await action("archive-apply").click();
+    await page.getByText(/读回通过 1 个文件/).waitFor();
+    await page.getByRole("button", { name: "来源复查报告" }).waitFor();
+    const repaired = (await request("archive-restores")).Items[0];
+    const repairedDir = path.join(dest, "archive-" + repaired.id);
+    assert.deepEqual(fs.readdirSync(repairedDir), ["报告"]);
+    assert.equal(fs.readFileSync(path.join(repairedDir, "报告"), "utf8"), "only this file");
+    assert.equal(fs.readFileSync(path.join(retryDir, "报告"), "utf8"), "Only this file");
+    assert.equal(fs.readFileSync(path.join(retryDir, "额外"), "utf8"), "keep");
+    await action("archive-history").click();
+    await page.getByRole("button", { name: "复查待核对" }).click();
+    await page.locator('#detail [data-do="archive-filter"][data-id="differences"].primary').waitFor();
+    assert.equal(await page.locator("#detail tbody tr").count(), 1);
+    assert.equal(await row(child.id).count(), 1);
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ chromium: browser.version(), original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
+      reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,
       stop: stopped.Run.state, retryAfterStop: child.state, otherFilesRestored: 0, pageErrors: errors.length }));
   } catch (error) {
     if (page && !page.isClosed()) console.error(await page.locator("#error,#dialogError,#detail").allTextContents(), errors);

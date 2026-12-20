@@ -51,6 +51,8 @@ func (c *Console) saveArchiveResult(id string, result backup.ArchiveResult, runE
 }
 
 type archiveReportData struct {
+	Reviews        []record         `json:",omitempty"`
+	CanReview      bool             `json:",omitempty"`
 	Progress       *archiveProgress `json:",omitempty"`
 	Run            record
 	Scope          *backup.ArchiveScope
@@ -64,7 +66,7 @@ func (c *Console) archiveReport(s session, id string) (*archiveReportData, error
 	if s.Role != "admin" && s.Role != "restorer" {
 		return nil, problem("无恢复权限")
 	}
-	rows, err := c.records("id name origin pool destination created ended state phase restored warnings scope report copy reference retryOf", `SELECT z.id,p.name,c.origin,r.target,z.destination,z.created,z.ended,z.state,z.phase,z.restored,z.warnings,d.scope,d.report,z.copy,(SELECT reference FROM replica_restore_sources WHERE run=z.id),(SELECT parent FROM replica_restore_retries WHERE run=z.id)
+	rows, err := c.records("id name origin pool destination created ended state phase restored warnings scope report copy reference retryOf review", `SELECT z.id,p.name,c.origin,r.target,z.destination,z.created,z.ended,z.state,z.phase,z.restored,z.warnings,d.scope,d.report,z.copy,(SELECT reference FROM replica_restore_sources WHERE run=z.id),(SELECT parent FROM replica_restore_retries WHERE run=z.id),(SELECT review FROM restore_repairs WHERE run=z.id)
  FROM replica_restores z JOIN copies c ON z.copy=c.id JOIN replicas r ON r.id=c.replica JOIN plans p ON r.job=p.id
  LEFT JOIN replica_restore_details d ON d.run=z.id
  WHERE z.id=? AND z.actor=? AND (?='*' OR p.host=?)`, id, s.Name, s.Scope, s.Scope)
@@ -89,6 +91,15 @@ func (c *Console) archiveReport(s session, id string) (*archiveReportData, error
 	delete(row, "scope")
 	delete(row, "report")
 	out := &archiveReportData{Run: row, Scope: scope, Result: report}
+	if row["state"] == "succeeded" || row["state"] == "partial" {
+		out.Reviews, err = c.records("id state created ended phase", "SELECT id,state,created,ended,phase FROM restore_reviews WHERE run=? ORDER BY rowid DESC LIMIT 20", id)
+		if err != nil {
+			return nil, err
+		}
+		if _, e := c.reviewSource(s, id); e == nil {
+			out.CanReview = len(out.Reviews) == 0 || (out.Reviews[0]["state"] != "queued" && out.Reviews[0]["state"] != "running" && out.Reviews[0]["state"] != "canceling")
+		}
+	}
 	if run := c.archiveRuns[id]; run != nil {
 		run.describe(row)
 		out.Progress = run.snapshot()

@@ -385,6 +385,9 @@ func (c *Console) copyWorker(ctx context.Context) error {
 			more, err = c.copyOne(ctx)
 		}
 		if err == nil && !more && ctx.Err() == nil {
+			more, err = c.reviewOne(ctx)
+		}
+		if err == nil && !more && ctx.Err() == nil {
 			more, err = c.checkArchiveOne(ctx)
 		}
 		if err == nil && !more && ctx.Err() == nil {

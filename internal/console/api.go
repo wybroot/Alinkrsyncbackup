@@ -47,6 +47,7 @@ func decodeLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) b
 
 type action struct {
 	Path, Before           string
+	Issues                 []int
 	Base, Filter           string
 	Paths                  json.RawMessage
 	Recursive              bool
@@ -101,7 +102,8 @@ func (c *Console) Handler() http.Handler {
 		"GET /api/v1/archive-points", "POST /api/v1/archive-points/{id}/preview", "POST /api/v1/archive-points/{id}/apply",
 		"POST /api/v1/archive-points/{id}/check-preview", "POST /api/v1/archive-points/{id}/check-apply",
 		"POST /api/v1/archive-checks/{id}/retry-preview", "GET /api/v1/archive-checks", "GET /api/v1/archive-checks/{id}", "POST /api/v1/archive-checks/{id}/cancel",
-		"POST /api/v1/archive-restores/{id}/retry-preview", "GET /api/v1/archive-restores", "POST /api/v1/archive-restores/{id}/cancel", "POST /api/v1/archive-restores/{id}/stop",
+		"POST /api/v1/archive-restores/{id}/retry-preview", "POST /api/v1/archive-restores/{id}/reviews", "POST /api/v1/restore-reviews/{id}/repair-preview", "GET /api/v1/restore-reviews/{id}", "POST /api/v1/restore-reviews/{id}/cancel",
+		"GET /api/v1/archive-restores", "POST /api/v1/archive-restores/{id}/cancel", "POST /api/v1/archive-restores/{id}/stop",
 		"GET /api/v1/replicas/{id}/coverage", "POST /api/v1/replicas/{id}/backfills/preview", "POST /api/v1/replicas/{id}/backfills/apply",
 		"GET /api/v1/replicas/{id}/backfills", "GET /api/v1/backfills/{id}", "POST /api/v1/backfills/{id}/retry",
 		"POST /api/v1/stagger-batches/preview", "POST /api/v1/stagger-batches/apply", "POST /api/v1/stagger-batches/{id}/restore", "GET /api/v1/stagger-batches", "GET /api/v1/stagger-batches/{id}",
@@ -173,7 +175,7 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		out, err = c.archivePoints(s, r.URL.Query().Get("before"), r.URL.Query().Get("q"))
 	case "GET /api/v1/archive-points/{id}/alternatives":
 		out, err = c.archiveAlternatives(s, id)
-	case "POST /api/v1/archive-restores/{id}/retry-preview", "POST /api/v1/archive-points/{id}/alternative-preview", "POST /api/v1/archive-points/{id}/alternative-check":
+	case "POST /api/v1/restore-reviews/{id}/repair-preview", "POST /api/v1/archive-restores/{id}/retry-preview", "POST /api/v1/archive-points/{id}/alternative-preview", "POST /api/v1/archive-points/{id}/alternative-check":
 		out, err = c.archiveFiles(r, s, id, in)
 	case "GET /api/v1/archive-points/{id}/bases":
 		out, err = c.archiveBases(s, id, r.URL.Query().Get("target"), r.URL.Query().Get("before"))
@@ -181,6 +183,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		out, err = c.archivePathRequest(r, s, id, in)
 	case "POST /api/v1/archive-points/{id}/previous", "POST /api/v1/archive-points/{id}/compare", "POST /api/v1/archive-points/{id}/deleted", "POST /api/v1/archive-points/{id}/preview", "POST /api/v1/archive-points/{id}/explore", "POST /api/v1/archive-points/{id}/selection":
 		out, err = c.archiveFiles(r, s, id, in)
+	case "GET /api/v1/restore-reviews/{id}":
+		out, err = c.reviewReport(s, id)
 	case "GET /api/v1/archive-restores/{id}":
 		out, err = c.archiveReport(s, id)
 	case "GET /api/v1/archive-restores":
@@ -346,6 +350,10 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 			case "POST /api/v1/archive-points/{id}/apply":
 				out, e = c.enqueueArchive(s, id, in.Token)
 				after = func() { delete(c.archivePreviews, s.CSRF) }
+			case "POST /api/v1/archive-restores/{id}/reviews":
+				out, e = c.startReview(s, id)
+			case "POST /api/v1/restore-reviews/{id}/cancel":
+				after, e = c.cancelReview(s, id)
 			case "POST /api/v1/archive-restores/{id}/stop":
 				after, e = c.stopArchive(s, id)
 			case "POST /api/v1/archive-restores/{id}/cancel":

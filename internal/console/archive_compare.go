@@ -37,7 +37,33 @@ func (c *Console) archiveBases(s session, id, dest, before string) (any, error) 
 // reads. The selected old point becomes the sole source of a deleted restore.
 func (c *Console) archiveFiles(r *http.Request, s session, id string, in action) (any, error) {
 	op := path.Base(r.Pattern)
-	var retryID, retryStamp string
+	var retryID, retryStamp, reviewID string
+	if op == "repair-preview" {
+		report, e := c.reviewReport(s, id)
+		if e != nil {
+			return nil, e
+		}
+		if report.Result == nil || report.Run["state"] != "partial" || len(in.Issues) == 0 || len(in.Issues) > 100 || in.Paths != nil || in.Target != "" || in.Copy != "" {
+			return nil, problem("请选择复查报告中的普通文件")
+		}
+		if _, e = c.reviewSource(s, report.Run["run"]); e != nil {
+			return nil, e
+		}
+		paths := make([]string, 0, len(in.Issues))
+		seen := map[int]bool{}
+		for _, idx := range in.Issues {
+			if idx < 0 || idx >= len(report.Result.Issues) || seen[idx] || !report.Result.Issues[idx].Recoverable {
+				return nil, problem("差异条目不可恢复")
+			}
+			seen[idx] = true
+			paths = append(paths, report.Result.Issues[idx].Path)
+		}
+		in.Paths, e = json.Marshal(paths)
+		if e != nil {
+			return nil, e
+		}
+		reviewID, id, in.Target, op = id, report.Run["copy"], report.Run["destination"], "selection"
+	}
 	if op == "retry-preview" {
 		if in.Copy == "" || in.Paths != nil || in.Base != "" || in.Origin != "" {
 			return nil, problem("重试仅需选择副本和隔离目标")
@@ -179,6 +205,7 @@ func (c *Console) archiveFiles(r *http.Request, s session, id string, in action)
 	if err := c.validateRetry(current, source); err != nil {
 		return nil, err
 	}
+	source.Review = reviewID
 	source.Budget = &budget
 	return c.rememberArchive(current, source), nil
 }

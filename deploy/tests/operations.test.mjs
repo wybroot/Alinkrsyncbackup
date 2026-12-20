@@ -11,7 +11,7 @@ function consoleUI(){
  }
  const ctx=vm.createContext({URLSearchParams,Blob,document:{querySelector:element,addEventListener(){}},fetch:()=>new Promise(()=>{}),clearTimeout(){},AbortSignal});
  const run=s=>vm.runInContext(s,ctx);
- for(const name of ["restore","archive-restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-freshness","backfill","replica-retention","health","incidents","reminders","diagnostics","task-calendar","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
+ for(const name of ["restore","archive-review","archive-restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-freshness","backfill","replica-retention","health","incidents","reminders","diagnostics","task-calendar","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
  run(`data={me:{Role:"admin",Name:"owner"},runs:[],versions:[],jobs:[{id:"first",name:"<demo>",host:"files",due:"0"}],replicas:[],alarms:[],
  operations:{at:2000000,completed:[],failedCopies:[],runs:[{state:"succeeded",count:"3"},{state:"failed",count:"1"},{state:"canceled",count:"2"}],
  trend:[{at:"1999999",poolTotal:"100",poolFree:"5",controlTotal:"0",controlFree:"0"}],config:{version:"preview"},controlBackup:[]}}`);
@@ -1073,4 +1073,24 @@ test("only running restores before publication offer stop",()=>{
  assert.match(html,/已读 \/ 所选数据/);
  assert.match(html,/1 \/ 10/);
  assert.doesNotMatch(html,/此记录没有读回统计/);
+});
+
+test("review report filters issues, escapes file names and restricts selection",()=>{
+ const {run}=consoleUI();
+ const html=run(`reviewHTML({Run:{state:"partial"},Result:{Counts:{content:1,extra:1},Differences:2,Issues:[
+ {Path:"<extra>",Kinds:["extra"]},{Path:"<file>",Kinds:["content","mtime"],Recoverable:true}]}})`);
+ assert.match(html,/&lt;extra&gt;/);
+ assert.match(html,/&lt;file&gt;/);
+ assert.equal(html.match(/checkbox/g).length,1);
+ assert.match(html,/内容变化、修改时间变化/);
+ assert.match(html,/导出复查 JSON/);
+ const running=run(`reviewHTML({Run:{state:"running"}})`);
+ assert.match(running,/取消复查/);
+ assert.doesNotMatch(running,/导出复查/);
+});
+test("directory review entry requires a published restore and current authorization",()=>{
+ const {run}=consoleUI();
+ assert.doesNotMatch(run(`reviewHistoryHTML({state:"failed"},[],true)`),/复查恢复目录/);
+ assert.match(run(`reviewHistoryHTML({state:"succeeded"},[],true)`),/复查恢复目录/);
+ assert.doesNotMatch(run(`reviewHistoryHTML({state:"succeeded"},[],false)`),/复查恢复目录/);
 });
