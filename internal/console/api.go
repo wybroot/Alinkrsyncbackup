@@ -46,6 +46,9 @@ func decodeLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) b
 }
 
 type action struct {
+	Paths                  json.RawMessage
+	Dir, Query             string
+	Offset                 int
 	Origins                []string
 	Immediate              bool
 	Selections             []scheduleRef
@@ -88,6 +91,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/jobs/{id}/drills/{op}",
 		"POST /api/v1/replicas/{id}/drills/{op}",
 		"GET /api/v1/incidents/{id}", "POST /api/v1/incidents/{id}/notes",
+		"POST /api/v1/archive-points/{id}/explore", "POST /api/v1/archive-points/{id}/selection", "GET /api/v1/archive-restores/{id}",
 		"GET /api/v1/archive-points", "POST /api/v1/archive-points/{id}/preview", "POST /api/v1/archive-points/{id}/apply",
 		"GET /api/v1/archive-restores", "POST /api/v1/archive-restores/{id}/cancel",
 		"GET /api/v1/replicas/{id}/coverage", "POST /api/v1/replicas/{id}/backfills/preview", "POST /api/v1/replicas/{id}/backfills/apply",
@@ -120,7 +124,7 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 	var in action
 	if r.Method == "POST" || r.Method == "PUT" {
 		limit := int64(8192)
-		if r.Pattern == "POST /api/v1/diagnostic-groups/{op}" {
+		if r.Pattern == "POST /api/v1/diagnostic-groups/{op}" || r.Pattern == "POST /api/v1/archive-points/{id}/selection" {
 			limit = 256 << 10
 		}
 		if !decodeLimit(w, r, &in, limit) {
@@ -152,7 +156,15 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 	case "GET /api/v1/archive-points":
 		out, err = c.archivePoints(s, r.URL.Query().Get("before"), r.URL.Query().Get("q"))
 	case "POST /api/v1/archive-points/{id}/preview":
+		if in.Paths != nil {
+			err = problem("请使用按路径预览")
+			break
+		}
 		out, err = c.previewArchive(s, id, in.Target)
+	case "POST /api/v1/archive-points/{id}/explore", "POST /api/v1/archive-points/{id}/selection":
+		out, err = c.archiveFiles(r, s, id, in)
+	case "GET /api/v1/archive-restores/{id}":
+		out, err = c.archiveReport(s, id)
 	case "GET /api/v1/archive-restores":
 		out, err = c.archiveHistory(s, r.URL.Query().Get("before"))
 	case "GET /api/v1/replicas/{id}/coverage":

@@ -68,6 +68,7 @@ func openDB(state string) (*catalog.DB, error) {
 		for _, q := range []string{
 			"CREATE TABLE IF NOT EXISTS accounts(name TEXT PRIMARY KEY,role TEXT,scope TEXT,salt TEXT,hash TEXT,revision TEXT)",
 			`CREATE TABLE IF NOT EXISTS replica_restores(id TEXT PRIMARY KEY,copy INTEGER NOT NULL REFERENCES copies(id),actor TEXT NOT NULL,revision TEXT NOT NULL,destination TEXT NOT NULL,binding TEXT NOT NULL,created INTEGER NOT NULL,state TEXT NOT NULL,phase TEXT NOT NULL,ended INTEGER,restored INTEGER DEFAULT 0,warnings INTEGER DEFAULT 0)`,
+			`CREATE TABLE IF NOT EXISTS replica_restore_details(run TEXT PRIMARY KEY REFERENCES replica_restores(id) ON DELETE CASCADE,scope TEXT NOT NULL,report TEXT NOT NULL DEFAULT '')`,
 			"CREATE UNIQUE INDEX IF NOT EXISTS replica_restore_active ON replica_restores(copy) WHERE state IN ('queued','running')",
 			"CREATE INDEX IF NOT EXISTS replica_restore_history ON replica_restores(actor,created)",
 			`CREATE TABLE IF NOT EXISTS backfills(id INTEGER PRIMARY KEY,replica TEXT NOT NULL REFERENCES replicas(id),actor TEXT NOT NULL,created INTEGER NOT NULL,mode TEXT NOT NULL)`,

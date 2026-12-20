@@ -194,6 +194,11 @@ func (s *Store) Explore(q Delivery, base *Delivery, dir string, offset int) (Fil
 			return page, err
 		}
 	}
+	return filePage(current, old, base != nil, q.Path, dir, offset), nil
+}
+
+func filePage(current, old indexedManifest, compare bool, query, dir string, offset int) FilePage {
+	page := FilePage{Items: []FileItem{}}
 	page.Hidden = current.hidden + old.hidden
 	a, b := current.entries, old.entries
 	seen := 0
@@ -205,7 +210,7 @@ func (s *Store) Explore(q Delivery, base *Delivery, dir string, offset int) (Fil
 			e, b, change = b[0], b[1:], "deleted"
 		case len(b) == 0 || bytes.Compare(a[0].Path, b[0].Path) < 0:
 			e, a = a[0], a[1:]
-			if base != nil {
+			if compare {
 				change = "added"
 			}
 		default:
@@ -216,7 +221,7 @@ func (s *Store) Explore(q Delivery, base *Delivery, dir string, offset int) (Fil
 			}
 		}
 		path := string(e.Path)
-		if base == nil && q.Path == "" {
+		if !compare && query == "" {
 			parent := ""
 			if n := strings.LastIndexByte(path, '/'); n >= 0 {
 				parent = path[:n]
@@ -224,7 +229,7 @@ func (s *Store) Explore(q Delivery, base *Delivery, dir string, offset int) (Fil
 			if parent != dir {
 				continue
 			}
-		} else if !strings.Contains(path, q.Path) {
+		} else if !strings.Contains(path, query) {
 			continue
 		}
 		if seen < offset {
@@ -245,5 +250,5 @@ func (s *Store) Explore(q Delivery, base *Delivery, dir string, offset int) (Fil
 		page.Items = append(page.Items, FileItem{Path: path, Kind: kind, Change: change, Bytes: e.Size, Modified: e.MtimeNS / 1e6})
 		seen++
 	}
-	return page, nil
+	return page
 }

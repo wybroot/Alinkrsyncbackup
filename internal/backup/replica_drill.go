@@ -98,13 +98,7 @@ func (s *Store) DrillReplica(ctx context.Context, t Target, run, id, job, sum st
 	a = archiveReader{ctx: ctx, o: o, r: receipt, idx: idx}
 	result, err := restoreTree(ctx, id, selected, "", filepath.Join(dir, "sample"), false, func(path string, e Entry) error {
 		pos := offsets[string(e.Path)]
-		// Skip complete preceding parts and reuse any already validated suffix.
-		if pos >= a.done+int64(len(a.buf)) {
-			a.next = int(pos / partSize)
-			a.done = int64(a.next) * partSize
-			a.buf = nil
-		}
-		if _, err := io.CopyN(io.Discard, &a, pos-a.done); err != nil {
+		if err := a.advanceTo(pos); err != nil {
 			return err
 		}
 		if err := writeFile(io.LimitReader(&a, e.Size), path, e); err != nil {

@@ -3,6 +3,7 @@ package console
 import (
 	"alinkbackup/internal/backup"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -22,13 +23,24 @@ func (c *Console) authorizeArchive(row []string) (archivePreview, error) {
 		return archivePreview{}, errArchiveChanged
 	}
 	p, err := c.archivePlan(session{Name: row[2], Role: roles[0][0], Scope: roles[0][1]}, row[1], row[4])
-	if err != nil || p.binding != row[5] {
+	if err != nil {
+		return archivePreview{}, errArchiveChanged
+	}
+	raw, e := c.db.Query("SELECT scope FROM replica_restore_details WHERE run=?", row[0])
+	if e != nil {
+		return archivePreview{}, e
+	}
+	scope := "null"
+	if len(raw) > 0 {
+		scope = raw[0][0]
+	}
+	if scopeBinding(p.binding, scope) != row[5] || json.Unmarshal([]byte(scope), &p.Scope) != nil || p.Scope != nil && len(p.Scope.Paths) == 0 {
 		return archivePreview{}, errArchiveChanged
 	}
 	return p, nil
 }
 
-func (c *Console) finishArchive(row []string, result backup.RestoreResult, runErr error) error {
+func (c *Console) finishArchive(row []string, result backup.ArchiveResult, runErr error) error {
 	state, msg := result.State, "已恢复并逐文件读回通过"
 	if runErr != nil {
 		state, msg = "failed", "恢复失败，请核对副本完整性、目标空间和目录权限"
@@ -47,6 +59,9 @@ func (c *Console) finishArchive(row []string, result backup.RestoreResult, runEr
 	}
 	return c.db.Transaction(func() error {
 		if err := c.db.Exec("UPDATE replica_restores SET state=?,phase=?,ended=unixepoch(),restored=?,warnings=? WHERE id=?", state, msg, strconv.Itoa(result.Restored), strconv.Itoa(len(result.Warnings)), row[0]); err != nil {
+			return err
+		}
+		if err := c.saveArchiveResult(row[0], result, runErr); err != nil {
 			return err
 		}
 		return audit(c.db, row[2], "副本隔离恢复 "+row[0]+" · "+msg, row[6])
@@ -71,7 +86,7 @@ func (c *Console) restoreArchiveOne(parent context.Context) (bool, error) {
 	row := rows[0]
 	p, err := c.authorizeArchive(row)
 	if err != nil {
-		err = c.finishArchive(row, backup.RestoreResult{}, err)
+		err = c.finishArchive(row, backup.ArchiveResult{}, err)
 		c.mu.Unlock()
 		return true, err
 	}
@@ -109,7 +124,11 @@ func (c *Console) restoreArchiveOne(parent context.Context) (bool, error) {
 			cancel()
 		}
 	}
-	result, runErr := c.store.RestoreReplica(ctx, target, dest, row[0], p.version, progress, func() error {
+	var paths []string
+	if p.Scope != nil {
+		paths = p.Scope.Paths
+	}
+	result, runErr := c.store.RestoreReplica(ctx, target, dest, row[0], p.version, paths, progress, func() error {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		_, e := c.authorizeArchive(row)

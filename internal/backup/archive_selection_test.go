@@ -1,0 +1,44 @@
+package backup
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestArchiveSelectedCrossPart(t *testing.T) {
+	s, src := setup(t)
+	// A skipped part, a gap and a selected file crossing the next boundary.
+	f, err := os.Create(filepath.Join(src, "aa"))
+	must(t, err)
+	must(t, f.Truncate(2*partSize-3))
+	must(t, f.Close())
+	must(t, os.WriteFile(filepath.Join(src, "ab"), []byte("across"), 0600))
+	must(t, os.WriteFile(filepath.Join(src, "az"), nil, 0600))
+	v := save(t, s, src)
+	target := Target{Driver: "local", Root: t.TempDir()}
+	probe, err := target.Probe(t.Context(), true, s.Pool)
+	must(t, err)
+	target.ID = probe.ID
+	_, err = s.Replicate(t.Context(), target, v.ID, nil)
+	must(t, err)
+	d := Destination{Root: t.TempDir(), Work: t.TempDir(), Isolated: true}
+	must(t, os.Chmod(d.Work, 0700))
+	run := newID()
+	var done int64
+	result, err := s.RestoreReplica(t.Context(), target, d, run, v, []string{"az", "ab"}, func(p CopyProgress) {
+		if p.Total != 6 || p.Done < done || p.Done > 6 {
+			t.Fatal(p)
+		}
+		done = p.Done
+	}, func() error { return nil })
+	must(t, err)
+	if done != 6 || result.VerifiedFiles != 2 || result.VerifiedBytes != 6 {
+		t.Fatal(done, result)
+	}
+	b, err := os.ReadFile(filepath.Join(d.Root, "archive-"+run, "ab"))
+	must(t, err)
+	if string(b) != "across" {
+		t.Fatal(string(b))
+	}
+}

@@ -834,3 +834,24 @@ test("replica restore history shows progress but only queued items offer cancel"
  assert.match(html,/&lt;note&gt;/);
  assert.match(html,/部分完成/);
 });
+
+test("archive file selection escapes names and preserves selection between pages",()=>{
+ const {run}=consoleUI();
+ const view=run(`archiveFilesHTML({dir:"<dir>",query:"",offset:100,dest:"<dest>",chosen:new Set(["<selected>"]),page:{Next:200,Hidden:2,Items:[{Path:"a/<name>",Kind:"file",Modified:1},{Path:"a/<folder>",Kind:"dir",Modified:1}]}})`);
+ assert.match(view,/下一页/);assert.match(view,/上一页/);
+ assert.match(view,/&lt;selected&gt;/);
+ assert.match(view,/非 UTF-8/);
+ assert.doesNotMatch(view,/<dest>|<name>|<folder>/);
+});
+test("archive result exports the reviewed paths and verified counts",async()=>{
+ const {run}=consoleUI();
+ const view=run(`const report={Run:{id:"test",state:"partial",phase:"完成",warnings:1},Scope:{Paths:["<x>"],Files:1,Bytes:5,Entries:2},Result:{VerifiedFiles:1,VerifiedBytes:5,Notes:["<warning>"]}};
+ archiveReportHTML(report,"")`);
+ assert.match(view,/&lt;warning&gt;/);assert.match(view,/&lt;x&gt;/);
+ await run(`page="versions";dialog.open=true;archiveView={report,seq:0};
+ let file,download;globalThis.URL={createObjectURL(b){file=b;return "blob:test"}};
+ document.createElement=()=>({click(){download=this.download}});globalThis.setTimeout=()=>{};
+ archiveCommand("archive-export","")`);
+ assert.equal(run("download"),"archive-restore-test.json");
+ assert.equal(JSON.parse(await run("file.text()")).Result.VerifiedBytes,5);
+});

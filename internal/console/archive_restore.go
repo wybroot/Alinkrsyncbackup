@@ -11,6 +11,7 @@ import (
 )
 
 type archivePreview struct {
+	Scope                                                           *backup.ArchiveScope `json:",omitempty"`
 	ID, Copy, Name, Pool, Origin, Time, Checked, Destination, Token string
 	Bytes, Expires                                                  int64
 	Owners                                                          bool
@@ -112,6 +113,10 @@ func (c *Console) previewArchive(s session, copyID, dest string) (archivePreview
 	if err != nil {
 		return archivePreview{}, err
 	}
+	return c.rememberArchive(s, p), nil
+}
+
+func (c *Console) rememberArchive(s session, p archivePreview) archivePreview {
 	if c.archivePreviews == nil {
 		c.archivePreviews = map[string]archivePreview{}
 	}
@@ -122,7 +127,7 @@ func (c *Console) previewArchive(s session, copyID, dest string) (archivePreview
 	}
 	p.ID, p.Token, p.Expires = token(), token(), now()+300
 	c.archivePreviews[s.CSRF] = p
-	return p, nil
+	return p
 }
 
 func (c *Console) enqueueArchive(s session, copyID, key string) (record, error) {
@@ -137,11 +142,22 @@ func (c *Console) enqueueArchive(s session, copyID, key string) (record, error) 
 	if live.binding != p.binding {
 		return nil, problem("副本或隔离目标已变化，请重新预览")
 	}
-	if err = c.db.Exec(`INSERT INTO replica_restores(id,copy,actor,revision,destination,binding,created,state,phase)
- VALUES(?,?,?,?,?,?,unixepoch(),'queued','等待副本队列及维护窗口')`, p.ID, p.Copy, s.Name, s.revision, p.Destination, p.binding); err != nil {
+	scope, err := json.Marshal(p.Scope)
+	if err != nil {
 		return nil, err
 	}
-	return record{"id": p.ID}, audit(c.db, s.Name, "提交副本隔离恢复 "+p.ID+" → "+p.Destination, p.Origin)
+	if err = c.db.Exec(`INSERT INTO replica_restores(id,copy,actor,revision,destination,binding,created,state,phase)
+ VALUES(?,?,?,?,?,?,unixepoch(),'queued','等待副本队列及维护窗口')`, p.ID, p.Copy, s.Name, s.revision, p.Destination, scopeBinding(p.binding, string(scope))); err != nil {
+		return nil, err
+	}
+	if err = c.db.Exec("INSERT INTO replica_restore_details(run,scope) VALUES(?,?)", p.ID, string(scope)); err != nil {
+		return nil, err
+	}
+	label := "提交整版副本隔离恢复 "
+	if p.Scope != nil {
+		label = fmt.Sprintf("提交副本隔离恢复 %d 个路径 ", len(p.Scope.Paths))
+	}
+	return record{"id": p.ID}, audit(c.db, s.Name, label+p.ID+" → "+p.Destination, p.Origin)
 }
 
 func (c *Console) archiveHistory(s session, before string) (any, error) {
