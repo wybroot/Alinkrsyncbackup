@@ -124,6 +124,12 @@ func (c *Console) reviewPage(s session, key string, q url.Values) (reviewReport,
 		out.Next = strconv.Itoa(items[reviewPageSize].Index)
 		items = items[:reviewPageSize]
 	}
+	if out.Coverage != nil && len(items) > 0 && q.Get("pending") != "1" && out.Coverage.Total > out.Coverage.Pending {
+		out.FileStates, err = c.repairFileStates(s, key, kind, query, items[0].Index, items[len(items)-1].Index)
+		if err != nil {
+			return out, err
+		}
+	}
 	out.Repairs, err = c.records("id created ended state phase restored destination pool", repairChain+`SELECT z.id,z.created,z.ended,z.state,z.phase,z.restored,z.destination,r.target
  FROM chain a JOIN replica_restores z ON z.id=a.run JOIN copies c ON c.id=z.copy
  JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job

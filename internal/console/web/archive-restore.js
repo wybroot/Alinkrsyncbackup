@@ -226,6 +226,22 @@ async function archiveCommand(op,id=""){
   if(apply){v.check=null;v.checkCursor=""}
   $("#detail").innerHTML="<p>"+(apply?"批量读回已入队":"已请求取消")+"</p>"+button("archive-check-history","查看记录");
   return archiveCommand("archive-check-report",apply?result.id:id);
+ }else if(["archive-file-history","archive-file-next","archive-file-prev","archive-file-toggle","archive-file-refresh"].includes(op)){
+  const first=op==="archive-file-history",prev=v.fileHistory;
+  const item=first?v.review.Result.Issues.find(i=>i.Recoverable&&String(i.Index)===String(id)):prev.data;
+  if(!item)throw Error("请刷新复查报告");
+  const key=first?v.review.Run.id:item.Review;
+  const pages=first||op==="archive-file-toggle"?[""]:[...prev.pages];
+  const published=first?false:op==="archive-file-toggle"?!item.Published:item.Published;
+  if(op==="archive-file-next"&&item.Next)pages.push(item.Next);
+  if(op==="archive-file-prev"&&pages.length>1)pages.pop();
+  const params=new URLSearchParams({published:published?"1":"0"});
+  if(pages.at(-1))params.set("before",pages.at(-1));
+  const result=await api("restore-reviews/"+encodeURIComponent(key)+"/files/"+item.Index+"?"+params);
+  if(!valid())return;
+  if(result.Review!==key||result.Path!==item.Path||result.Index!==item.Index||result.Published!==published)throw Error("文件记录已变化，请刷新复查报告");
+  v.fileHistory={data:result,pages};
+  html=repairFileHTML(result,pages);
  }else if(op==="archive-review-start"||op==="archive-review-cancel"){
   const start=op==="archive-review-start";
   let result;
@@ -318,10 +334,11 @@ async function archiveCommand(op,id=""){
   a.download="restore-review-"+v.review.Run.id+".json";
   a.click();
   return;
- }else if(op==="archive-export"||op==="archive-check-export"){
-  const check=op==="archive-check-export",report=check?v.checked:v.report;
+ }else if(["archive-export","archive-check-export","archive-file-export"].includes(op)){
+  const check=op==="archive-check-export",file=op==="archive-file-export";
+  const report=file?{...v.fileHistory.data,Page:v.fileHistory.pages.length}:check?v.checked:v.report;
   const a=document.createElement("a");
-  a.download=(check?"archive-check-":"archive-restore-")+report.Run.id+".json";
+  a.download=file?"restore-file-"+report.Review+"-"+report.Index+"-p"+report.Page+".json":(check?"archive-check-":"archive-restore-")+report.Run.id+".json";
   a.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:"application/json"}));
   a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
   return;

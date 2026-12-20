@@ -1143,6 +1143,26 @@ test("pending files and repair history distinguish partial publication from unfi
  assert.doesNotMatch(done,/预览下一批/);
  assert.equal(run("reviewCoverageHTML(null,false,'',1)"),"");
 });
+test("file locations separate publication, review status and retry history",()=>{
+ const {run}=consoleUI();
+ const html=run(`repairFileHTML({Path:"<dir>/a",Review:"r",Next:"77",Items:[
+ {id:"run",state:"partial",retryOf:"<x>",relative:"archive-run/<dir>/a",pool:"<pool>",review:"v",reviewState:"partial",check:"matched"},
+ {id:"run2",review:"v2",reviewState:"partial",check:"different",kinds:"content,mtime"},
+ {id:"run3",review:"v3",reviewState:"canceled",check:"unknown"}
+ ]},["","91"])`);
+ for(const s of ["该文件一致","该文件有差异","内容变化、修改时间变化","未发布","结果未确认","重试自 &lt;x&gt;","archive-run/&lt;dir&gt;/a","上一页","下一页","导出本页 JSON"])assert.ok(html.includes(s),s);
+ assert.doesNotMatch(html,/<dir>|<x>|<pool>/);
+ const empty=run(`repairFileHTML({Published:true,Items:[]},[""])`);
+ assert.match(empty,/尚无已发布位置/);
+ assert.doesNotMatch(empty,/导出本页 JSON/);
+});
+test("review status uses original issue numbers across filters",()=>{
+ const {run}=consoleUI();
+ const html=run(`reviewHTML({Run:{state:"partial"},Coverage:{},FileStates:{143:"active",200:"partial",300:"succeeded"},Result:{Differences:4,Counts:{missing:4},Issues:[143,200,300,401].map(Index=>({Index,Path:"x",Kinds:["missing"],Recoverable:true}))}})`);
+ for(const [i,label] of [[143,"排队或执行中"],[200,"已发布有提示"],[300,"恢复成功"],[401,"待恢复"]]){
+  assert.ok(html.includes(label+' <button class="" data-do="archive-file-history" data-id="'+i+'"'));
+ }
+});
 test("next preview reports the remaining number of files",()=>{
  const {run}=consoleUI();
  const html=run(`archivePreviewHTML({Review:"id",Batch:{Pending:1005,Limit:1000},Scope:{Paths:["file"],Files:1000,Entries:1000,Bytes:5000}})`);

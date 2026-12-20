@@ -307,10 +307,33 @@ async function main() {
     await row(batch.id).getByRole("button",{name:"查看恢复结果"}).click();
     await action("archive-review-start").click();
     await page.getByText(/所选条目复查通过/).waitFor();
+    await page.getByRole("button",{name:"返回恢复详情"}).click();
+    await page.getByRole("button",{name:"来源复查报告"}).click();
+    await row(series[0]).getByRole("checkbox").check();
+    await action("archive-file-history",row(series[0])).click();
+    await row(batch.id).getByText(/该文件一致/).waitFor();
+    await row(selected.id).getByText(/未复查/).waitFor();
+    await action("archive-file-toggle").click();
+    await page.getByRole("button",{name:"显示全部尝试"}).waitFor();
+    const fileDownload=page.waitForEvent("download");
+    await action("archive-file-export").click();
+    const trace=JSON.parse(fs.readFileSync(await (await fileDownload).path(),"utf8"));
+    assert.equal(trace.Published,true);
+    assert.equal(trace.Review,exported.Run.id);
+    assert.equal(trace.Path,"合同目录/"+series[0]);
+    assert.deepEqual(trace.Items.map(x=>x.id),[batch.id,selected.id]);
+    assert.deepEqual(trace.Items.map(x=>x.check),["matched","unchecked"]);
+    for(const item of trace.Items){
+      assert.equal(item.relative,"archive-"+item.id+"/"+trace.Path);
+      assert.equal(fs.readFileSync(path.join(dest,item.relative),"utf8"),series[0]);
+    }
+    await page.getByRole("button",{name:"返回原复查报告"}).click();
+    await action("archive-file-history",row(series[0])).waitFor();
+    assert.equal(await row(series[0]).locator(".review-file").isChecked(),true);
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ chromium: browser.version(), original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
-      exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", nextBatchFiles: 3, pending: complete.Pending,
+      exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", fileLocations: trace.Items.length, fileCheck: trace.Items[0].check, nextBatchFiles: 3, pending: complete.Pending,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,
       stop: stopped.Run.state, retryAfterStop: child.state, otherFilesRestored: 0, pageErrors: errors.length }));
   } catch (error) {

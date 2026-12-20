@@ -34,7 +34,7 @@ function reviewCoverageHTML(c,pending,id,limit){
 function reviewRepairsHTML(repairs){
  if(!repairs?.length)return "";
  return table("关联的最近 20 次恢复和重试",["提交时间","来源池 / 隔离目标","状态和进度","结果"],repairs.map(r=>[
-  when(r.created),esc(r.pool)+" → "+esc(r.destination)+"<small>archive-"+esc(r.id)+"</small>",
+  when(r.created),esc(r.pool)+" → "+esc(r.destination)+"<small>"+(["succeeded","partial"].includes(r.state)?"archive-":"任务 ")+esc(r.id)+"</small>",
   badge(r.state)+" "+progress(r),button("archive-report","查看恢复结果",r.id)
  ]));
 }
@@ -67,14 +67,35 @@ document.addEventListener("change",e=>{
  $("#reviewChoices").innerHTML=reviewChoices(v.reviewPage.chosen);
 });
 
-function reviewHTML({Run:r,Result:x,Next,Stored,Truncated,Repairs,Coverage},{filter="all",query="",pending=false,limit=1000,pages=[""],chosen=new Map()}={}){
+function repairFileHTML({Review,Path,Items,Next,Published},pages){
+ const rows=Items.map(r=>{
+  const check={matched:"该文件一致",different:"该文件有差异",unchecked:"未复查",unknown:"结果未确认"}[r.check]||"结果未确认";
+  const kinds=(r.kinds||"").split(",").map(k=>esc(reviewKinds[k]||k)).join("、");
+  return [when(r.created)+"<small>"+esc(r.id)+(r.retryOf?" · 重试自 "+esc(r.retryOf):"")+"</small>",
+   esc(r.pool)+" → "+esc(r.destination)+"<small>"+(r.relative?esc(r.relative):"未发布")+"</small>",
+   badge(r.state)+" "+progress(r),
+   check+(kinds?" · "+kinds:"")+(r.review?"<small>整批 "+badge(r.reviewState)+" "+when(r.reviewed)+"</small>":""),
+   button("archive-report","查看恢复结果",r.id)+(r.review?button("archive-review-show","查看复查报告",r.review):"")];
+ });
+ return '<section id="archiveRestore"><h3>文件恢复去向</h3><p>'+esc(Path)+'</p>'+
+  '<p class="hint">位置来自发布记录。复查结果仅反映当次检查，文件之后可能变化。如需确认现状，请在恢复结果中重新复查。</p>'+
+  '<div class="pager">'+button("archive-review-show","返回原复查报告",Review)+
+  button("archive-file-toggle",Published?"显示全部尝试":"仅看已发布")+button("archive-file-refresh","刷新去向")+"</div>"+
+  table(Published?"已发布位置":"恢复和重试",["提交时间 / 任务","来源池 → 隔离目标 / 相对路径","恢复状态","最近一次复查","详情"],rows,Published?"尚无已发布位置":"尚未尝试恢复此文件")+
+  '<div class="pager">'+(pages.length>1?button("archive-file-prev","上一页"):"")+"第 "+pages.length+" 页"+
+  (Next?button("archive-file-next","下一页"):"")+(rows.length?button("archive-file-export","导出本页 JSON"):"")+"</div></section>";
+}
+
+function reviewHTML({Run:r,Result:x,Next,Stored,Truncated,Repairs,Coverage,FileStates},{filter="all",query="",pending=false,limit=1000,pages=[""],chosen=new Map()}={}){
  let body="";
  if(x){
   const rows=[];
   x.Issues.forEach((item,i)=>{
    const index=item.Index??i;
+   const status={active:"排队或执行中",partial:"已发布有提示",succeeded:"恢复成功"}[FileStates?.[index]]||"待恢复";
    rows.push([esc(item.Path),item.Kinds.map(k=>esc(reviewKinds[k]||k)).join("、"),
-    item.Recoverable?'<label><input type="checkbox" class="review-file" value="'+index+'"'+(chosen.has(index)?" checked":"")+'> 选择</label>':"仅核对"]);
+    item.Recoverable?'<label><input type="checkbox" class="review-file" value="'+index+'"'+(chosen.has(index)?" checked":"")+'> 选择</label>':"仅核对",
+    item.Recoverable?(Coverage?status+" ":"")+button("archive-file-history","恢复去向",index):"—"]);
   });
   body=table("复查结果",["一致 / 预期条目","差异条目（含额外）","跳过链接","内容校验通过"],[
    [esc(x.Matched)+" / "+esc(x.Expected),esc(x.Differences),esc(x.Skipped),esc(x.VerifiedFiles)+" 个文件 · "+size(x.VerifiedBytes)]
@@ -88,7 +109,7 @@ function reviewHTML({Run:r,Result:x,Next,Stored,Truncated,Repairs,Coverage},{fil
     reviewCoverageHTML(Coverage,pending,r.id,limit)+
     '<div class="pager">'+(x.Issues.some(i=>i.Recoverable)?button("archive-review-page-add","选中本页文件")+button("archive-review-page-remove","取消本页选择"):"")+
     (Truncated||pending?"":button("archive-review-add-all","选中全部匹配文件"))+"</div>"+
-    table(pending?"待恢复文件":"差异明细",["相对路径","差异","重新恢复"],rows,"当前明细中没有该类条目")+
+    table(pending?"待恢复文件":"差异明细",["相对路径","差异","重新恢复","恢复进度与去向"],rows,"当前明细中没有该类条目")+
     '<div class="pager">'+(pages.length>1?button("archive-review-prev","上一页"):"")+"第 "+pages.length+" 页 · 本页 "+rows.length+" 条"+
     (Next?button("archive-review-next","下一页",Next):"")+"</div>"+
     '<p class="hint">批量选择只加入可恢复的普通文件，保留已有选择并去重。分类计数和导出覆盖整份报告。</p>'+

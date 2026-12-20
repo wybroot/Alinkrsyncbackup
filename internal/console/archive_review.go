@@ -63,13 +63,14 @@ func (c *Console) startReview(s session, id string) (record, error) {
 }
 
 type reviewReport struct {
-	Coverage  *repairCoverage `json:",omitempty"`
-	Repairs   []record        `json:",omitempty"`
-	Next      string          `json:",omitempty"`
-	Truncated bool            `json:",omitempty"`
-	Stored    int
-	Run       record
-	Result    *backup.RestoreReview
+	FileStates map[int]string  `json:",omitempty"`
+	Coverage   *repairCoverage `json:",omitempty"`
+	Repairs    []record        `json:",omitempty"`
+	Next       string          `json:",omitempty"`
+	Truncated  bool            `json:",omitempty"`
+	Stored     int
+	Run        record
+	Result     *backup.RestoreReview
 }
 
 func (c *Console) reviewReport(s session, key string) (reviewReport, error) {

@@ -11,7 +11,7 @@ import time
 
 parser = argparse.ArgumentParser()
 parser.add_argument("previous", type=pathlib.Path, help="M4 binary")
-parser.add_argument("current", type=pathlib.Path, help="M5 through M111 binary")
+parser.add_argument("current", type=pathlib.Path, help="M5 through M116 binary")
 parser.add_argument("--mib", type=int, default=8)
 args = parser.parse_args()
 if args.mib <= 0:

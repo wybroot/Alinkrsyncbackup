@@ -86,6 +86,29 @@ func TestArchiveRepairBatches(t *testing.T) {
 	}
 	run := apply(first)
 	queued := get("?pending=1")
+	fileURL := func(idx int) string { return fmt.Sprintf("%s/files/%d", url, idx) }
+	history := func(idx int, query string) repairHistory {
+		t.Helper()
+		var out repairHistory
+		raw := a.call(t, "GET", fileURL(idx)+query, "", 200)
+		if strings.Contains(raw, root) || strings.Contains(raw, `"body"`) {
+			t.Fatal("unexpected disclosure")
+		}
+		must(t, json.Unmarshal([]byte(raw), &out))
+		return out
+	}
+	idx := queued.Result.Issues[0].Index
+	firstIdx := idx - 1000
+	other.call(t, "GET", fileURL(idx), "", 403)
+	for _, suffix := range []string{"-1", "01", "x", "10099", "0", "1?published=yes", "1?before=-2"} {
+		a.call(t, "GET", url+"/files/"+suffix, "", 403)
+	}
+	if h := history(firstIdx, ""); len(h.Items) != 1 || h.Items[0]["relative"] != "" || h.Items[0]["state"] != "queued" || get("").FileStates[firstIdx] != "active" {
+		t.Fatal(h)
+	}
+	if h := history(firstIdx, "?published=1"); len(h.Items) != 0 {
+		t.Fatal(h)
+	}
 	if queued.Coverage.Active != 1000 || queued.Coverage.Pending != 5 || len(queued.Result.Issues) != 5 || queued.Result.Issues[0].Path != name(1000) {
 		t.Fatal(queued.Coverage)
 	}
@@ -117,10 +140,41 @@ func TestArchiveRepairBatches(t *testing.T) {
 	if raw := a.call(t, "GET", "archive-restores/"+child, "", 200); !strings.Contains(raw, `"review":"`+key+`"`) {
 		t.Fatal(raw)
 	}
+	h := history(idx, "")
+	if h.Path != name(1000) || len(h.Items) != 2 || h.Items[0]["retryOf"] != failed || h.Items[0]["relative"] != "archive-"+child+"/"+h.Path || h.Items[1]["relative"] != "" || h.Items[1]["state"] != "failed" {
+		t.Fatal(h)
+	}
+	if got := history(idx, "?published=1"); !got.Published || len(got.Items) != 1 || got.Items[0]["check"] != "unchecked" {
+		t.Fatal(got)
+	}
+	if got := get("?q=1000"); got.FileStates[idx] != "succeeded" || len(got.FileStates) != 1 {
+		t.Fatal(got.FileStates)
+	}
 	a.call(t, "POST", next, body, 403)
 	must(t, c.db.Exec("UPDATE replica_restores SET state='partial' WHERE id=?", run))
-	if got := get(""); got.Coverage.Partial != 1000 || got.Coverage.Completed != 5 || got.Coverage.Pending != 0 {
+	if got := get(""); got.FileStates[firstIdx] != "partial" || got.Coverage.Partial != 1000 || got.Coverage.Completed != 5 || got.Coverage.Pending != 0 {
 		t.Fatal(got.Coverage)
+	}
+	// Older publications remain discoverable even after 20 failed attempts.
+	for i := 0; i < 20; i++ {
+		attempt := fmt.Sprintf("attempt-%02d", i)
+		must(t, c.db.Exec(`INSERT INTO replica_restores(id,copy,actor,revision,destination,binding,created,state,phase)
+ SELECT ?,copy,actor,revision,destination,binding,created,'failed',phase FROM replica_restores WHERE id=?`, attempt, child))
+		must(t, c.db.Exec(`INSERT INTO replica_restore_details(run,scope) VALUES(?,?)`, attempt, `{"Paths":["dir/数据-1001","数据-1000"]}`))
+		must(t, c.db.Exec("INSERT INTO restore_repairs(run,review) VALUES(?,?)", attempt, key))
+	}
+	page := history(idx, "")
+	if len(page.Items) != 20 || page.Next == "" || page.Items[19]["id"] != "attempt-00" {
+		t.Fatal(page)
+	}
+	if older := history(idx, "?before="+page.Next); len(older.Items) != 2 || older.Next != "" || older.Items[0]["id"] != child {
+		t.Fatal(older)
+	}
+	if got := history(idx+1, ""); len(got.Items) != 2 {
+		t.Fatal(got)
+	}
+	if got := history(idx, "?published=1"); len(got.Items) != 1 || got.Items[0]["id"] != child {
+		t.Fatal(got)
 	}
 	for rid, n := range map[string]int{run: 1000, child: 5} {
 		files, e := os.ReadDir(filepath.Join(root, "archive-"+rid))

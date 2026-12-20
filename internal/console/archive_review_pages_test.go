@@ -10,6 +10,22 @@ import (
 	"testing"
 )
 
+func TestArchiveReviewLegacyFileCheck(t *testing.T) {
+	const truncated = `{"Differences":2,"Issues":[{"Path":"a","Kinds":["size","mtime"],"Recoverable":true}]}`
+	for _, tc := range []struct{ body, path, check, kinds string }{
+		{truncated, "a", "different", "size,mtime"},
+		{truncated, "dir/a", "unknown", ""},
+		{strings.Replace(truncated, "2", "1", 1), "dir/a", "matched", ""},
+		{"broken", "a", "unknown", ""},
+	} {
+		row := record{"reviewState": "partial", "body": tc.body}
+		describeFileCheck(row, tc.path)
+		if row["check"] != tc.check || row["kinds"] != tc.kinds || row["body"] != "" {
+			t.Fatal(row)
+		}
+	}
+}
+
 func TestArchiveReviewPages(t *testing.T) {
 	f, a, job, _ := replicaSetup(t)
 	c := f.c
@@ -141,6 +157,28 @@ func TestArchiveReviewPages(t *testing.T) {
 	if raw := a.call(t, "GET", "restore-reviews/"+check, "", 200); !strings.Contains(raw, `"VerifiedFiles":205`) || !strings.Contains(raw, `"Differences":0`) {
 		t.Fatal(raw)
 	}
+	fileCheck := func(index int, want string) record {
+		t.Helper()
+		var out repairHistory
+		must(t, json.Unmarshal([]byte(a.call(t, "GET", fmt.Sprintf("%s/files/%d", path, index), "", 200)), &out))
+		if len(out.Items) != 1 || out.Items[0]["check"] != want || out.Items[0]["review"] != check {
+			t.Fatalf("want %s got %+v", want, out)
+		}
+		return out.Items[0]
+	}
+	fileCheck(1, "matched")
+	must(t, os.Remove(filepath.Join(root, "archive-"+child, name(0))))
+	check = a.post(t, "archive-restores/"+child+"/reviews", "{}")
+	fileCheck(1, "unknown")
+	_, err = c.reviewOne(t.Context())
+	must(t, err)
+	if fileCheck(1, "different")["kinds"] != "missing" {
+		t.Fatal("missing file was not reported")
+	}
+	fileCheck(2, "matched")
+	check = a.post(t, "archive-restores/"+child+"/reviews", "{}")
+	a.call(t, "POST", "restore-reviews/"+check+"/cancel", "{}", 200)
+	fileCheck(2, "unknown")
 	// Force a failed attempt to exercise the same scope on retry.
 	must(t, json.Unmarshal([]byte(a.call(t, "POST", url, string(batch), 200)), &plan))
 	failed := a.post(t, point+"apply", `{"Token":"`+plan.Token+`"}`)
