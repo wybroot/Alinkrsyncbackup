@@ -7,12 +7,16 @@ import (
 )
 
 type maintenanceWindow struct {
+	LeadMinutes             int
 	Repeat, Zone            string
 	Backups, Copies, Drills bool
 }
 
 func (g diagnosticGroup) validateWindow(old diagnosticGroup, at int64) error {
 	w := g.Window
+	if w.LeadMinutes < 0 || w.LeadMinutes > 10080 {
+		return problem("提前提醒时间应为 0 至 10080 分钟")
+	}
 	if g.Start == 0 && g.End == 0 {
 		if w != (maintenanceWindow{}) {
 			return problem("暂停任务或周期维护需要设置起止时间")

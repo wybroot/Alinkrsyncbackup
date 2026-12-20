@@ -102,6 +102,9 @@ func (c *Console) editDiagnosticGroup(s session, op string, in action) error {
 		if err = c.db.Exec("DELETE FROM diagnostic_groups WHERE id=?", old.ID); err != nil {
 			return err
 		}
+		if err = c.retireMaintenance(now()); err != nil {
+			return err
+		}
 		return audit(c.db, s.Name, "删除巡检分组", old.Name)
 	}
 	g.Name = strings.TrimSpace(g.Name)
@@ -161,6 +164,9 @@ func (c *Console) editDiagnosticGroup(s session, op string, in action) error {
 		if err = c.db.Exec("INSERT INTO diagnostic_members VALUES(?,?)", k, g.ID); err != nil {
 			return err
 		}
+	}
+	if err = c.retireMaintenance(at); err != nil {
+		return err
 	}
 	return audit(c.db, s.Name, "保存巡检分组", fmt.Sprintf("%s，%d 个成员，间隔 %d 分钟，维护 %d 至 %d", g.Name, len(g.Members), g.Minutes, g.Start, g.End)+" "+string(body))
 }

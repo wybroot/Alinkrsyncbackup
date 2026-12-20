@@ -126,3 +126,9 @@ dialog:has(#reminderForm){max-height:92dvh;overflow:auto}
 #reminderForm label{margin:10px 0}
 .diagnosticProgress{padding:0 21px 16px}
 .diagnosticProgress progress{width:100%;height:12px;margin:8px 0}
+
+dialog:has(#maintenanceCalendar){width:min(96%,820px);max-height:90dvh;overflow:auto}
+.maintenanceEntry{border-top:1px solid #dce4ed;padding:14px 0;overflow-wrap:anywhere}
+.maintenanceEntry summary{cursor:pointer;line-height:1.8}
+.maintenanceEntry summary small{display:block;margin:2px 0}
+.maintenanceEntry[open] summary{color:#175c78}

@@ -16,6 +16,9 @@ func noticeSchema(db *catalog.DB) error {
 		`CREATE TABLE IF NOT EXISTS incidents(id INTEGER PRIMARY KEY,job TEXT NOT NULL,kind TEXT NOT NULL,opened INTEGER NOT NULL,closed INTEGER,ack TEXT DEFAULT '')`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS one_incident ON incidents(job,kind) WHERE closed IS NULL`,
 		`CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY,incident INTEGER,route TEXT NOT NULL,fingerprint TEXT NOT NULL,event TEXT NOT NULL,created INTEGER NOT NULL,state TEXT DEFAULT 'queued',due INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,detail TEXT DEFAULT '',UNIQUE(incident,route,fingerprint,event))`,
+		`CREATE TABLE IF NOT EXISTS maintenance_notices(id TEXT PRIMARY KEY REFERENCES outbox(id) ON DELETE CASCADE,group_id TEXT NOT NULL,revision TEXT NOT NULL,starts INTEGER NOT NULL,ends INTEGER NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS maintenance_notice_pending ON outbox(state) WHERE event='maintenance'`,
+		`CREATE INDEX IF NOT EXISTS maintenance_notice_start ON maintenance_notices(group_id,starts)`,
 		`CREATE INDEX IF NOT EXISTS pending_notice ON outbox(state,due)`,
 		`CREATE TABLE IF NOT EXISTS job_routes(job TEXT NOT NULL REFERENCES plans(id),route TEXT NOT NULL,PRIMARY KEY(job,route))`,
 		// Missing rows inherit the global channels. An empty route is the site-only sentinel.
@@ -106,6 +109,9 @@ func (c *Console) noticeAction(s session, id, op string) error {
 	case "ack":
 		err = c.db.Exec("UPDATE incidents SET ack=? WHERE id=? AND closed IS NULL AND ack=''", s.Name, id)
 	case "retry":
+		if err = c.retireMaintenance(now()); err != nil {
+			return err
+		}
 		err = c.db.Exec(`UPDATE outbox SET state='queued',due=0,detail='人工补发' WHERE id=? AND state='failed'
   AND EXISTS(SELECT 1 FROM notice_routes r WHERE r.id=outbox.route AND r.fingerprint=outbox.fingerprint)
   AND (event!='raised' OR EXISTS(SELECT 1 FROM incidents i WHERE i.id=outbox.incident AND i.closed IS NULL))`, id)
@@ -148,6 +154,9 @@ func (c *Console) claimNotice(at int64) (p pendingNotice, err error) {
 		if policy.Quiet {
 			quiet = "1"
 		}
+		if e = c.retireMaintenance(at); e != nil {
+			return e
+		}
 		muted, e := c.mutedDiagnostics(at)
 		if e != nil {
 			return e
@@ -167,6 +176,16 @@ func (c *Console) claimNotice(at int64) (p pendingNotice, err error) {
 		p.ID, p.Event, p.Job, p.Kind, p.route = a[0], a[1], a[2], a[3], a[5]
 		p.At, _ = strconv.ParseInt(a[4], 10, 64)
 		p.attempts, _ = strconv.Atoi(a[6])
+		if p.Event == "maintenance" {
+			n, e := c.db.Query("SELECT group_id,starts,ends FROM maintenance_notices WHERE id=?", p.ID)
+			if e != nil {
+				return e
+			}
+			p.Kind = "maintenance-window"
+			p.Group = n[0][0]
+			p.Start, _ = strconv.ParseInt(n[0][1], 10, 64)
+			p.End, _ = strconv.ParseInt(n[0][2], 10, 64)
+		}
 		if p.Event == "reminder" || p.Event == "escalated" {
 			if err = c.db.Exec("UPDATE notice_followups SET attempted=? WHERE id=?", stamp(at), p.ID); err != nil {
 				return err

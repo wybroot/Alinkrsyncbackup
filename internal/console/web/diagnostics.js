@@ -54,9 +54,48 @@ function windowTasks(w){
 function windowFrequency(w){
  return w?.Repeat==="weekly"?"每周":w?.Repeat==="monthly"?"每月":"一次性";
 }
+function calendarHTML(v){
+ const conflict=v.Entries.filter(e=>e.Impacts.some(i=>i.First)).length;
+ const ranges=[7,30,90].map(n=>button("diagnostic-calendar",n+" 天",String(n),v.Days===n?"primary":"")).join("");
+ const entries=v.Entries.map(e=>{
+  const timed=e.Impacts.filter(i=>i.First).length;
+  const possible=e.Impacts.length-timed;
+  const badges=(e.Start<=v.At?'<span class="tag">维护中</span> ':"")+
+   (e.Overlaps?'<span class="tag risk-warning">与 '+e.Overlaps+' 个窗口重叠</span> ':"")+
+   (timed?'<span class="tag failed">'+timed+' 项计划冲突</span> ':"")+
+   (possible?'<span class="tag risk-warning">'+possible+' 项可能受影响</span>':"");
+  const items=e.Impacts.map(i=>[
+   esc(i.Task)+(i.Target?"<small>目标池 · "+esc(i.Target)+"</small>":""),
+   {backup:"主备份",copy:"复制",drill:i.Target?"副本演练":"主池演练"}[i.Type],
+   i.First?when(i.First):"发布后立即复制，时间待定"]);
+  const lead=e.Window.LeadMinutes;
+  const alert=lead?(e.Start<=v.At?"提醒时段已过":v.At>=e.Start-lead*60?"已进入提醒时段":"预计提醒 "+when(e.Start-lead*60)):"未设提醒";
+  return '<details class="maintenanceEntry"><summary><b>'+esc(e.Name)+'</b> · '+windowFrequency(e.Window)+
+   '<small>'+when(e.Start)+' 至 '+when(e.End)+'</small>'+badges+'</summary>'+
+   '<p>暂停'+windowTasks(e.Window)+'</p><p class="hint">'+alert+' · 分组 ID '+esc(e.Group)+'</p>'+
+   table("影响明细",["任务","类型","窗口内首次预计触发"],items,"未发现计划冲突")+'</details>';
+ }).join("");
+ return '<section id="maintenanceCalendar"><div class="pager">'+ranges+'</div><p>共 '+v.Entries.length+
+  ' 个窗口，'+conflict+' 个窗口有计划冲突</p><p class="hint">按浏览器时区显示。点击窗口查看详情。仅估算所选范围内的计划触发时间，任务实际开始时间还取决于队列和前置条件。</p>'+
+  (entries||'<p class="empty">所选范围内没有维护计划</p>')+'</section>';
+}
+
+async function openMaintenanceCalendar(days){
+ const csrf=data.me.CSRF,prior=$("#maintenanceCalendar");
+ const v=await api("maintenance-calendar?days="+encodeURIComponent(days));
+ if(page!=="diagnostics"||data?.me.Role!=="admin"||data.me.CSRF!==csrf||prior!==$("#maintenanceCalendar"))return;
+ if(dialog.open){
+  if(!prior)return;
+  $("#detail").innerHTML=calendarHTML(v);
+  dialog.scrollTop=0;
+ }else show("维护日历与影响分析",calendarHTML(v));
+}
+
 function diagnosticGroupPanel(v,busy){
  if(!v.Groups)return "";
  const names=new Map(v.Objects.map(o=>[o.kind,diagnosticGroups[o.category]+" · "+o.name]));
+ const alerts=v.Groups.filter(g=>g.Window?.LeadMinutes&&g.WindowStart>v.At&&g.WindowStart<=v.At+g.Window.LeadMinutes*60)
+  .map(g=>'<p class="alert" role="status">维护预告 · '+esc(g.Name)+" · "+when(g.WindowStart)+" 至 "+when(g.WindowEnd)+" · 暂停"+windowTasks(g.Window)+"</p>").join("");
  const rows=v.Groups.map(g=>{
   const start=g.WindowStart??g.Start,end=g.WindowEnd??g.End;
   const active=start<=v.At&&v.At<end;
@@ -69,12 +108,13 @@ function diagnosticGroupPanel(v,busy){
    }
   }
   const window=g.End?(active?'<strong class="bad">维护中</strong>':v.At<start?"待维护":"已结束")+" · "+windowFrequency(g.Window)+
-   "<small>"+when(start)+" 至 "+when(end)+"</small><small>暂停"+windowTasks(g.Window)+"</small>":"未设置";
+   "<small>"+when(start)+" 至 "+when(end)+"</small><small>暂停"+windowTasks(g.Window)+"</small>"+
+   (g.Window?.LeadMinutes?"<small>提前 "+esc(g.Window.LeadMinutes)+" 分钟提醒</small>":""):"未设置";
   return [esc(g.Name),g.Members.map(k=>esc(names.get(k)||"已移除的成员")).join("<br>"),
    groupInterval(g.Minutes),window,active?"已暂停":when(due),
    busy?"—":button("diagnostic-group","编辑",g.ID)+button("diagnostic-remove","删除",g.ID)];
  });
- return table("巡检分组与维护窗口",["分组","成员","连接间隔","维护窗口","计划时间","操作"],rows,"未分组的来源与目标池沿用全局策略")+
+ return alerts+table("巡检分组与维护窗口",["分组","成员","连接间隔","维护窗口","计划时间","操作"],rows,"未分组的来源与目标池沿用全局策略")+
   '<div class="pager">'+(busy?"":button("diagnostic-group","新建巡检分组"))+'</div>';
 }
 
@@ -105,6 +145,8 @@ function groupForm(v,g){
  <option value="">仅一次</option><option value="weekly" ${w.Repeat==="weekly"?"selected":""}>每周同一星期</option>
  <option value="monthly" ${w.Repeat==="monthly"?"selected":""}>每月同一日</option></select></label>
  <p class="hint">首轮起止时间按浏览器时区输入，后续按 ${esc(zone)} 的当地开始时间和首轮时长重复。缺少对应日期或时间时跳过该次。清空两个时间即可取消维护。</p>
+ <label>提前提醒（分钟）<input name="LeadMinutes" type="number" min="0" max="10080" value="${esc(w.LeadMinutes||0)}" required></label>
+ <p class="hint">填 0 关闭，最多提前 7 天。提醒发送至全局渠道，包含分组 ID 和时段。未配置渠道时仅在站内展示。</p>
  <fieldset><legend>维护期间额外暂停的任务</legend>
  <label class="batch-item"><input type="checkbox" name="Backups" ${w.Backups?"checked":""}>来源主备份</label>
  <label class="batch-item"><input type="checkbox" name="Copies" ${w.Copies?"checked":""}>目标池复制及副本复检</label>
@@ -123,12 +165,16 @@ function groupValues(form,g){
  const unix=k=>f[k].value?Date.parse(f[k].value)/1000:0;
  const Start=unix("Start"),End=unix("End");
  if(!(Start===0&&End===0)&&!(Start>0&&End>Start))throw Error("请填写有效的维护起止时间，或同时清空");
+ const lead=Number(f.LeadMinutes?.value||0);
+ if(!Number.isInteger(lead)||lead<0||lead>10080)throw Error("提前提醒需填 0 至 10080 的整数");
+ if(lead&&!Start&&!g.End)throw Error("请先填写维护时间");
  const request={ID:g.ID,Token:g.Token,Name,Minutes,Members,Start,End};
  if(Start){
   const Repeat=f.Repeat.value;
   if((Repeat==="weekly"&&End-Start>=604800)||(Repeat==="monthly"&&End-Start>=2419200))throw Error("每周维护须短于 7 天，每月维护须短于 28 天");
   request.Window={Repeat,Zone:Repeat?(g.Window?.Zone||Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC"):"",
    Backups:f.Backups.checked,Copies:f.Copies.checked,Drills:f.Drills.checked};
+  if(lead)request.Window.LeadMinutes=lead;
  }
  return request;
 }
@@ -152,7 +198,7 @@ async function diagnosticGroupEditor(id,remove){
   try{
    const DiagnosticGroup=groupValues(form,g);
    const w=DiagnosticGroup.Window;
-   const summary=w?"\n"+windowFrequency(w)+"维护，暂停"+windowTasks(w)+"。":g.End?"\n将取消原维护窗口。":"";
+   const summary=w?"\n"+windowFrequency(w)+"维护，暂停"+windowTasks(w)+"。"+(w.LeadMinutes?"提前 "+w.LeadMinutes+" 分钟发送至全局渠道。":""):g.End?"\n将取消原维护窗口。":"";
    if(!confirm("确认将 "+DiagnosticGroup.Members.length+" 个对象设为"+groupInterval(DiagnosticGroup.Minutes)+"？移出成员将恢复全局策略。"+summary))return;
    await api("diagnostic-groups/save","POST",{DiagnosticGroup});
    if(form.isConnected&&dialog.open){dialog.close();await refresh();toast("巡检分组已保存")}
@@ -224,7 +270,7 @@ function diagnosticsPage(d){
  const report=d.diagnostics;
  if(!report)return '<p role="status">正在读取巡检结果…</p>';
  const p=report.Progress,admin=d.me.Role==="admin",all=report.Checks;
- const actions=(admin&&!p?.Running?button("diagnose","本机巡检","local")+button("diagnose","巡检并检查连接","connections","primary"):"")+button("diagnostic-export","导出 JSON");
+ const actions=(admin?button("diagnostic-calendar","维护日历","30"):"")+(admin&&!p?.Running?button("diagnose","本机巡检","local")+button("diagnose","巡检并检查连接","connections","primary"):"")+button("diagnostic-export","导出 JSON");
  const mode=diagnosticModes[p?.Mode];
  const progress=p?.Started?'<div class="diagnosticProgress" role="status">'+esc(mode)+" · "+
   (p.Running?"执行中":"已结束")+" · 已检查 "+esc(p.Done)+" / "+esc(p.Total)+
@@ -247,6 +293,7 @@ function diagnosticsPage(d){
 }
 
 async function diagnosticCommand(op,id){
+ if(op==="diagnostic-calendar")return openMaintenanceCalendar(id);
  if(op==="diagnostic-group"||op==="diagnostic-remove")return diagnosticGroupEditor(id,op==="diagnostic-remove");
  if(op==="diagnostic-policy"){diagnosticPolicyEditor();return}
  if(op==="diagnostic-detail"){

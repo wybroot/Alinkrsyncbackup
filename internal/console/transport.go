@@ -33,6 +33,8 @@ type channel struct {
 }
 
 type notification struct {
+	Group                string `json:",omitempty"`
+	Start, End           int64  `json:",omitempty"`
 	ID, Event, Job, Kind string
 	At                   int64
 }
@@ -164,7 +166,7 @@ func sendMail(conn net.Conn, host string, r channel, n notification) error {
 	if err != nil {
 		return err
 	}
-	title := map[string]string{"reminder": "备份告警待认领", "escalated": "备份告警持续未解除", "raised": "备份系统告警", "resolved": "备份系统恢复", "test": "通知渠道测试"}[n.Event]
+	title := map[string]string{"maintenance": "备份系统维护预告", "reminder": "备份告警待认领", "escalated": "备份告警持续未解除", "raised": "备份系统告警", "resolved": "备份系统恢复", "test": "通知渠道测试"}[n.Event]
 	raw, _ := json.Marshal(n)
 	_, err = fmt.Fprintf(body, "From: %s\r\nTo: %s\r\nDate: %s\r\nMessage-ID: <%s@alinkbackup.local>\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s\r\n", r.From, r.To, time.Unix(n.At, 0).UTC().Format(time.RFC1123Z), n.ID, mime.BEncoding.Encode("UTF-8", title), raw)
 	if err != nil {

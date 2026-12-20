@@ -69,7 +69,11 @@ func parsePlan(expr, zone string) (schedule, error) {
 // occurrence in a fall-back interval, even when the offset change isn't an hour.
 func (p *schedule) next(after time.Time) (int64, error) {
 	t := after.In(p.zone).Truncate(time.Minute).Add(time.Minute)
-	limit := t.AddDate(8, 0, 1)
+	return p.nextBefore(t, t.AddDate(8, 0, 1))
+}
+
+// t is the first candidate minute and limit is exclusive.
+func (p *schedule) nextBefore(t, limit time.Time) (int64, error) {
 	f := &p.fields
 	for t.Before(limit) {
 		d, w := f[2][t.Day()], f[4][t.Weekday()]

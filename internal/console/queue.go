@@ -86,6 +86,9 @@ func (c *Console) schedule(at int64) error {
 		if err := c.monitorReplicas(at, ""); err != nil {
 			return err
 		}
+		if err := c.scheduleMaintenanceNotices(at); err != nil {
+			return err
+		}
 		return c.scheduleReminders(at)
 	})
 	if err == nil {

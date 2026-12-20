@@ -510,6 +510,24 @@ test("diagnostic group maintenance, membership and rights",()=>{
  run('data.me.Role="operator";render()');
  assert.doesNotMatch(html(),/巡检分组|&lt;group&gt;/);
 });
+test("maintenance agenda separates scheduled and conditional impacts",()=>{
+ const {run,html}=consoleUI();
+ run(`page="diagnostics";data.diagnostics={Checks:[],Schedule:{At:100,Policy:{LocalMinutes:30,Failures:1},Objects:[],
+ Groups:[{Name:"<night>",WindowStart:200,WindowEnd:300,Window:{LeadMinutes:10},Members:[],Minutes:0}]}};render()`);
+ assert.match(html(),/维护日历/);
+ assert.match(html(),/维护预告 · &lt;night&gt;/);
+ const agenda=run(`calendarHTML({Days:30,At:100,Entries:[{Group:"id",Name:"<night>",Start:200,End:300,Overlaps:2,
+ Window:{LeadMinutes:10},Impacts:[{Task:"<job>",Type:"backup",First:250},{Task:"copy",Type:"copy",Target:"<vault>",First:0}]}]})`);
+ assert.match(agenda,/1 项计划冲突/);
+ assert.match(agenda,/1 项可能受影响/);
+ assert.match(agenda,/与 2 个窗口重叠/);
+ assert.match(agenda,/&lt;vault&gt;/);
+ assert.match(agenda,/&lt;job&gt;/);
+ assert.match(agenda,/已进入提醒时段/);
+ assert.match(run('calendarHTML({Days:7,Entries:[]})'),/没有维护计划/);
+ run('data.me.Role="operator";render()');
+ assert.doesNotMatch(html(),/维护日历|维护预告/);
+});
 test("recurring maintenance scope and dates",()=>{
  const {run,html}=consoleUI();
  run(`page="diagnostics";data.diagnostics={Checks:[],Schedule:{At:1100,Policy:{LocalMinutes:30,ConnectionMinutes:0,Failures:1,KeepDays:0},

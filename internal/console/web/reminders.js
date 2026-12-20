@@ -1,6 +1,6 @@
 "use strict";
 
-const noticeEvents={raised:"告警",resolved:"恢复",test:"测试",reminder:"无人认领提醒",escalated:"持续故障升级"};
+const noticeEvents={maintenance:"维护预告",raised:"告警",resolved:"恢复",test:"测试",reminder:"无人认领提醒",escalated:"持续故障升级"};
 
 function reminderSummary(v){
  if(!v)return "";

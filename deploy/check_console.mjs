@@ -32,6 +32,7 @@ run(`data={me:{Role:"admin"},hosts:[{id:"docs",name:"docs",type:"本机目录"}]
  const calls=[];
  api=async(path,method,body)=>{
   calls.push({path,method,body});
+  if(path.startsWith("maintenance-calendar?days="))return {Days:Number(path.split("=")[1]),At:100,Entries:[]};
   if(path==="diagnostics/9")return [{name:"rsync",group:"system",state:"ok",previous:"failed",message:"执行成功",checked:"1234"}];
   if(path==="incidents/7")return {Incident:{id:"7",name:"合同",kind:"backup",status:"claimed",ack:"admin",elapsed:"8",revision:"17"},Events:[]};
   if(path==="jobs/j1/lifecycle")return {Token:"reviewed",Config:{Name:"合同",Enabled:true,Freshness:{MaxHours:0,GraceMinutes:120}}};
@@ -69,7 +70,7 @@ for(const [key,value] of Object.entries({Name:"files",Minutes:"15",Start:"",End:
 await group.onsubmit({preventDefault(){}});
 assert.deepEqual(JSON.parse(run('JSON.stringify(calls.find(c=>c.path==="diagnostic-groups/save").body.DiagnosticGroup)')),
  {ID:"",Token:"",Name:"files",Minutes:15,Start:0,End:0,Members:["s"]});
-for(const [key,value] of Object.entries({Repeat:"weekly",Start:"2026-12-20T10:00",End:"2026-12-20T12:00"}))group.elements[key]={value};
+for(const [key,value] of Object.entries({LeadMinutes:"15",Repeat:"weekly",Start:"2026-12-20T10:00",End:"2026-12-20T12:00"}))group.elements[key]={value};
 for(const key of ["Copies","Drills","Backups"])group.elements[key]={checked:key==="Copies"};
 await press("diagnostic-group");
 await group.onsubmit({preventDefault(){}});
@@ -78,9 +79,15 @@ assert.equal(savedWindow.Window.Repeat,"weekly");
 assert.equal(savedWindow.Window.Copies,true);
 assert.equal(savedWindow.Window.Backups,false);
 assert.ok(savedWindow.Window.Zone);
+assert.equal(savedWindow.Window.LeadMinutes,15);
 run('data.diagnostics.Schedule.Groups=[{ID:"g",Token:"rev1",Name:"files",Members:["s"],Minutes:15}]');
 await press("diagnostic-remove","g");
 assert.equal(run('calls.find(c=>c.path==="diagnostic-groups/delete").body.DiagnosticGroup.Token'),"rev1");
+await press("diagnostic-calendar","30");
+assert.match(element("#detail").innerHTML,/没有维护计划/);
+await press("diagnostic-calendar","90");
+assert.equal(run('calls.at(-1).path'),"maintenance-calendar?days=90");
+run("dialog.close()");
 await press("diagnostic-detail","9");
 assert.match(element("#detail").innerHTML,/已恢复/);
 run("dialog.close()");
@@ -145,4 +152,4 @@ assert.doesNotMatch(body(),/浏览 \/ 恢复/);
 run('data.me.Role="restorer";render()');
 assert.match(body(),/浏览 \/ 恢复/);
 assert.doesNotMatch(body(),/读回校验/);
-console.log("首页筛选、本机巡检、巡检策略确认、分组增删、周期维护、巡检历史对比、风险跳转、提醒策略、告警备注、历史翻页、计划确认、备份与副本时效、角色操作与阶段进度的离线渲染检查通过。");
+console.log("首页筛选、本机巡检、巡检策略确认、分组增删、周期维护、维护日历与提前提醒、巡检历史对比、风险跳转、提醒策略、告警备注、历史翻页、计划确认、备份与副本时效、角色操作与阶段进度的离线渲染检查通过。");

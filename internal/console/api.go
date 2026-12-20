@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -84,7 +85,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/jobs/{id}/drills/{op}",
 		"POST /api/v1/replicas/{id}/drills/{op}",
 		"GET /api/v1/incidents/{id}", "POST /api/v1/incidents/{id}/notes",
-		"GET /api/v1/diagnostics/{id}", "POST /api/v1/diagnostics/{op}", "PUT /api/v1/diagnostics/policy", "POST /api/v1/diagnostic-groups/{op}", "PUT /api/v1/reminders", "POST /api/v1/notices/{id}/{op}",
+		"GET /api/v1/maintenance-calendar", "GET /api/v1/diagnostics/{id}", "POST /api/v1/diagnostics/{op}", "PUT /api/v1/diagnostics/policy", "POST /api/v1/diagnostic-groups/{op}", "PUT /api/v1/reminders", "POST /api/v1/notices/{id}/{op}",
 		"POST /api/v1/targets/{id}/register",
 		"PUT /api/v1/jobs/{id}/freshness", "PUT /api/v1/jobs/{id}/flow", "POST /api/v1/jobs/preview", "PUT /api/v1/jobs/{id}/notifications",
 		"POST /api/v1/targets/{id}/probe", "POST /api/v1/jobs/{id}/replicas", "POST /api/v1/copies/{id}/{op}", "POST /api/v1/replicas/{id}/{op}",
@@ -140,6 +141,29 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		return
 	case "GET /api/v1/jobs/{id}/lifecycle":
 		out, err = c.lifecycleView(s, id)
+	case "GET /api/v1/maintenance-calendar":
+		if s.Role != "admin" {
+			err = problem("仅管理员可查看维护日历")
+			break
+		}
+		days := r.URL.Query().Get("days")
+		if days == "" {
+			days = "30"
+		}
+		if days != "7" && days != "30" && days != "90" {
+			c.mu.Unlock()
+			fail(w, 400, "请选择 7、30 或 90 天")
+			return
+		}
+		groups, plans, e := c.calendarInputs()
+		c.mu.Unlock()
+		if e != nil {
+			internal(w, e)
+			return
+		}
+		n, _ := strconv.Atoi(days)
+		send(w, buildCalendar(groups, plans, now(), n))
+		return
 	case "GET /api/v1/diagnostics/{id}":
 		out, err = c.diagnosticDetail(s, id)
 	case "GET /api/v1/incidents/{id}":
@@ -566,7 +590,7 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 		}
 		get("jobRoutes", "job route", "SELECT job,route FROM job_routes ORDER BY job,route")
 		get("incidents", "id job kind opened ack", "SELECT i.id,coalesce(p.name,i.job),i.kind,i.opened,i.ack FROM incidents i LEFT JOIN plans p ON p.id=i.job WHERE i.closed IS NULL ORDER BY i.ack='' DESC,i.id DESC LIMIT 200")
-		get("outbox", "id route event job kind created state attempts due detail closed", `SELECT o.id,o.route,coalesce(f.stage,o.event),coalesce(p.name,i.job,'@system'),coalesce(i.kind,'test'),o.created,o.state,o.attempts,o.due,o.detail,i.closed
+		get("outbox", "id route event job kind created state attempts due detail closed", `SELECT o.id,o.route,coalesce(f.stage,o.event),coalesce(p.name,i.job,'@system'),coalesce(i.kind,CASE WHEN o.event='maintenance' THEN 'maintenance-window' ELSE 'test' END),o.created,o.state,o.attempts,o.due,o.detail,i.closed
 		FROM outbox o LEFT JOIN notice_followups f ON f.id=o.id LEFT JOIN incidents i ON i.id=o.incident LEFT JOIN plans p ON p.id=i.job
 		ORDER BY o.state='failed' DESC,o.rowid DESC LIMIT 200`)
 	}
