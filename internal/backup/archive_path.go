@@ -2,10 +2,15 @@ package backup
 
 import (
 	"context"
+	"fmt"
 	"sort"
 
 	"golang.org/x/sys/unix"
 )
+
+// ErrReplicaFileRead is only returned for a regular file located in an
+// authenticated manifest, with the target identity checked again after I/O.
+var ErrReplicaFileRead = fmt.Errorf("文件数据读回失败: %w", ErrReplicaVerify)
 
 type ArchivePath struct {
 	Item     *FileItem
@@ -70,7 +75,10 @@ func (s *Store) InspectReplicaPath(ctx context.Context, t Target, v Version, pat
 		}
 		a := archiveReader{ctx: ctx, o: o, r: r, idx: idx}
 		if a.checkFile(pos, e.Size, e.SHA256) != "" {
-			return empty, ErrReplicaVerify
+			if ctx.Err() != nil || checkID(o, t.ID) != nil {
+				return empty, ErrReplicaVerify
+			}
+			return empty, ErrReplicaFileRead
 		}
 		p.Verified = true
 	}

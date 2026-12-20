@@ -63,6 +63,7 @@ run(`data={me:{Role:"admin"},hosts:[{id:"docs",name:"docs",type:"本机目录"}]
   if(path.startsWith("task-calendar?"))return {Days:Number(path.split("=")[1]),At:100,Until:400,Entries:[{Job:"j1",Start:120,Task:"月末备份",Samples:2,Seconds:240,Kind:"backup",Conflict:"主队列重叠",Peer:"财务核对"},{Job:"j1",Target:"vault",Task:"月末备份",Kind:"copy",Start:130}],OnPublish:[],Concurrency:2};
   if(path.startsWith("maintenance-calendar?days="))return {Days:Number(path.split("=")[1]),At:100,Entries:[]};
   if(path==="diagnostics/9")return [{name:"rsync",group:"system",state:"ok",previous:"failed",message:"执行成功",checked:"1234"}];
+  if(path==="incidents/8")return {Incident:{id:"8",name:"合同",kind:"readback-22",status:"pending",elapsed:"9"},Readback:{copy:"22",state:"succeeded",target:"vault",origin:"v1",token:"ticket"},Events:[{action:"single-read",actor:"@system"}]};
   if(path==="incidents/7")return {Incident:{id:"7",name:"合同",kind:"backup",status:"claimed",ack:"admin",elapsed:"8",revision:"17"},Events:[]};
   if(path==="jobs/j1/lifecycle")return {Token:"reviewed",Config:{Name:"合同",Enabled:true,Freshness:{MaxHours:0,GraceMinutes:120}}};
   if(path==="jobs/preview")return {times:["08:00","09:00","10:00"],capacity:{Pool:{Free:100},Control:{}},repo:"demo"};
@@ -279,6 +280,17 @@ for(const [k,v] of Object.entries(run("data.reminders.Policy")))reminder.element
 await reminder.onsubmit({preventDefault(){}});
 assert.deepEqual(JSON.parse(run('JSON.stringify(calls.find(c=>c.path==="reminders"))')),
  {path:"reminders",method:"PUT",body:{Token:"r1",Reminders:JSON.parse(run("JSON.stringify(data.reminders.Policy)"))}});
+await press("incident-detail","8");
+assert.match(element("#detail").innerHTML,/关联副本 #22/);
+assert.match(element("#detail").innerHTML,/单文件读回失败/);
+run("globalThis.confirm=()=>false");
+await press("incident-recheck","8/ticket");
+assert.equal(run('calls.some(c=>c.path==="incidents/8/recheck")'),false);
+run("globalThis.confirm=()=>true");
+await press("incident-recheck","8/ticket");
+assert.deepEqual(JSON.parse(run('JSON.stringify(calls.find(c=>c.path==="incidents/8/recheck"))')),
+ {path:"incidents/8/recheck",method:"POST",body:{Token:"ticket"}});
+run("dialog.close()");
 await press("incident-detail","7");
 const note=element("#incidentNote");
 note.elements.Reason={value:" 已检查容量 "};
@@ -327,4 +339,4 @@ assert.doesNotMatch(body(),/浏览 \/ 恢复/);
 run('data.me.Role="restorer";render()');
 assert.match(body(),/浏览 \/ 恢复/);
 assert.doesNotMatch(body(),/读回校验/);
-console.log("首页筛选、任务日历与冲突筛选、错峰建议确认、补复制预览与重试、副本对比找回、路径历史与单文件读回、目录读回与分卷预估、批量读回与重试、整版复核告警、路径选择、预览与取消、本机巡检、巡检策略确认、分组增删、周期维护、维护日历与提前提醒、巡检历史对比、风险跳转、提醒策略、告警备注、历史翻页、计划确认、备份与副本时效、角色操作与阶段进度的离线渲染检查通过。");
+console.log("首页筛选、任务日历与冲突筛选、错峰建议确认、补复制预览与重试、副本对比找回、路径历史与单文件读回、目录读回与分卷预估、批量读回与重试、整版复核告警、从告警发起复核、路径选择、预览与取消、本机巡检、巡检策略确认、分组增删、周期维护、维护日历与提前提醒、巡检历史对比、风险跳转、提醒策略、告警备注、历史翻页、计划确认、备份与副本时效、角色操作与阶段进度的离线渲染检查通过。");

@@ -988,3 +988,21 @@ test("replica summary and incident label identify a readback warning",()=>{
  assert.match(html,/&lt;alert&gt;/);
  assert.doesNotMatch(html,/已读回通过/);
 });
+
+test("readback incident shows only actionable rechecks and escapes copy details",()=>{
+ const {run}=consoleUI();
+ const html=run(`const incident={id:"8",status:"claimed"},copy={copy:"22",state:"failed",target:"<vault>",origin:"<version>",phase:"<error>",token:"ticket"};
+ incidentReadbackHTML(incident,copy,false)`);
+ assert.match(html,/重试整版复核/);
+ assert.match(html,/&lt;vault&gt;/);
+ assert.doesNotMatch(html,/<vault>|<version>|<error>/);
+ assert.doesNotMatch(run('incidentReadbackHTML({...incident,status:"resolved"},copy,false)'),/incident-recheck/);
+ assert.doesNotMatch(run('incidentReadbackHTML(incident,copy,true)'),/incident-recheck/);
+ assert.match(run('incidentReadbackHTML(incident,{busy:"1"},false)'),/稍后刷新/);
+});
+test("path history preserves the full-copy warning after a successful file read",()=>{
+ const {run}=consoleUI();
+ const html=run(`archiveTimelineHTML({Items:[{Copy:"22",Origin:"v",WarningSince:"12345",Change:"first",Verified:true,Item:{Kind:"file",Bytes:3,Modified:0}}]},"")`);
+ assert.match(html,/待整版复核/);
+ assert.match(html,/读回通过/);
+});

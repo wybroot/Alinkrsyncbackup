@@ -2,7 +2,7 @@
 
 let incidentQuery="",incidentCursors=[""];
 const incidentStatuses={pending:"待认领",claimed:"处理中",resolved:"已解除",abandoned:"已放弃"};
-const incidentActions={opened:"产生告警",claimed:"认领",note:"处置备注",resolved:"解除告警",abandoned:"放弃复制"};
+const incidentActions={"single-read":"单文件读回失败","batch-read":"批量读回发现失败文件",recheck:"提交整版复核",opened:"产生告警",claimed:"认领",note:"处置备注",resolved:"解除告警",abandoned:"放弃复制"};
 
 function incidentDuration(i){
  if(i.status==="abandoned"||i.elapsed==="")return "—";
@@ -27,6 +27,25 @@ function incidentHistoryPage(d){
  '<p class="hint">时间范围按告警发生日期筛选。持续时长从发现计至解除或本次查询，放弃复制不计恢复耗时。暂停计划也可能解除告警，请核对实际可用版本。</p>';
 }
 
+function incidentReadbackHTML(i,r,older){
+ if(!r)return "";
+ const open=i.status==="pending"||i.status==="claimed";
+ let action="";
+ if(open&&!older){
+  if(r.token)action=button("incident-recheck",r.state==="failed"?"重试整版复核":"安排整版复核",i.id+"/"+r.token,"primary");
+  else if(r.enabled==="0")action="复制已暂停，请先恢复复制。";
+  else if(r.busy==="1")action="副本有读回、恢复或清理任务，请稍后刷新。";
+  else if(r.state==="queued"||r.state==="running")action="整版复核"+esc(labels[r.state])+"。";
+  action+=button("incident-reload","刷新状态",i.id);
+ }
+ const status=open&&r.state==="succeeded"?"待整版复核":badge(r.state);
+ return '<h3>关联副本 #'+esc(r.copy)+'</h3>'+
+  table("副本当前状态",["目标 / 源版本","数据时间 / 逻辑大小","状态 / 最近阶段","上次整版通过"],[
+   [esc(r.target)+"<small>"+esc(r.origin)+"</small>",when(r.dataTime)+"<small>"+size(r.bytes)+"</small>",
+   status+"<small>"+esc(r.phase)+"</small>",when(r.checked)]
+  ])+(action?'<div class="pager">'+action+"</div>":"");
+}
+
 function incidentHTML(v,older){
  const i=v.Incident;
  const events=v.Events.map(e=>'<li><strong>'+incidentActions[e.action]+'</strong> · '+esc(e.actor)+
@@ -39,7 +58,7 @@ function incidentHTML(v,older){
   (i.ack?'<small>认领人 '+esc(i.ack)+" · 认领时间 "+(i.claimed?when(i.claimed):"未记录")+'</small>':"")+
   (i.status==="resolved"?"<small>解除时间 "+when(i.closed)+"</small>":"")+
   (i.status==="abandoned"?"<small>放弃时间 "+(i.abandoned?when(i.abandoned):"未记录")+"</small>":"")+
-  (older?"":form)+'<h3>处置记录 · 最新在前</h3>'+
+  incidentReadbackHTML(i,v.Readback,older)+(older?"":form)+'<h3>处置记录 · 最新在前</h3>'+
   (events?'<ol>'+events+'</ol>':'<p class="hint">升级前的告警没有详细处置记录。</p>')+
   '<div class="pager">'+(older?button("incident-detail","回到最新",i.id):"")+
   (v.Next?button("incident-older","更早记录",i.id+"/"+v.Next):"")+'</div></section>';
@@ -76,6 +95,19 @@ async function openIncident(id,before=""){
 
 async function incidentCommand(op,id){
  if(op==="incident-detail")return openIncident(id);
+ if(op==="incident-recheck"||op==="incident-reload"){
+  if(!dialog.open||data?.me.Role!=="admin")return;
+  const [number,Token]=id.split("/");
+  if($("#incidentNote")?.elements.Reason?.value?.trim()&&!confirm("刷新将丢弃未保存的备注，继续吗？"))return;
+  if(op==="incident-recheck"){
+   if(!Token||!confirm("确认从本条告警安排整版复核？系统将读取该副本的全部数据。"))return;
+   const prior=$("#detail").firstChild;
+   await api("incidents/"+encodeURIComponent(number)+"/recheck","POST",{Token});
+   if(!dialog.open||prior!==$("#detail").firstChild)return;
+   toast("整版复核已入队");
+  }
+  return openIncident(number);
+ }
  if(op==="incident-older")return openIncident(...id.split("/"));
  if(op==="incident-claim"){
   await api("notices/"+id+"/ack","POST",{});

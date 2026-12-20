@@ -50,10 +50,14 @@ func noticeSchema(db *catalog.DB) error {
 		`CREATE VIEW IF NOT EXISTS readback_warnings AS
  SELECT c.id AS copy,c.replica,i.id AS incident,i.opened FROM copies c JOIN replicas r ON r.id=c.replica
  JOIN incidents i ON i.job=r.job AND i.kind='readback-'||c.id AND i.closed IS NULL`,
-		`CREATE TRIGGER IF NOT EXISTS readback_raise AFTER UPDATE OF failed ON archive_checks
+		`DROP TRIGGER IF EXISTS readback_raise`,
+		`CREATE TRIGGER readback_raise AFTER UPDATE OF failed ON archive_checks
  WHEN NEW.failed>0 AND OLD.failed=0 BEGIN
  INSERT OR IGNORE INTO incidents(job,kind,opened)
  SELECT r.job,'readback-'||c.id,unixepoch() FROM copies c JOIN replicas r ON r.id=c.replica WHERE c.id=NEW.copy;
+ INSERT INTO incident_events(incident,at,actor,action)
+ SELECT w.incident,unixepoch(),'@system','batch-read' FROM readback_warnings w WHERE w.copy=NEW.copy
+ AND NOT EXISTS(SELECT 1 FROM incident_events WHERE incident=w.incident AND action='batch-read');
  END`,
 		`CREATE TRIGGER IF NOT EXISTS readback_clear AFTER UPDATE OF state ON copies
  WHEN (OLD.state='running' AND OLD.checked>0 AND NEW.state='succeeded') OR NEW.state='abandoned' BEGIN

@@ -12,6 +12,7 @@ const archivePathLimit = 8
 
 type archivePathRow struct {
 	Copy, Origin, Time, Change string
+	WarningSince               string `json:",omitempty"`
 	backup.ArchivePath
 }
 type archiveTimeline struct {
@@ -68,12 +69,14 @@ func (c *Console) archivePathRequest(r *http.Request, s session, id string, in a
 	ctx, cancel := context.WithTimeout(backup.WithBandwidth(r.Context(), c.settings.Values.CopyKiB), 5*time.Minute)
 	defer cancel()
 	v := archiveTimeline{Path: in.Path, Name: p.Name, Pool: p.Pool, Items: []archivePathRow{}}
+	fileFailure := false
 	c.mu.Unlock()
 	for _, point := range points {
 		result, e := c.store.InspectReplicaPath(ctx, target, point.version, in.Path, verify)
 		row := archivePathRow{Copy: point.Copy, Origin: point.Origin, Time: point.Time, ArchivePath: result, Change: "first"}
 		if e != nil {
 			row.Change = "unavailable"
+			fileFailure = verify && e == backup.ErrReplicaFileRead
 		}
 		v.Items = append(v.Items, row)
 		if ctx.Err() != nil {
@@ -88,10 +91,13 @@ func (c *Console) archivePathRequest(r *http.Request, s session, id string, in a
 	if !ok || current.CSRF != s.CSRF {
 		return nil, problem("会话已变化")
 	}
-	for _, point := range append(points, p) {
+	for i, point := range append(points, p) {
 		live, e := c.archivePlan(current, point.Copy, in.Target)
 		if e != nil || live.binding != point.binding {
 			return nil, problem("副本或授权已变化，请重新查询")
+		}
+		if i < len(v.Items) {
+			v.Items[i].WarningSince = live.WarningSince
 		}
 	}
 	if verify {
@@ -100,8 +106,20 @@ func (c *Console) archivePathRequest(r *http.Request, s session, id string, in a
 		if !row.Verified {
 			label = "副本单文件读回未通过"
 		}
-		if err = audit(c.db, s.Name, label+" · "+p.Pool, p.Origin); err != nil {
+		err = c.db.Transaction(func() error {
+			if fileFailure {
+				if e := c.raiseFileWarning(p); e != nil {
+					return e
+				}
+				label = "副本单文件数据读回失败，待整版复核"
+			}
+			return audit(c.db, s.Name, label+" · "+p.Pool, p.Origin)
+		})
+		if err != nil {
 			return nil, err
+		}
+		if fileFailure {
+			return nil, problem("文件数据读回失败，副本 #" + id + " 待整版复核，请联系管理员或备份运维")
 		}
 		if !row.Verified {
 			return nil, problem("文件读回未通过，请核对路径、文件类型、目标可用性和副本完整性")

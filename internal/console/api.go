@@ -93,7 +93,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/jobs/{id}/inspections/{op}", "POST /api/v1/replicas/{id}/inspections/{op}",
 		"POST /api/v1/jobs/{id}/drills/{op}",
 		"POST /api/v1/replicas/{id}/drills/{op}",
-		"GET /api/v1/incidents/{id}", "POST /api/v1/incidents/{id}/notes",
+		"GET /api/v1/incidents/{id}", "POST /api/v1/incidents/{id}/notes", "POST /api/v1/incidents/{id}/recheck",
 		"POST /api/v1/archive-points/{id}/previous", "POST /api/v1/archive-points/{id}/timeline", "POST /api/v1/archive-points/{id}/verify-file",
 		"GET /api/v1/archive-points/{id}/bases", "POST /api/v1/archive-points/{id}/compare", "POST /api/v1/archive-points/{id}/deleted",
 		"POST /api/v1/archive-points/{id}/explore", "POST /api/v1/archive-points/{id}/selection", "GET /api/v1/archive-restores/{id}",
@@ -300,6 +300,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 			case "POST /api/v1/jobs/{id}/drills/{op}", "POST /api/v1/replicas/{id}/drills/{op}":
 				out, e = c.drillAction(s, id, r.PathValue("op"), in.Drill, strings.HasPrefix(r.Pattern, "POST /api/v1/replicas/"))
 				after = c.notify
+			case "POST /api/v1/incidents/{id}/recheck":
+				e = c.recheckIncident(s, id, in.Token)
 			case "POST /api/v1/incidents/{id}/notes":
 				e = c.incidentNote(s, id, in)
 			case "POST /api/v1/diagnostics/{op}":

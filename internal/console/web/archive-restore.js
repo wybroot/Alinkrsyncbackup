@@ -173,7 +173,7 @@ async function archiveCommand(op,id=""){
     const result=await api(url+"/verify-file","POST",{Target:f.dest,Path:v.timeline.Path});
     if(!valid())return;
     if(!result.Verified||result.Origin!==item.Origin||result.Digest!==item.Digest)throw Error("读回结果与历史记录不符，请刷新");
-    item.Verified=true;
+    item.Verified=true;item.WarningSince=result.WarningSince;
    }catch(err){
     if(!valid())return;
     $("#detail").innerHTML=archiveTimelineHTML(v.timeline,v.pathRequest.before);
@@ -341,7 +341,7 @@ function archiveTimelineHTML(t,before,checking=-1){
    if(file)actions+=button("archive-check-file",r.Verified?"再次核对":"单文件读回",String(i));
    if(file||r.Item?.Kind==="dir")actions+=button("archive-path-preview","预览恢复",String(i));
   }
-  return [when(r.Time)+"<small>"+esc(r.Origin)+"</small>",esc(states[r.Change]),
+  return [when(r.Time)+"<small>"+esc(r.Origin)+"</small>"+readbackWarning(r.WarningSince),esc(states[r.Change]),
    r.Item?(file?size(r.Item.Bytes):r.Item.Kind==="dir"?"目录":"链接")+"<small>"+new Date(r.Item.Modified).toLocaleString("zh-CN")+"</small>":r.Change==="unavailable"?"未知":"不存在",
    (r.Verified?'<span class="tag succeeded">读回通过</span>':"")+(file?'<details><summary>SHA-256</summary><small>'+esc(r.Digest)+"</small></details>":"—"),actions||"—"];
  });

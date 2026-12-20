@@ -130,6 +130,7 @@ func (c *Console) incidentHistory(s session, q url.Values, result map[string]any
 }
 
 type incidentView struct {
+	Readback record `json:",omitempty"`
 	Incident record
 	Events   []record
 	Next     string
@@ -151,6 +152,12 @@ func (c *Console) incidentDetail(s session, id, before string) (incidentView, er
 		return v, problem("告警不存在，请刷新")
 	}
 	v.Incident = rows[0]
+	if strings.HasPrefix(v.Incident["kind"], "readback-") {
+		v.Readback, e = c.incidentCopy(s, id)
+		if e != nil {
+			return v, e
+		}
+	}
 	sql := "SELECT seq,at,actor,action,body FROM incident_events WHERE incident=?"
 	args := []string{id}
 	if before != "" {
