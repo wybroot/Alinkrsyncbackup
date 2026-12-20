@@ -330,10 +330,40 @@ async function main() {
     await page.getByRole("button",{name:"返回原复查报告"}).click();
     await action("archive-file-history",row(series[0])).waitFor();
     assert.equal(await row(series[0]).locator(".review-file").isChecked(),true);
+    // Only one of the three published directories has been reviewed so far.
+    await action("archive-dir-open").click();
+    await page.getByText("已通过 1 / 3 个目录",{exact:true}).waitFor();
+    assert.equal(await page.locator(".review-dir").count(),2);
+    await action("archive-dir-select").click();
+    assert.equal(await page.locator(".review-dir:checked").count(),2);
+    await action("archive-dir-clear").click();
+    assert.equal(await page.locator(".review-dir:checked").count(),0);
+    fs.unlinkSync(path.join(nextDir,series[1]));
+    await action("archive-dir-select").click();
+    await action("archive-dir-preview").click();
+    await page.getByText(/2 个目录 · 5 个文件 · 预计读取/).waitFor();
+    await action("archive-dir-apply").click();
+    await page.locator('[data-do="archive-dir-filter"][data-id="all"].primary').waitFor({timeout:90000});
+    await page.getByText("已通过 2 / 3 个目录",{exact:true}).waitFor();
+    const dirDownload=page.waitForEvent("download");
+    await action("archive-dir-export").click();
+    const dirs=JSON.parse(fs.readFileSync(await (await dirDownload).path(),"utf8"));
+    assert.equal(dirs.Review,exported.Run.id);
+    assert.equal(dirs.Filter,"all");
+    assert.equal(dirs.Counts.passed,2);
+    assert.equal(dirs.Counts.different,1);
+    assert.equal(dirs.Counts.pending,0);
+    assert.equal(dirs.Items.find(x=>x.id===nextBatch.id).status,"different");
+    assert.equal(dirs.Items.find(x=>x.id===selected.id).status,"passed");
+    await page.locator('[data-do="archive-dir-filter"][data-id="different"]').click();
+    await page.locator('[data-do="archive-dir-filter"][data-id="different"].primary').waitFor();
+    assert.equal(await action("archive-review-show",row(nextBatch.id)).count(),1);
+    await action("archive-review-show",row(nextBatch.id)).click();
+    await row(series[1]).getByText("缺失",{exact:true}).waitFor();
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ chromium: browser.version(), original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
-      exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", fileLocations: trace.Items.length, fileCheck: trace.Items[0].check, nextBatchFiles: 3, pending: complete.Pending,
+      exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", directoryReviews: dirs.Counts, fileLocations: trace.Items.length, fileCheck: trace.Items[0].check, nextBatchFiles: 3, pending: complete.Pending,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,
       stop: stopped.Run.state, retryAfterStop: child.state, otherFilesRestored: 0, pageErrors: errors.length }));
   } catch (error) {

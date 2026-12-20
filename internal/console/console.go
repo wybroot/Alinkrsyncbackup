@@ -22,6 +22,7 @@ type Console struct {
 	checkPreviews   map[string]checkPreview
 	checkCancels    map[string]context.CancelFunc
 	reviewCancels   map[string]context.CancelFunc
+	dirPreviews     map[string]directoryPreview
 	archivePreviews map[string]archivePreview
 	archiveRuns     map[string]*archiveRun
 	backfills       map[string]backfillPreview

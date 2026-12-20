@@ -31,6 +31,38 @@ function reviewCoverageHTML(c,pending,id,limit){
  '</div><p class="hint">进度按本报告关联的恢复和重试记录去重。下一批按当前筛选自动选择待恢复文件，与手动勾选分开。每批写入独立目录。</p>';
 }
 
+const directoryFilters={pending:"待复查",unchecked:"未复查",incomplete:"未完成",active:"复查中",different:"有差异或跳过",passed:"已通过",all:"全部目录"};
+
+function directoryHTML({Review,Filter,Counts,Items,Next},pages){
+ const filters=Object.entries(directoryFilters).map(([k,label])=>button("archive-dir-filter",label+" · "+esc(Counts[k]||0),k,k===Filter?"primary":"")).join("");
+ const rows=Items.map(r=>[
+  active(r)?"复查中":r.blocked?esc(r.blocked):'<label><input class="review-dir" type="checkbox" value="'+esc(r.id)+'"> 选择</label>',
+  esc(r.pool)+" → "+esc(r.destination)+"<small>archive-"+esc(r.id)+"</small>"+badge(r.published)+" "+when(r.ended),
+  esc(r.files)+" 个文件 · "+size(r.bytes),
+  r.review?badge(r.state)+" "+progress(r)+"<small>"+when(r.reviewed)+"</small>":"未复查",
+  button("archive-report","恢复详情",r.id)+(r.review?button("archive-review-show","复查详情",r.review):"")]);
+ const available=Items.some(r=>!active(r)&&!r.blocked);
+ return '<section id="archiveRestore"><h3>恢复目录验收</h3>'+
+  '<p>已通过 '+esc(Counts.passed||0)+" / "+esc(Counts.all||0)+' 个目录</p>'+
+  (Counts.all?'<progress aria-label="目录复查通过比例" value="'+esc(Counts.passed||0)+'" max="'+esc(Counts.all)+'"></progress>':"")+
+  '<p class="hint">统计本报告全部已发布目录，含重试。同一文件在不同目录分别检查。待复查包括未复查和未完成，差异请单独核对。</p>'+
+  '<div class="pager">'+button("archive-review-show","返回原复查报告",Review)+button("archive-dir-refresh","刷新验收进度")+"</div>"+
+  '<div class="pager">'+filters+"</div>"+
+  (available?'<div class="pager">'+button("archive-dir-select","选中本页可复查目录")+button("archive-dir-clear","清空选择")+button("archive-dir-preview","预览批量复查","","primary")+"</div>":"")+
+  table("已发布的恢复目录",["本页选择","位置与发布时间","原恢复范围","最近复查","详情"],rows,"此筛选下没有目录")+
+  '<div class="pager">'+(pages.length>1?button("archive-dir-prev","上一页"):"")+"第 "+pages.length+" 页"+
+  (Next?button("archive-dir-next","下一页"):"")+(rows.length?button("archive-dir-export","导出本页 JSON"):"")+"</div>"+
+  '<p class="hint">'+(Filter==="active"&&Counts.active?"每 3 秒刷新复查进度。":"每批最多 20 个目录。翻页、切换筛选或刷新会清空本页选择。")+"</p></section>";
+}
+
+function directoryPreviewHTML(p){
+ return '<section id="archiveRestore"><h3>确认批量复查</h3><p>'+p.Items.length+" 个目录 · "+esc(p.Files)+" 个文件 · 预计读取 "+size(p.Bytes)+"</p>"+
+  '<p class="hint">按各次恢复的原范围读取隔离目录，核对签名清单。保留现有文件。文件数和读取量按目录累计，预览 5 分钟内有效。</p>'+
+  table("本次复查范围",["隔离目录","文件数","预计读取","上次复查"],p.Items.map(r=>[
+   esc(r.pool)+" → "+esc(r.destination)+" / archive-"+esc(r.id),esc(r.files),size(r.bytes),r.review?badge(r.state):"未复查"]))+
+  '<div class="pager">'+button("archive-dir-refresh","返回目录列表")+button("archive-dir-apply","确认提交复查","","primary")+"</div></section>";
+}
+
 function reviewRepairsHTML(repairs){
  if(!repairs?.length)return "";
  return table("关联的最近 20 次恢复和重试",["提交时间","来源池 / 隔离目标","状态和进度","结果"],repairs.map(r=>[
@@ -118,7 +150,8 @@ function reviewHTML({Run:r,Result:x,Next,Stored,Truncated,Repairs,Coverage,FileS
   }
  }
  return '<section id="archiveRestore"><h3>隔离目录复查</h3><p>'+esc(r.pool)+" · "+esc(r.origin)+" → "+esc(r.destination)+" / archive-"+esc(r.run)+"</p>"+
-  "<p>"+when(r.created)+" · "+badge(r.state)+" "+progress(r)+"</p>"+body+reviewRepairsHTML(Repairs)+
+  "<p>"+when(r.created)+" · "+badge(r.state)+" "+progress(r)+"</p>"+body+
+  (Repairs?.length?button("archive-dir-open","恢复目录验收",r.id):"")+reviewRepairsHTML(Repairs)+
   '<div class="pager">'+button("archive-report","返回恢复详情",r.run)+
   (["running","queued"].includes(r.state)?button("archive-review-cancel","取消复查",r.id):"")+
   (!active(r)?button("archive-review-export","导出复查 JSON"):"")+"</div></section>";

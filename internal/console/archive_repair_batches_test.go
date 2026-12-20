@@ -176,11 +176,110 @@ func TestArchiveRepairBatches(t *testing.T) {
 	if got := history(idx, "?published=1"); len(got.Items) != 1 || got.Items[0]["id"] != child {
 		t.Fatal(got)
 	}
+	dirs := url + "/directories"
+	directories := func(query string) directoryPage {
+		t.Helper()
+		var out directoryPage
+		raw := a.call(t, "GET", dirs+query, "", 200)
+		if strings.Contains(raw, root) || strings.Contains(raw, "binding") {
+			t.Fatal("exposed internal location")
+		}
+		must(t, json.Unmarshal([]byte(raw), &out))
+		return out
+	}
+	other.call(t, "GET", dirs, "", 403)
+	a.call(t, "GET", dirs+"?filter=invalid", "", 403)
+	a.call(t, "GET", dirs+"?before=0", "", 403)
+	if d := directories(""); d.Filter != "pending" || d.Counts["unchecked"] != 2 || d.Counts["all"] != 2 || len(d.Items) != 2 || d.Items[0]["id"] != child || d.Items[1]["published"] != "partial" {
+		t.Fatal(d)
+	}
+	request := func(ids ...string) string {
+		b, e := json.Marshal(action{Origins: ids})
+		must(t, e)
+		return string(b)
+	}
+	prepare := func() directoryPreview {
+		t.Helper()
+		var p directoryPreview
+		must(t, json.Unmarshal([]byte(a.call(t, "POST", dirs+"/preview", request(run, child), 200)), &p))
+		if len(p.Items) != 2 || p.Files != 1005 || p.Bytes != 2010 || p.Token == "" || p.Review != key {
+			t.Fatal(p)
+		}
+		return p
+	}
+	for _, bad := range []string{"{}", request(child, child), request(id), request(run, failed), request(make([]string, 21)...)} {
+		a.call(t, "POST", dirs+"/preview", bad, 403)
+	}
+	other.call(t, "POST", dirs+"/preview", request(run), 403)
+	submit := func(user *client, p directoryPreview, status int) string {
+		t.Helper()
+		return user.call(t, "POST", dirs+"/apply", `{"Token":"`+p.Token+`"}`, status)
+	}
+	plan := prepare()
+	submit(another, plan, 403)
+	// Starting and then canceling a review of the second directory must
+	// invalidate the entire preview.
+	changed := a.post(t, "archive-restores/"+run+"/reviews", "{}")
+	a.call(t, "POST", dirs+"/preview", request(run), 403)
+	a.call(t, "POST", "restore-reviews/"+changed+"/cancel", "{}", 200)
+	submit(a, plan, 403)
+	if d := directories(""); d.Counts["pending"] != 2 || d.Counts["unchecked"] != 1 || d.Counts["incomplete"] != 1 {
+		t.Fatal(d)
+	}
+	plan = prepare()
+	original := c.destinations["safe"]
+	delete(c.destinations, "safe")
+	if directories("").Items[0]["blocked"] == "" {
+		t.Fatal("missing blocked reason")
+	}
+	submit(a, plan, 403)
+	c.destinations["safe"] = original
+	plan = prepare()
+	must(t, c.db.Exec(`CREATE TRIGGER fail_directory BEFORE INSERT ON restore_reviews WHEN NEW.run='`+run+`' BEGIN SELECT RAISE(ABORT,'second review failed'); END`))
+	submit(a, plan, 500)
+	must(t, c.db.Exec("DROP TRIGGER fail_directory"))
+	if d := directories(""); d.Counts["pending"] != 2 || d.Counts["active"] != 0 {
+		t.Fatal("batch did not roll back", d)
+	}
+	var started []record
+	must(t, json.Unmarshal([]byte(submit(a, plan, 200)), &started))
+	if len(started) != 2 || started[0]["run"] != child || started[1]["run"] != run {
+		t.Fatal(started)
+	}
+	submit(a, plan, 403)
+	if d := directories("?filter=active"); len(d.Items) != 2 || d.Counts["pending"] != 0 || d.Items[0]["review"] != started[0]["id"] {
+		t.Fatal(d)
+	}
 	for rid, n := range map[string]int{run: 1000, child: 5} {
 		files, e := os.ReadDir(filepath.Join(root, "archive-"+rid))
 		must(t, e)
 		if len(files) != n {
 			t.Fatal(len(files))
 		}
+	}
+	must(t, os.Remove(filepath.Join(root, "archive-"+child, name(1000))))
+	for range 2 {
+		did, e := c.reviewOne(t.Context())
+		must(t, e)
+		if !did {
+			t.Fatal("missing review")
+		}
+	}
+	if d := directories("?filter=different"); len(d.Items) != 1 || d.Items[0]["id"] != child || d.Counts["passed"] != 1 || d.Counts["active"] != 0 {
+		t.Fatal(d)
+	}
+	if d := directories(""); len(d.Items) != 0 || d.Counts["pending"] != 0 {
+		t.Fatal(d)
+	}
+	if got := history(idx, "?published=1"); got.Items[0]["check"] != "different" {
+		t.Fatal(got)
+	}
+	must(t, c.db.Exec("UPDATE replica_restores SET state='succeeded' WHERE id LIKE 'attempt-%'"))
+	d := directories("?filter=all")
+	if len(d.Items) != 20 || d.Next == "" || d.Counts["all"] != 22 {
+		t.Fatal(d)
+	}
+	if older := directories("?filter=all&before=" + d.Next); len(older.Items) != 2 || older.Items[0]["id"] != child || older.Next != "" {
+		t.Fatal(older)
 	}
 }

@@ -1143,6 +1143,26 @@ test("pending files and repair history distinguish partial publication from unfi
  assert.doesNotMatch(done,/预览下一批/);
  assert.equal(run("reviewCoverageHTML(null,false,'',1)"),"");
 });
+test("directory acceptance shows coverage, pending and blocked locations",()=>{
+ const {run}=consoleUI();
+ const html=run(`directoryHTML({Review:"k",Filter:"all",Counts:{all:23,passed:19,pending:3,active:1},Next:"9",Items:[
+  {id:"<x>",pool:"<vault>",destination:"safe",files:"1",bytes:"42",published:"partial"},
+  {id:"busy",review:"v",state:"running",phase:"复查条目 12% · 12/100"},
+  {id:"off",blocked:"<revoked>"}
+ ]},["","32"])`);
+ assert.equal(html.match(/class="review-dir"/g).length,1);
+ for(const label of ["待复查 · 3","已通过 19 / 23 个目录","上一页","下一页","&lt;vault&gt;","&lt;revoked&gt;","复查条目 12%","导出本页 JSON"])assert.ok(html.includes(label),label);
+ assert.doesNotMatch(html,/<vault>|<x>|<revoked>/);
+ const empty=run(`directoryHTML({Review:"k",Filter:"pending",Counts:{},Items:[]},[""])`);
+ assert.doesNotMatch(empty,/预览批量复查|导出本页|<progress/);
+});
+test("directory preview displays read estimates and excludes the submission token",()=>{
+ const {run}=consoleUI();
+ const html=run(`directoryPreviewHTML({Token:"private-token",Bytes:300,Files:5,Items:[{id:"a",pool:"<pool>",destination:"<d>"},{id:"b"}]})`);
+ assert.match(html,/2 个目录 · 5 个文件/);
+ assert.match(html,/确认提交复查/);
+ assert.doesNotMatch(html,/private-token|<pool>|<d>/);
+});
 test("file locations separate publication, review status and retry history",()=>{
  const {run}=consoleUI();
  const html=run(`repairFileHTML({Path:"<dir>/a",Review:"r",Next:"77",Items:[

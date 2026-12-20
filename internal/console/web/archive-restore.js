@@ -95,6 +95,13 @@ async function archiveRetryPreview(report,copy,dest){
  return plan;
 }
 
+function downloadArchiveJSON(report,name){
+ const a=document.createElement("a");
+ a.download=name+".json";
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:"application/json"}));
+ a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+}
+
 async function archiveCommand(op,id=""){
  if(!["admin","restorer"].includes(data?.me.Role))return;
  if(page!=="versions"&&archiveView?.incidentPage!==page)return;
@@ -114,6 +121,11 @@ async function archiveCommand(op,id=""){
  if(op==="archive-check-apply"&&(!v.check||!confirm("确认读回 "+v.check.Items.length+" 个文件并核对 SHA-256？")))return;
  if(op==="archive-check-review"&&!confirm("确认安排整版复核？系统会读取该副本的全部数据。"))return;
  if(op==="archive-check-cancel"&&!confirm("停止本次读回并保留已完成的明细？"))return;
+ if(op==="archive-dir-export"){
+  const {data:report,pages}=v.directories;
+  downloadArchiveJSON({...report,Page:pages.length},"restore-directories-"+report.Review+"-"+report.Filter+"-p"+pages.length);
+  return;
+ }
  clearTimeout(v.timer);
  const seq=++v.seq;
  const current=()=>archiveView===v&&seq===v.seq&&v.csrf===data?.me.CSRF&&(page==="versions"||page===v.incidentPage);
@@ -226,6 +238,49 @@ async function archiveCommand(op,id=""){
   if(apply){v.check=null;v.checkCursor=""}
   $("#detail").innerHTML="<p>"+(apply?"批量读回已入队":"已请求取消")+"</p>"+button("archive-check-history","查看记录");
   return archiveCommand("archive-check-report",apply?result.id:id);
+ }else if(["archive-dir-open","archive-dir-filter","archive-dir-next","archive-dir-prev","archive-dir-refresh"].includes(op)){
+  const first=op==="archive-dir-open",prev=v.directories;
+  const key=first?id:prev.data.Review;
+  const filter=first?"pending":op==="archive-dir-filter"?id:prev.data.Filter;
+  const pages=first||op==="archive-dir-filter"?[""]:[...prev.pages];
+  if(op==="archive-dir-next"&&prev.data.Next)pages.push(prev.data.Next);
+  if(op==="archive-dir-prev"&&pages.length>1)pages.pop();
+  const params=new URLSearchParams({filter,before:pages.at(-1)});
+  const result=await api("restore-reviews/"+encodeURIComponent(key)+"/directories?"+params);
+  if(!valid())return;
+  if(result.Review!==key||result.Filter!==filter)throw Error("目录列表已变化，请重新打开");
+  if(filter==="active"&&!result.Counts.active&&v.directories?.submitted){
+   v.directories.submitted=false;
+   return archiveCommand("archive-dir-filter","all");
+  }
+  v.directories={data:result,pages,submitted:filter==="active"&&prev?.submitted};
+  html=directoryHTML(result,pages);
+  watch=filter==="active"&&result.Counts.active>0;
+  if(watch)op="archive-dir-refresh";
+ }else if(op==="archive-dir-select"||op==="archive-dir-clear"){
+  for(const input of document.querySelectorAll("#archiveRestore .review-dir"))input.checked=op==="archive-dir-select";
+  return;
+ }else if(op==="archive-dir-preview"){
+  const dirs=v.directories.data;
+  const ids=Array.from(document.querySelectorAll("#archiveRestore .review-dir:checked"),x=>x.value);
+  if(!ids.length||ids.length>20)throw Error("请选择 1 至 20 个目录");
+  const plan=await api("restore-reviews/"+encodeURIComponent(dirs.Review)+"/directories/preview","POST",{Origins:ids});
+  if(!valid())return;
+  if(plan.Review!==dirs.Review||!plan.Token||plan.Items.length!==ids.length||plan.Items.some((r,i)=>r.id!==ids[i]))throw Error("目录范围已变化，请刷新");
+  v.directories.plan=plan;html=directoryPreviewHTML(plan);
+ }else if(op==="archive-dir-apply"){
+  const plan=v.directories.plan;
+  if(!plan)throw Error("请先预览复查范围");
+  v.writing=true;
+  let started;
+  try{
+   started=await api("restore-reviews/"+encodeURIComponent(plan.Review)+"/directories/apply","POST",{Token:plan.Token});
+  }finally{v.writing=false}
+  if(!valid())return;
+  delete v.directories.plan;
+  v.directories.submitted=true;
+  $("#detail").innerHTML="<p>已提交 "+started.length+" 个目录复查任务</p>"+button("archive-dir-filter","查看复查进度","active");
+  return archiveCommand("archive-dir-filter","active");
  }else if(["archive-file-history","archive-file-next","archive-file-prev","archive-file-toggle","archive-file-refresh"].includes(op)){
   const first=op==="archive-file-history",prev=v.fileHistory;
   const item=first?v.review.Result.Issues.find(i=>i.Recoverable&&String(i.Index)===String(id)):prev.data;
@@ -337,10 +392,7 @@ async function archiveCommand(op,id=""){
  }else if(["archive-export","archive-check-export","archive-file-export"].includes(op)){
   const check=op==="archive-check-export",file=op==="archive-file-export";
   const report=file?{...v.fileHistory.data,Page:v.fileHistory.pages.length}:check?v.checked:v.report;
-  const a=document.createElement("a");
-  a.download=file?"restore-file-"+report.Review+"-"+report.Index+"-p"+report.Page+".json":(check?"archive-check-":"archive-restore-")+report.Run.id+".json";
-  a.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:"application/json"}));
-  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+  downloadArchiveJSON(report,file?"restore-file-"+report.Review+"-"+report.Index+"-p"+report.Page:(check?"archive-check-":"archive-restore-")+report.Run.id);
   return;
  }else if(op==="archive-bases"||op==="archive-morebases"){
   const copy=op==="archive-bases"?id:v.bases.Current.Copy;

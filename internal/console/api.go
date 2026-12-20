@@ -103,7 +103,8 @@ func (c *Console) Handler() http.Handler {
 		"GET /api/v1/archive-points", "POST /api/v1/archive-points/{id}/preview", "POST /api/v1/archive-points/{id}/apply",
 		"POST /api/v1/archive-points/{id}/check-preview", "POST /api/v1/archive-points/{id}/check-apply",
 		"POST /api/v1/archive-checks/{id}/retry-preview", "GET /api/v1/archive-checks", "GET /api/v1/archive-checks/{id}", "POST /api/v1/archive-checks/{id}/cancel",
-		"POST /api/v1/archive-restores/{id}/retry-preview", "POST /api/v1/archive-restores/{id}/reviews", "POST /api/v1/restore-reviews/{id}/next-preview", "POST /api/v1/restore-reviews/{id}/repair-preview", "GET /api/v1/restore-reviews/{id}", "GET /api/v1/restore-reviews/{id}/export", "GET /api/v1/restore-reviews/{id}/selection", "GET /api/v1/restore-reviews/{id}/files/{index}", "POST /api/v1/restore-reviews/{id}/cancel",
+		"POST /api/v1/archive-restores/{id}/retry-preview", "POST /api/v1/archive-restores/{id}/reviews", "POST /api/v1/restore-reviews/{id}/next-preview", "POST /api/v1/restore-reviews/{id}/repair-preview", "GET /api/v1/restore-reviews/{id}", "GET /api/v1/restore-reviews/{id}/export", "GET /api/v1/restore-reviews/{id}/selection", "GET /api/v1/restore-reviews/{id}/files/{index}",
+		"GET /api/v1/restore-reviews/{id}/directories", "POST /api/v1/restore-reviews/{id}/directories/preview", "POST /api/v1/restore-reviews/{id}/directories/apply", "POST /api/v1/restore-reviews/{id}/cancel",
 		"GET /api/v1/archive-restores", "POST /api/v1/archive-restores/{id}/cancel", "POST /api/v1/archive-restores/{id}/stop",
 		"GET /api/v1/replicas/{id}/coverage", "POST /api/v1/replicas/{id}/backfills/preview", "POST /api/v1/replicas/{id}/backfills/apply",
 		"GET /api/v1/replicas/{id}/backfills", "GET /api/v1/backfills/{id}", "POST /api/v1/backfills/{id}/retry",
@@ -189,6 +190,10 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		out, err = c.archiveFiles(r, s, id, in)
 	case "GET /api/v1/restore-reviews/{id}":
 		out, err = c.reviewPage(s, id, r.URL.Query())
+	case "GET /api/v1/restore-reviews/{id}/directories":
+		out, err = c.repairDirectories(s, id, r.URL.Query())
+	case "POST /api/v1/restore-reviews/{id}/directories/preview":
+		out, err = c.previewDirectoryReviews(s, id, in.Origins)
 	case "GET /api/v1/restore-reviews/{id}/files/{index}":
 		out, err = c.repairFileHistory(s, id, r.PathValue("index"), r.URL.Query())
 	case "GET /api/v1/restore-reviews/{id}/selection":
@@ -364,6 +369,9 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 				after = func() { delete(c.archivePreviews, s.CSRF) }
 			case "POST /api/v1/archive-restores/{id}/reviews":
 				out, e = c.startReview(s, id)
+			case "POST /api/v1/restore-reviews/{id}/directories/apply":
+				out, e = c.applyDirectoryReviews(s, id, in.Token)
+				after = func() { delete(c.dirPreviews, s.CSRF); c.notify() }
 			case "POST /api/v1/restore-reviews/{id}/cancel":
 				after, e = c.cancelReview(s, id)
 			case "POST /api/v1/archive-restores/{id}/stop":
