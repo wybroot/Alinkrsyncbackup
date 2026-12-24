@@ -122,7 +122,7 @@ func (c *Console) login(w http.ResponseWriter, r *http.Request) {
 	valid := subtle.ConstantTimeCompare([]byte(hash(in.Password, row[2])), []byte(row[3])) == 1
 	c.mu.Lock()
 	if !valid {
-		err = audit(c.db, in.Name, "登录失败", "")
+		err = auditResult(c.db, in.Name, "登录失败", "", "failed")
 		c.mu.Unlock()
 		if err != nil {
 			internal(w, err)
@@ -144,7 +144,7 @@ func (c *Console) login(w http.ResponseWriter, r *http.Request) {
 	}
 	sid := token()
 	s := session{Name: in.Name, Role: row[0], Scope: row[1], CSRF: token(), revision: row[4], ref: token(), expiry: t.Add(sessionLife)}
-	err = audit(c.db, s.Name, "登录", "")
+	err = auditResult(c.db, s.Name, "登录", "", "succeeded")
 	if err == nil {
 		delete(c.attempts, ip)
 		if old, e := r.Cookie(cookieName); e == nil {

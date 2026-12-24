@@ -162,6 +162,9 @@ func openDB(state string) (*catalog.DB, error) {
 				return err
 			}
 		}
+		if err := auditSchema(db); err != nil {
+			return err
+		}
 		if err := freshnessSchema(db); err != nil {
 			return err
 		}

@@ -25,7 +25,7 @@ func (c *Console) finish(id, state, msg string) error {
 	if err := c.event(id, msg); err != nil {
 		return err
 	}
-	return audit(c.db, "@worker", state, id)
+	return auditResult(c.db, "@worker", state, id, state)
 }
 
 // Caller holds mu and a short control transaction.

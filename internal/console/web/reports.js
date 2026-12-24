@@ -65,6 +65,9 @@ function reportCSV(r){
  add("合计",r.Total);
  for(const j of r.Jobs)add("任务",j);
  for(const day of r.Daily)add("日期",day);
+ return csvDocument(rows);
+}
+function csvDocument(rows){
  const cell=value=>{
   let text=String(value);
   if(/^\s*[=+\-@]|^[\t\r\n]/.test(text))text="'"+text;

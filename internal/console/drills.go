@@ -120,7 +120,7 @@ func (c *Console) finishDrill(id, job, target, state, msg string, elapsed int64,
 	if err = backup.Alarm(c.db, job, kind, alarm); err != nil {
 		return err
 	}
-	return audit(c.db, "@worker", "恢复演练 "+msg, id)
+	return auditResult(c.db, "@worker", "恢复演练 "+msg, id, state)
 }
 
 func (c *Console) recoverDrills() error {

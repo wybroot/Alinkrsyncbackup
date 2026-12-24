@@ -83,7 +83,7 @@ func (c *Console) inspectPrimary(ctx context.Context, at time.Time) error {
 		if e := c.finishInspection(id, state, msg); e != nil {
 			return e
 		}
-		return audit(c.db, "@worker", msg, r[0])
+		return auditResult(c.db, "@worker", msg, r[0], state)
 	})
 	if err != nil {
 		return err

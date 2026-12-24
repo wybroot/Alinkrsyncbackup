@@ -167,7 +167,7 @@ func (c *Console) reviewOne(parent context.Context) (bool, error) {
 			if e := c.db.Exec("UPDATE restore_reviews SET state=?,phase=?,body=?,ended=unixepoch() WHERE id=?", state, phase, body, key); e != nil {
 				return e
 			}
-			return audit(c.db, actor, "隔离目录复查 "+key+" · "+phase, row[4])
+			return auditResult(c.db, actor, "隔离目录复查 "+key+" · "+phase, row[4], state)
 		})
 	}
 	p, err := authorize()

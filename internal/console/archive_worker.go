@@ -76,7 +76,7 @@ func (c *Console) finishArchive(row []string, result backup.ArchiveResult, runEr
 		if err := c.saveArchiveResult(row[0], result, runErr); err != nil {
 			return err
 		}
-		return audit(c.db, row[2], "副本隔离恢复 "+row[0]+" · "+msg, row[6])
+		return auditResult(c.db, row[2], "副本隔离恢复 "+row[0]+" · "+msg, row[6], state)
 	})
 }
 

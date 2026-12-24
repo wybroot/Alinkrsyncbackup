@@ -377,8 +377,24 @@ async function main() {
     assert.equal(await action("archive-review-show",row(nextBatch.id)).count(),1);
     await action("archive-review-show",row(nextBatch.id)).click();
     await row(series[1]).getByText("缺失",{exact:true}).waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator('nav [data-id="audit"]').click();
+    await action("audit-next").click();
+    await action("audit-prev").click();
+    await page.locator('#auditForm [name="action"]').fill("修改主池与采集规则");
+    await page.locator("#auditForm button.primary").click();
+    await page.locator("#body tbody tr").getByText("修改主池与采集规则",{exact:true}).waitFor();
+    assert.equal(await page.locator("#body tbody tr").count(),1);
+    for (const fmt of ["json","csv"]){
+      const fileReady=page.waitForEvent("download");
+      await action("audit-"+fmt).click();
+      const text=fs.readFileSync(await (await fileReady).path(),"utf8");
+      assert.ok(text.includes(job.id));
+      if(fmt==="json") assert.equal(JSON.parse(text).length,1);
+      else assert.equal(text.trim().split("\n").length,2);
+    }
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", exclusionChecked: true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
+    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", exclusionChecked: true, auditExports: ["csv","json"], original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
       exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", directoryReviews: dirs.Counts, fileLocations: trace.Items.length, fileCheck: trace.Items[0].check, nextBatchFiles: 3, pending: complete.Pending,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,

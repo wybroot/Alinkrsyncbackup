@@ -115,7 +115,7 @@ func (c *Console) Handler() http.Handler {
 		"PUT /api/v1/jobs/{id}/freshness", "PUT /api/v1/jobs/{id}/flow", "PUT /api/v1/jobs/{id}/options", "POST /api/v1/jobs/preview", "POST /api/v1/jobs/sample", "PUT /api/v1/jobs/{id}/notifications",
 		"POST /api/v1/targets/{id}/probe", "POST /api/v1/jobs/{id}/replicas", "POST /api/v1/copies/{id}/{op}", "POST /api/v1/replicas/{id}/{op}",
 		"POST /api/v1/jobs/{id}/retention", "POST /api/v1/versions/{id}/{op}",
-		"GET /api/v1/me", "GET /api/v1/dashboard", "GET /api/v1/runs/{id}/events",
+		"POST /api/v1/audit/export", "GET /api/v1/me", "GET /api/v1/dashboard", "GET /api/v1/runs/{id}/events",
 		"DELETE /api/v1/sessions/current", "POST /api/v1/hosts", "POST /api/v1/hosts/{id}/probe",
 		"POST /api/v1/jobs", "PUT /api/v1/jobs/{id}", "POST /api/v1/jobs/{id}/runs", "POST /api/v1/runs/{id}/cancel",
 	} {
@@ -298,6 +298,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		delete(c.sessions, ck.Value)
 		http.SetCookie(w, cookie(r, "", -1))
 		err = audit(c.db, s.Name, "退出", "")
+	case "POST /api/v1/audit/export":
+		out, err = c.exportAudit(s, r.URL.Query())
 	case "GET /api/v1/dashboard":
 		out, err = c.dashboard(s, r.URL.Query())
 	case "POST /api/v1/jobs/sample":
@@ -433,7 +435,7 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		send(w, out)
 	case errors.As(err, &bad):
 		fail(w, 403, bad.Error())
-	case errors.Is(err, errDiagnosticID), errors.Is(err, errIncidentFilter), errors.Is(err, errReportFilter), errors.Is(err, errPlan), errors.Is(err, errFilter), errors.Is(err, errLogFilter), errors.Is(err, errDrillPlan):
+	case errors.Is(err, errAuditFilter), errors.Is(err, errDiagnosticID), errors.Is(err, errIncidentFilter), errors.Is(err, errReportFilter), errors.Is(err, errPlan), errors.Is(err, errFilter), errors.Is(err, errLogFilter), errors.Is(err, errDrillPlan):
 		fail(w, 400, err.Error())
 	case errors.Is(err, backup.ErrPolicy):
 		fail(w, 409, err.Error())
@@ -751,7 +753,6 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 	 SELECT job,'integrity',count(*)||' 个版本疑似损坏，已冻结清理',max(checked)
 	 FROM snapshots JOIN protection USING(id) JOIN runs USING(id) WHERE status='suspect' GROUP BY job
 	 ) a LEFT JOIN plans p ON p.id=a.job`+filter+" AND (?='admin' OR a.kind NOT LIKE 'diagnostic-%') ORDER BY a.at DESC", s.Scope, s.Scope, s.Role)
-	all := "0"
 	if s.Role == "admin" {
 		types := map[string]string{}
 		for id, r := range c.channels {
@@ -767,13 +768,13 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 		FROM outbox o LEFT JOIN notice_followups f ON f.id=o.id LEFT JOIN incidents i ON i.id=o.incident LEFT JOIN plans p ON p.id=i.job
 		ORDER BY o.state='failed' DESC,o.rowid DESC LIMIT 200`)
 	}
-	if s.Role == "admin" || s.Role == "auditor" {
-		all = "1"
+	if err == nil {
+		if q.Get("audit") == "1" {
+			result["audit"], result["nextAudit"], err = c.auditPage(s, q, 25)
+		} else {
+			result["audit"], _, err = c.auditPage(s, nil, 100)
+		}
 	}
-	get("audit", "at actor action target", `SELECT at,actor,action,target FROM (
-	  SELECT at,actor,action,target FROM activity UNION ALL
-	  SELECT unixepoch(at),'@worker','已按保留策略清理',version FROM audit WHERE action='expire'
-	 ) WHERE ?='1' OR actor=? ORDER BY at DESC LIMIT 100`, all, s.Name)
 	if err == nil && s.Role != "restorer" {
 		err = c.copyView(s, result, q.Get("copyJob"))
 	}

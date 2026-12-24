@@ -333,7 +333,7 @@ func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 		if e := c.db.Exec("UPDATE deliveries SET request=?,state=?,phase=?,result=? WHERE id=?", string(raw), report.State, report.Error, string(payload), q.ID); e != nil {
 			return e
 		}
-		return audit(c.db, s.Name, "恢复 "+q.Operation+" "+report.State, q.ID+" "+q.Version)
+		return auditResult(c.db, s.Name, "恢复 "+q.Operation+" "+report.State, q.ID+" "+q.Version, report.State)
 	})
 	c.mu.Unlock()
 	if sent {

@@ -201,7 +201,7 @@ func (c *Console) confirmPassword(s session, password string) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !valid {
-		return false, audit(c.db, s.Name, "账号操作验证失败", "")
+		return false, auditResult(c.db, s.Name, "账号操作验证失败", "", "failed")
 	}
 	delete(c.attempts, key)
 	return true, nil

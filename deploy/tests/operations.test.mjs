@@ -17,6 +17,17 @@ function consoleUI(){
  trend:[{at:"1999999",poolTotal:"100",poolFree:"5",controlTotal:"0",controlFree:"0"}],config:{version:"preview"},controlBackup:[]}}`);
  return {run,html:()=>element("#body").innerHTML,nav:()=>element("nav").innerHTML};
 }
+test("audit filters, escaped content and spreadsheet formula protection",()=>{
+ const {run,html}=consoleUI();
+ run('page="audit";data.audit=[{at:"500",actor:"@worker",action:"<img>",target:" =1",outcome:"failed"}];data.nextAudit="500.1.11";render()');
+ assert.match(html(),/失败/);
+ assert.match(html(),/下一页/);
+ assert.doesNotMatch(html(),/<img>/);
+ const csv=run("auditCSV(data.audit)");
+ assert.ok(csv.includes("'@worker")&&csv.includes("' =1"));
+ run('auditQuery="outcome=failed";auditCursors.push(data.nextAudit)');
+ assert.match(run("historyPath()"),/outcome=failed&audit=1&before=500.1.11/);
+});
 test("drill scheduling, reports and role boundaries",()=>{
  const {run,html,nav}=consoleUI();
  run('page="drills";data.drillPlans=[{job:"first",days:"0",mib:"256",samples:"5"}];data.drills=[{id:"a1",job:"first",name:"<demo>",actor:"admin",state:"succeeded",report:JSON.stringify({Selected:3,Restored:3,Bytes:10}),ended:"11",elapsed:"65"}];render()');

@@ -51,7 +51,59 @@ const table=(title,heads,rows,empty="暂无记录")=>`<article class="panel"><di
 let data,page="home",timer,notice,logID="",generation=0;
 let historyQuery="",historyCursors=[""],focusList="";
 let eventQuery="",eventCursors=[""];
+let auditQuery="",auditCursors=[""];
+const auditLabels={recorded:"已记录",succeeded:"成功",failed:"失败",partial:"部分完成",canceled:"已取消"};
+function auditFilters(area){
+ area.hidden=false;
+ if(area.firstChild&&area.dataset.mode==="audit")return;
+ area.dataset.mode="audit";
+ area.innerHTML=`<form id="auditForm" class="filters">
+ <label>账号<input name="actor" maxlength="64" placeholder="完整账号或 @worker"></label>
+ <label>操作<input name="action" maxlength="64" placeholder="含关键字"></label>
+ <label>对象标识<input name="target" maxlength="64" placeholder="含关键字"></label>
+ <label>结果<select name="outcome"><option value="">全部结果</option>${Object.entries(auditLabels).map(([k,v])=>'<option value="'+k+'">'+v+'</option>').join("")}</select></label>
+ <label>日期从<input type="date" name="start"></label><label>至（含当天）<input type="date" name="end"></label>
+ <div><button class="primary">查询</button> <button type="button" data-do="audit-reset">重置</button></div></form>`;
+ const form=$("#auditForm");
+ for(const [k,v] of new URLSearchParams(auditQuery))if(form.elements.namedItem(k))form.elements.namedItem(k).value=v;
+ form.onsubmit=e=>{
+  e.preventDefault();
+  const q=new URLSearchParams(new FormData(form)),a=q.get("start"),b=q.get("end");
+  if(a&&b&&a>b)return toast("开始日期不能晚于结束日期");
+  if(a)q.set("from",Date.parse(a+"T00:00:00")/1000);
+  if(b){const end=new Date(b+"T00:00:00");end.setDate(end.getDate()+1);q.set("until",end.getTime()/1000)}
+  auditQuery=q.toString();auditCursors=[""];refreshHistory();
+ };
+}
+function auditTable(){
+ const note=["admin","auditor"].includes(data.me.Role)?"全部账号":"仅当前账号";
+ return '<p class="hint">'+note+' · 已记录表示操作已登记，执行结果请查看后续记录。导出按上次查询条件重新读取，最多 5000 条。</p>'+
+ button("audit-csv","导出 CSV")+" "+button("audit-json","导出 JSON")+
+ table("操作审计",["时间","账号","操作","对象标识","结果"],(data.audit||[]).map(a=>[when(a.at),esc(a.actor),esc(a.action),esc(a.target),auditLabels[a.outcome]||"已记录"]),"没有匹配的操作记录")+
+ (auditCursors.length>1?button("audit-prev","上一页"):"")+" 第 "+auditCursors.length+" 页 "+(data.nextAudit?button("audit-next","下一页"):"");
+}
+function auditCSV(items){
+ return csvDocument([["时间（UTC）","账号","操作","对象标识","结果"],...items.map(a=>[new Date(Number(a.at)*1000).toISOString(),a.actor,a.action,a.target,auditLabels[a.outcome]||"已记录"])]);
+}
+async function auditCommand(op){
+ if(op==="audit-csv"||op==="audit-json"){
+  const current=generation;
+  const rows=await api("audit/export?"+auditQuery,"POST",{});
+  if(page!=="audit"||generation!==current)return;
+  if(op==="audit-json")return downloadArchiveJSON(rows,"audit");
+  const a=document.createElement("a");
+  a.download="audit.csv";a.href=URL.createObjectURL(new Blob([auditCSV(rows)],{type:"text/csv;charset=utf-8"}));
+  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);return;
+ }
+ if(op==="audit-reset"){auditQuery="";auditCursors=[""];$("#filters").replaceChildren();versionFilters()}
+ if(op==="audit-prev"&&auditCursors.length>1)auditCursors.pop();
+ if(op==="audit-next"&&data.nextAudit)auditCursors.push(data.nextAudit);
+ await refreshHistory();
+}
 function historyPath(){
+ if(page==="audit"){
+  const q=new URLSearchParams(auditQuery);q.set("audit","1");q.set("before",auditCursors.at(-1));return "dashboard?"+q;
+ }
  if(page==="incidents"){
   const params=new URLSearchParams(incidentQuery);params.set("incidents","1");params.set("before",incidentCursors.at(-1));return "dashboard?"+params;
  }
@@ -78,6 +130,7 @@ function historyPath(){
 }
 function versionFilters(){
  const area=$("#filters");
+ if(page==="audit")return auditFilters(area);
  const logs=page==="events",incidents=page==="incidents";
  area.hidden=page!=="versions"&&!logs&&!incidents;
  if(area.hidden){area.replaceChildren();return}
@@ -120,6 +173,7 @@ function signedOut(){
  incidentQuery="";incidentCursors=[""];
  riskFilter=riskLevel="";riskPage=0;
  eventQuery="";eventCursors=[""];
+ auditQuery="";auditCursors=[""];
  historyQuery="";historyCursors=[""];focusList="";$("#filters").replaceChildren();
  generation++;clearTimeout(timer);inspectionJob="";reportQuery="";data=null;page="home";dialog.close();
  $("#body").replaceChildren();$("#detail").replaceChildren();$("#app").hidden=true;$("#signin").hidden=false;
@@ -227,7 +281,7 @@ function render(){
   ]));break;
  case "pool":html=table("本机存储池",["仓库标识","可用空间","发布检查"],[[esc(data.repo),size(data.free),"签名清单 · 全量读回校验"]])+capacityTable(data.capacity,data.primaryCapacity)+
   (admin?targetTable(targets):"");break;
- case "audit":html=table("最近操作",["时间","账号","操作","对象标识"],data.audit.map(a=>[when(a.at),esc(a.actor),esc(a.action),esc(a.target)]));break;
+ case "audit":html=auditTable();break;
  }
  if(single&&["jobs","copies","drills"].includes(page))html='<div class="title"><b>当前任务 · '+esc(jobs.find(j=>j.id===single)?.name||"无权查看")+'</b><div>'+button("page","显示全部",page)+" "+button("page","返回风险中心","risks")+"</div></div>"+html;
  if($("#body").innerHTML!==html)$("#body").innerHTML=html;
@@ -265,12 +319,12 @@ async function refresh(){
  }catch(e){
   if(current!==generation)return;
   $("#sync").className="bad";
-  $("#sync").textContent=(page==="events"||page==="reports"?"查询失败，请重新查询。":"刷新失败，正在重连。")+e.message;
+  $("#sync").textContent=(page==="audit"||page==="events"||page==="reports"?"查询失败，请重新查询。":"刷新失败，正在重连。")+e.message;
   $("#error").textContent=e.message;
  }finally{
   if(current===generation){
    const busy=data?.diagnostics?.Progress?.Running||data?.runs?.some(active)||data?.copies?.some(active)||data?.deliveries?.some(active)||data?.drills?.some(active)||data?.inspections?.some(active);
-   if(page==="events"||page==="reports")timer=setTimeout(()=>checkEventSession(current),5000);
+   if(page==="audit"||page==="events"||page==="reports")timer=setTimeout(()=>checkEventSession(current),5000);
    else timer=setTimeout(refresh,busy&&page!=="operations"?1000:5000);
   }
  }
@@ -443,10 +497,11 @@ document.addEventListener("click",async e=>{
    page=op==="history"?"versions":focusList==="active"?"runs":focusList==="unprotected"?"jobs":id;
    if(op==="history"){historyQuery=new URLSearchParams({job:id}).toString();historyCursors=[""];$("#filters").replaceChildren()}
    if(op==="eventJob"){page="events";eventQuery=new URLSearchParams({job:id}).toString();eventCursors=[""];$("#filters").replaceChildren()}
-   if(page==="versions"||page==="events"||page==="incidents"){versionFilters();await refreshHistory()}
+   if(page==="audit"||page==="versions"||page==="events"||page==="incidents"){versionFilters();await refreshHistory()}
    else{render();await refresh()}
    return;
   }
+  if(page==="audit"&&op.startsWith("audit-")){await auditCommand(op);return}
   if(page==="events"&&["clearFilters","prevEvents","nextEvents"].includes(op)){
    if(op==="clearFilters"){eventQuery="";eventCursors=[""];$("#filters").replaceChildren();versionFilters()}
    if(op==="prevEvents"&&eventCursors.length>1)eventCursors.pop();

@@ -29,7 +29,7 @@ func (c *Console) finishCheck(row []string, state, msg string) error {
 		if err := c.db.Exec("UPDATE archive_checks SET state=?,phase=?,ended=unixepoch() WHERE id=?", state, msg, row[0]); err != nil {
 			return err
 		}
-		return audit(c.db, row[2], "副本批量读回 "+row[0]+" · "+msg, row[6])
+		return auditResult(c.db, row[2], "副本批量读回 "+row[0]+" · "+msg, row[6], state)
 	})
 }
 

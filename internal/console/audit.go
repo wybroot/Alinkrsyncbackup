@@ -1,0 +1,158 @@
+package console
+
+import (
+	"alinkbackup/internal/catalog"
+	"errors"
+	"net/url"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+var errAuditFilter = errors.New("审计查询条件、日期或翻页位置无效")
+
+func auditSchema(db *catalog.DB) error {
+	cols, err := db.Query("PRAGMA table_info(activity)")
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, row := range cols {
+		if row[1] == "outcome" {
+			found = true
+		}
+	}
+	if !found {
+		if err = db.Exec("ALTER TABLE activity ADD COLUMN outcome TEXT NOT NULL DEFAULT 'recorded'"); err != nil {
+			return err
+		}
+		// Old submissions do not imply success. Only classify explicit results.
+		if err = db.Exec(`UPDATE activity SET outcome=CASE WHEN action='登录' THEN 'succeeded'
+   WHEN action IN ('登录失败','账号操作验证失败') THEN 'failed'
+   WHEN actor='@worker' AND action IN ('failed','succeeded','canceled') THEN action ELSE 'recorded' END`); err != nil {
+			return err
+		}
+	}
+	if err = db.Exec("CREATE INDEX IF NOT EXISTS activity_time ON activity(at DESC,seq DESC)"); err != nil {
+		return err
+	}
+	return db.Exec("CREATE INDEX IF NOT EXISTS activity_actor_time ON activity(actor,at DESC,seq DESC)")
+}
+
+func auditResult(db *catalog.DB, actor, action, target, state string) error {
+	switch state {
+	case "failed", "succeeded", "partial", "canceled":
+	case "stopped":
+		state = "canceled"
+	case "interrupted":
+		state = "failed"
+	default:
+		state = "recorded"
+	}
+	return db.Exec("INSERT INTO activity(at,actor,action,target,outcome) VALUES(unixepoch(),?,?,?,?)", actor, action, target, state)
+}
+
+// Scope is enforced for every page, including exports. Never expose arbitrary
+// diagnostic text in audit.result from the storage engine.
+func (c *Console) auditPage(s session, q url.Values, limit int) ([]record, string, error) {
+	sql := `SELECT at,actor,action,target,outcome,source,seq FROM (
+ SELECT at,actor,action,target,outcome,1 AS source,seq FROM activity
+ UNION ALL
+ SELECT unixepoch(at),'@worker',CASE action WHEN 'expire' THEN '已按保留策略清理' WHEN 'backup' THEN '主池备份'
+ WHEN 'restore' THEN '主池恢复' WHEN 'verify' THEN '主池校验' WHEN 'auto-lock' THEN '版本自动锁定'
+ WHEN 'save-control' THEN '保存控制备份' WHEN 'rebuild' THEN '重建目录' END,version,
+ CASE WHEN result IN ('deleted','verified','ready','succeeded') THEN 'succeeded'
+ WHEN result IN ('failed','suspect') THEN 'failed' WHEN result='partial' THEN 'partial'
+ WHEN result='canceled' THEN 'canceled' ELSE 'recorded' END,0,seq FROM audit
+ WHERE action IN ('expire','backup','restore','verify','auto-lock','save-control','rebuild')
+ ) WHERE 1=1`
+	var args []string
+	if s.Role != "admin" && s.Role != "auditor" {
+		sql += " AND actor=?"
+		args = append(args, s.Name)
+	}
+	for _, field := range []string{"actor", "target", "action"} {
+		text := strings.TrimSpace(q.Get(field))
+		if len(text) > 256 || !utf8.ValidString(text) || strings.ContainsAny(text, "\x00\r\n") {
+			return nil, "", errAuditFilter
+		}
+		if text != "" {
+			if field == "actor" {
+				sql += " AND actor=?"
+			} else {
+				sql += " AND instr(lower(" + field + "),lower(?))>0"
+			}
+			args = append(args, text)
+		}
+	}
+	switch state := q.Get("outcome"); state {
+	case "":
+	case "recorded", "failed", "succeeded", "partial", "canceled":
+		sql += " AND outcome=?"
+		args = append(args, state)
+	default:
+		return nil, "", errAuditFilter
+	}
+	var from int64
+	for _, field := range []string{"from", "until"} {
+		if raw := q.Get(field); raw != "" {
+			n, e := strconv.ParseInt(raw, 10, 64)
+			if e != nil || n < 0 || n > 253402300799 || field == "until" && n <= from {
+				return nil, "", errAuditFilter
+			}
+			if field == "from" {
+				from = n
+				sql += " AND at>=CAST(? AS INTEGER)"
+			} else {
+				sql += " AND at<CAST(? AS INTEGER)"
+			}
+			args = append(args, raw)
+		}
+	}
+	if raw := q.Get("before"); raw != "" {
+		parts := strings.Split(raw, ".")
+		if len(parts) != 3 || parts[1] != "0" && parts[1] != "1" {
+			return nil, "", errAuditFilter
+		}
+		for _, v := range parts {
+			if _, e := strconv.ParseUint(v, 10, 63); e != nil {
+				return nil, "", errAuditFilter
+			}
+		}
+		sql += " AND (at,source,seq)<(CAST(? AS INTEGER),CAST(? AS INTEGER),CAST(? AS INTEGER))"
+		args = append(args, parts...)
+	}
+	sql += " ORDER BY at DESC,source DESC,seq DESC LIMIT " + strconv.Itoa(limit+1)
+	rows, err := c.records("at actor action target outcome source seq", sql, args...)
+	if err != nil {
+		return nil, "", err
+	}
+	next := ""
+	if len(rows) > limit {
+		rows = rows[:limit]
+		last := rows[limit-1]
+		next = last["at"] + "." + last["source"] + "." + last["seq"]
+	}
+	for _, item := range rows {
+		delete(item, "seq")
+		delete(item, "source")
+	}
+	return rows, next, nil
+}
+
+func (c *Console) exportAudit(s session, q url.Values) (any, error) {
+	if q.Get("before") != "" {
+		return nil, errAuditFilter
+	}
+	rows, next, err := c.auditPage(s, q, 5000)
+	if err != nil {
+		return nil, err
+	}
+	if next != "" {
+		return nil, problem("超过 5000 条，请缩小审计筛选范围再导出")
+	}
+	if err = audit(c.db, s.Name, "导出操作审计", strconv.Itoa(len(rows))+" 条"); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
