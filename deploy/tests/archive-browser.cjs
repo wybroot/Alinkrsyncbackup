@@ -46,6 +46,8 @@ async function main() {
     fs.mkdirSync(seriesDir);
     for(const name of series) fs.writeFileSync(path.join(seriesDir,name), name);
     cli(args("init", "-pool", file("primary")));
+    cli(args("primary-add", "-name", "cold", "-pool", file("cold")));
+    fs.writeFileSync(path.join(src, "000.tmp"), "excluded");
     cli(args("user", "-name", "boss", "-role", "admin", "-scope", "*"), password + "\n");
     const sources = config("sources.json", { web: { Local: src } });
     const destinations = config("destinations.json", {
@@ -85,6 +87,16 @@ async function main() {
     await request("hosts", { Name: "文件主机", Host: "web" });
     const job = await request("jobs", { Name: "文档备份", Host: "web", Cron: "0 2 * * *", Zone: "Asia/Shanghai", Enabled: false });
     const base = "jobs/" + job.id;
+    await page.evaluate(() => refresh());
+    await page.locator('nav [data-id="jobs"]').click();
+    await page.locator('[data-do="plan-options"]').click();
+    await page.locator('#planOptions [name="Primary"]').selectOption("cold");
+    await page.locator('#planOptions [name="Exclude"]').fill("*.tmp");
+    await page.locator("#sampleRules").click();
+    await page.locator("#ruleSamples").getByText("000.tmp", { exact: true }).waitFor();
+    await page.locator("#planOptions button.primary").click();
+    await page.locator("#planOptions").waitFor({state:"hidden"});
+    assert.equal((await request(base+"/lifecycle")).Config.Options.Primary, "cold");
     for (const target of ["vault", "mirror"]) {
       await request("targets/" + target + "/probe", {});
       await request(base + "/replicas", { Target: target });
@@ -92,6 +104,11 @@ async function main() {
       await waitUntil(async () => (await request("archive-points")).Items.some(r => r.pool === target), target);
     }
 
+    const versions = fs.readdirSync(file("cold/snapshots"));
+    assert.equal(versions.length, 1);
+    const tree = path.join(file("cold/snapshots"), versions[0], "tree");
+    assert.ok(fs.existsSync(path.join(tree, "报告")));
+    assert.ok(!fs.existsSync(path.join(tree, "000.tmp")));
     const action = (op, parent = page) => parent.locator('[data-do="' + op + '"]');
     const row = text => page.locator("#detail tbody tr").filter({ hasText: text });
     await page.locator('nav [data-id="versions"]').click();
@@ -361,7 +378,7 @@ async function main() {
     await action("archive-review-show",row(nextBatch.id)).click();
     await row(series[1]).getByText("缺失",{exact:true}).waitFor();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ chromium: browser.version(), original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
+    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", exclusionChecked: true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
       exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", directoryReviews: dirs.Counts, fileLocations: trace.Items.length, fileCheck: trace.Items[0].check, nextBatchFiles: 3, pending: complete.Pending,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,

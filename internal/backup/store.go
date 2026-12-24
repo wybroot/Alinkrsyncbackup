@@ -13,23 +13,28 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 type Config struct {
-	Pool   string
-	Repo   string
-	Public []byte
+	Pool      string
+	Repo      string
+	Public    []byte
+	Primaries map[string]Primary `json:",omitempty"`
 }
 
 type Store struct {
 	Config
-	clientDir string
-	browse    manifestIndex
-	state     string
-	lock      *os.File
-	statfs    func(string, *unix.Statfs_t) error
-	db        *catalog.DB
-	Progress  func(string)
+	primaryLocks map[string]*os.File
+	locations    *sync.Map
+	writing      string
+	clientDir    string
+	browse       manifestIndex
+	state        string
+	lock         *os.File
+	statfs       func(string, *unix.Statfs_t) error
+	db           *catalog.DB
+	Progress     func(string)
 }
 
 var idPattern = regexp.MustCompile("^[0-9a-f]{32}$")
@@ -123,7 +128,7 @@ func Init(state, pool string) error {
 	if err != nil {
 		return err
 	}
-	cfg := Config{pool, newID(), pub}
+	cfg := Config{Pool: pool, Repo: newID(), Public: pub}
 	data, err := json.Marshal(cfg)
 	if err != nil {
 		return err
@@ -199,44 +204,21 @@ func Open(state string) (*Store, error) {
 		s.lock.Close()
 		return nil, err
 	}
+	if err = s.loadPrimaries(); err != nil {
+		s.Close()
+		return nil, err
+	}
 	return s, nil
 }
 
-func (s *Store) Close() { s.db.Close(); s.lock.Close() }
+func (s *Store) Close() { s.db.Close(); s.closeLocks() }
 
 // CheckPool checks that the locked repository is still mounted and intact.
 func (s *Store) CheckPool() error { return s.checkPool() }
 
-func (s *Store) checkPool() error {
-	for _, p := range []string{s.Pool, filepath.Join(s.Pool, "work"), filepath.Join(s.Pool, "snapshots")} {
-		if err := checkDir(p); err != nil {
-			return err
-		}
-	}
-	marker, err := os.ReadFile(filepath.Join(s.Pool, "repository.id"))
-	if err != nil {
-		return err
-	}
-	if string(marker) != s.Repo {
-		return errors.New("存储池标识不匹配")
-	}
-	if s.lock != nil {
-		prior, err := s.lock.Stat()
-		if err != nil {
-			return err
-		}
-		current, err := os.Stat(s.Pool)
-		if err != nil {
-			return err
-		}
-		if !os.SameFile(prior, current) {
-			return errors.New("运行期间存储池已变更")
-		}
-	}
-	return nil
+func (s *Store) version(id string) string {
+	return filepath.Join(s.root(s.location(id)), "snapshots", id)
 }
-
-func (s *Store) version(id string) string { return filepath.Join(s.Pool, "snapshots", id) }
 func renameNew(from, to string) error {
 	if err := unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE); err != nil {
 		return err

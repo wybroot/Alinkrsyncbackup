@@ -11,13 +11,13 @@ import (
 	"time"
 )
 
-type Item struct{ ID, Job, Started, State, Entries, Bytes, Error string }
+type Item struct{ ID, Job, Started, State, Entries, Bytes, Error, Primary string }
 
 func (s *Store) List(job string) ([]Item, error) {
 	rows, err := s.db.Query("SELECT runs.id,job,started,CASE WHEN deleted>0 THEN 'expired' WHEN deleted=0 THEN 'deleting' ELSE coalesce(status,state) END,entries,bytes,error FROM runs LEFT JOIN snapshots USING(id) LEFT JOIN removals USING(id) WHERE (?='' OR job=?) ORDER BY runs.rowid DESC", job, job)
 	items := make([]Item, 0, len(rows))
 	for _, r := range rows {
-		items = append(items, Item{r[0], r[1], r[2], r[3], r[4], r[5], r[6]})
+		items = append(items, Item{r[0], r[1], r[2], r[3], r[4], r[5], r[6], s.location(r[0])})
 	}
 	return items, err
 }
@@ -34,7 +34,13 @@ func (s *Store) begin(v Version, source string) error {
 		if len(rows) != 1 || rows[0][0] != source {
 			return errors.New("任务来源已变化，请使用新的任务名")
 		}
-		return s.db.Exec("INSERT INTO runs(id,job,started,state) VALUES(?,?,?,'running')", v.ID, v.Job, v.Started)
+		if err := s.db.Exec("INSERT INTO runs(id,job,started,state) VALUES(?,?,?,'running')", v.ID, v.Job, v.Started); err != nil {
+			return err
+		}
+		if v.Primary != "" {
+			return s.db.Exec("INSERT INTO primary_locations VALUES(?,?,?)", v.ID, v.Primary, s.Primaries[v.Primary].ID)
+		}
+		return nil
 	})
 }
 
@@ -204,6 +210,10 @@ func (s *Store) Backup(ctx context.Context, job string, src Source) (v Version, 
 
 // BackupWithID ties a durable queue entry to its publication intent and snapshot.
 func (s *Store) BackupWithID(ctx context.Context, job string, src Source, id string) (v Version, err error) {
+	return s.BackupPlan(ctx, job, src, id, PlanOptions{})
+}
+
+func (s *Store) BackupPlan(ctx context.Context, job string, src Source, id string, opts PlanOptions) (v Version, err error) {
 	if !idPattern.MatchString(id) {
 		return v, errors.New("无效的运行标识")
 	}
@@ -221,7 +231,13 @@ func (s *Store) BackupWithID(ctx context.Context, job string, src Source, id str
 	if err = s.Reconcile(ctx); err != nil {
 		return v, err
 	}
+	if err = s.ValidatePlan(src, opts); err != nil {
+		return v, err
+	}
+	// Worker-local allocation keeps the selected write volume out of shared readers.
+	s = &Store{Config: s.Config, state: s.state, lock: s.lock, primaryLocks: s.primaryLocks, locations: s.locations, writing: opts.Primary, db: s.db, statfs: s.statfs, clientDir: s.clientDir, Progress: s.Progress}
 	source, flags, err := s.source(src)
+	flags = append(flags, opts.flags()...)
 	if err != nil {
 		return v, err
 	}
@@ -238,11 +254,14 @@ func (s *Store) BackupWithID(ctx context.Context, job string, src Source, id str
 	if src.VM != "" {
 		identity = "vm:" + src.VM + ":" + source
 	}
-	v = Version{Job: job, ID: id, Repo: s.Repo, Started: time.Now().UTC().Format(time.RFC3339Nano)}
+	v = Version{Primary: opts.Primary, Job: job, ID: id, Repo: s.Repo, Started: time.Now().UTC().Format(time.RFC3339Nano)}
 	if err = s.begin(v, identity); err != nil {
 		return v, err
 	}
-	work := filepath.Join(s.Pool, "work", v.ID)
+	if v.Primary != "" {
+		s.locations.Store(id, v.Primary)
+	}
+	work := filepath.Join(s.root(v.Primary), "work", v.ID)
 	committing := false
 	defer func() {
 		if err != nil && !committing {
@@ -264,7 +283,9 @@ func (s *Store) BackupWithID(ctx context.Context, job string, src Source, id str
 		if err != nil {
 			return v, err
 		}
-		basis = filepath.Join(s.version(rows[0][0]), "tree")
+		if s.location(rows[0][0]) == v.Primary {
+			basis = filepath.Join(s.version(rows[0][0]), "tree")
+		}
 	}
 	if err = os.Mkdir(work, 0700); err != nil {
 		return v, err

@@ -71,7 +71,7 @@ func (s *Store) ValidateDestination(d Destination) error {
 		return nil
 	}
 	for _, path := range []string{d.Root, d.Work} {
-		if !filepath.IsAbs(path) || overlap(path, s.Pool) || overlap(path, s.state) {
+		if !filepath.IsAbs(path) || s.overlapsPrimary(path) || overlap(path, s.state) {
 			return errors.New("恢复路径和仓库或控制目录重叠")
 		}
 	}

@@ -65,6 +65,7 @@ type action struct {
 	HoldDays               int
 	Reason                 string
 	Freshness              *freshnessPolicy
+	Options                *backup.PlanOptions
 	Flow                   *flowRule
 	InspectionDays         *int
 	Setup                  *jobSetup
@@ -111,7 +112,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/stagger-batches/preview", "POST /api/v1/stagger-batches/apply", "POST /api/v1/stagger-batches/{id}/restore", "GET /api/v1/stagger-batches", "GET /api/v1/stagger-batches/{id}",
 		"POST /api/v1/jobs/{id}/stagger/preview", "POST /api/v1/jobs/{id}/stagger/apply", "GET /api/v1/task-calendar", "GET /api/v1/maintenance-calendar", "GET /api/v1/diagnostics/{id}", "POST /api/v1/diagnostics/{op}", "PUT /api/v1/diagnostics/policy", "POST /api/v1/diagnostic-groups/{op}", "PUT /api/v1/reminders", "POST /api/v1/notices/{id}/{op}",
 		"POST /api/v1/targets/{id}/register",
-		"PUT /api/v1/jobs/{id}/freshness", "PUT /api/v1/jobs/{id}/flow", "POST /api/v1/jobs/preview", "PUT /api/v1/jobs/{id}/notifications",
+		"PUT /api/v1/jobs/{id}/freshness", "PUT /api/v1/jobs/{id}/flow", "PUT /api/v1/jobs/{id}/options", "POST /api/v1/jobs/preview", "POST /api/v1/jobs/sample", "PUT /api/v1/jobs/{id}/notifications",
 		"POST /api/v1/targets/{id}/probe", "POST /api/v1/jobs/{id}/replicas", "POST /api/v1/copies/{id}/{op}", "POST /api/v1/replicas/{id}/{op}",
 		"POST /api/v1/jobs/{id}/retention", "POST /api/v1/versions/{id}/{op}",
 		"GET /api/v1/me", "GET /api/v1/dashboard", "GET /api/v1/runs/{id}/events",
@@ -299,6 +300,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		err = audit(c.db, s.Name, "退出", "")
 	case "GET /api/v1/dashboard":
 		out, err = c.dashboard(s, r.URL.Query())
+	case "POST /api/v1/jobs/sample":
+		out, err = c.samplePlan(r, s, in)
 	case "POST /api/v1/jobs/preview":
 		out, err = c.previewPlan(s, in, time.Now())
 	case "GET /api/v1/runs/{id}/events":
@@ -398,6 +401,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 				after = c.notify
 			case "PUT /api/v1/jobs/{id}/freshness":
 				e = c.setFreshness(s, id, in)
+			case "PUT /api/v1/jobs/{id}/options":
+				e = c.setPlanOptions(s, id, in)
 			case "PUT /api/v1/jobs/{id}/flow":
 				e = c.setFlow(s, id, in)
 			case "PUT /api/v1/jobs/{id}/notifications":
@@ -710,12 +715,17 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 		}
 		sort.Strings(available)
 		result["available"] = available
+		if s.Role == "admin" {
+			result["primaries"] = c.store.PrimaryNames()
+			result["primaryCapacity"] = c.store.AdditionalCapacity()
+		}
 	}
 	if err == nil {
-		jobs, e := c.records(freshnessNames+" name host lastState lastDrill archived",
+		jobs, e := c.records(freshnessNames+" name host lastState lastDrill archived primary",
 			`SELECT `+freshnessFields+`,p.name,p.host,
   (SELECT state FROM queue WHERE job=p.id ORDER BY rowid DESC LIMIT 1),
-  (SELECT max(ended) FROM drills WHERE job=p.id AND state='succeeded'),EXISTS(SELECT 1 FROM plan_archives WHERE job=p.id)
+  (SELECT max(ended) FROM drills WHERE job=p.id AND state='succeeded'),EXISTS(SELECT 1 FROM plan_archives WHERE job=p.id),
+ (SELECT json_extract(body,'$.Primary') FROM plan_options WHERE job=p.id)
   FROM plans p JOIN plan_freshness f ON f.job=p.id`+filter+" ORDER BY p.rowid DESC", s.Scope, s.Scope)
 		if e != nil {
 			return nil, e

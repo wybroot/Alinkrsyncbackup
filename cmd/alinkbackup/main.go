@@ -1,4 +1,4 @@
-// Command alinkbackup manages a single private Linux backup pool.
+// Command alinkbackup manages a private Linux backup pools.
 package main
 
 import (
@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const usage = "用法 alinkbackup <setup|init|health|user|serve|backup|win-ticket|vm-export|vm-prepare|db-probe|db-backup|list|verify|restore|reconcile|save-control|recover|pool-init|pool-probe|replicate|archive-list|archive-verify|archive-restore|restore-agent|version> [选项]"
+const usage = "用法 alinkbackup <setup|init|primary-add|health|user|serve|backup|win-ticket|vm-export|vm-prepare|db-probe|db-backup|list|verify|restore|reconcile|save-control|recover|pool-init|pool-probe|replicate|archive-list|archive-verify|archive-restore|restore-agent|version> [选项]"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -39,6 +39,7 @@ func run(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet(op, flag.ContinueOnError)
 	state := f.String("state", "", "控制目录")
 	var pool, job, id, selection, dest string
+	var plan backup.PlanOptions
 	var src backup.Source
 	var setup console.Setup
 	var passwordStdin bool
@@ -121,6 +122,9 @@ func run(ctx context.Context, args []string) error {
 	case "-h", "--help", "help":
 		fmt.Println(usage)
 		return nil
+	case "primary-add":
+		f.StringVar(&pool, "pool", "", "新的独立主池目录")
+		f.StringVar(&name, "name", "", "主池名称")
 	case "init":
 		f.StringVar(&pool, "pool", "", "存储目录")
 	case "setup":
@@ -133,6 +137,10 @@ func run(ctx context.Context, args []string) error {
 	case "backup", "list":
 		f.StringVar(&job, "job", "", "任务名")
 		if op == "backup" {
+			f.IntVar(&plan.RsyncKiB, "rsync-kib", 0, "rsync 限速 KiB/s")
+			f.IntVar(&plan.BackupHours, "backup-hours", 0, "备份超时小时数")
+			f.StringVar(&plan.Primary, "primary", "", "本地主池名称，留空使用默认池")
+			f.Func("exclude", "排除模式，可重复", func(v string) error { plan.Exclude = append(plan.Exclude, v); return nil })
 			f.BoolVar(&src.Export, "export", false, "校验现有数据库导出批次")
 			f.StringVar(&src.Windows, "windows", "", "Windows 计算机名")
 			f.StringVar(&src.VM, "vm", "", "虚拟机导出包的来源标识")
@@ -157,6 +165,9 @@ func run(ctx context.Context, args []string) error {
 	}
 	if err := f.Parse(args[1:]); err != nil {
 		return err
+	}
+	if op == "primary-add" {
+		return backup.AddPrimary(*state, name, pool)
 	}
 	if op == "setup" {
 		if f.NArg() != 0 || *state != "" || check == passwordStdin {
@@ -379,7 +390,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	switch op {
 	case "backup":
-		v, err := s.Backup(ctx, job, src)
+		v, err := s.BackupOptions(ctx, job, src, plan)
 		if err != nil {
 			return err
 		}

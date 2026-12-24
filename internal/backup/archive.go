@@ -527,7 +527,7 @@ func (t Target) readArchive(ctx context.Context, cfg Config, id, dest string, ow
 	if err = t.CheckPaths(dest); err != nil {
 		return nil, err
 	}
-	if overlap(cfg.Pool, dest) {
+	if cfg.overlapsPrimary(dest) {
 		return nil, errors.New("恢复位置与原存储池重叠")
 	}
 	if _, err = os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {

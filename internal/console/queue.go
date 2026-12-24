@@ -54,6 +54,9 @@ func (c *Console) enqueueAttempt(job, actor, request string, retry bool) (string
 			return "", err
 		}
 		if !retry {
+			if err = c.db.Exec("INSERT INTO run_options SELECT ?,body FROM plan_options WHERE job=?", id, job); err != nil {
+				return "", err
+			}
 			if err = c.bindFlow(id, job, actor); err != nil {
 				return "", err
 			}
@@ -150,6 +153,16 @@ func (c *Console) timer(ctx context.Context) error {
 	for ctx.Err() == nil {
 		// This timer runs independently of long transfers and scrubs.
 		capacity := c.store.Capacity()
+		warnings := []string{}
+		if msg := capacity.Warning(); msg != "" {
+			warnings = append(warnings, msg)
+		}
+		volumes := c.store.AdditionalCapacity()
+		for _, name := range c.store.PrimaryNames() {
+			if msg := volumes[name].Message; msg != "" {
+				warnings = append(warnings, "主池 "+name+" · "+msg)
+			}
+		}
 		c.mu.Lock()
 		if err := c.trimEvents(now()); err != nil {
 			log.Print("运行事件清理失败 ", err)
@@ -160,7 +173,7 @@ func (c *Console) timer(ctx context.Context) error {
 			}
 			c.sampleError = true
 		}
-		err := backup.Alarm(c.db, "@system", "capacity", capacity.Warning())
+		err := backup.Alarm(c.db, "@system", "capacity", strings.Join(warnings, " / "))
 		c.mu.Unlock()
 		if err != nil {
 			return err
@@ -252,6 +265,17 @@ func (c *Console) runOne(parent context.Context) (bool, error) {
 		return false, err
 	}
 	settings := c.settings.Values
+	opts, err := c.readOptions("SELECT body FROM run_options WHERE run=?", r[0])
+	if err != nil {
+		c.mu.Unlock()
+		return false, err
+	}
+	if opts.BackupHours > 0 {
+		settings.BackupHours = opts.BackupHours
+	}
+	if opts.RsyncKiB > 0 && (settings.RsyncKiB == 0 || opts.RsyncKiB < settings.RsyncKiB) {
+		settings.RsyncKiB = opts.RsyncKiB
+	}
 	if !c.transfers.claim(primaryLane, settings.Concurrency) {
 		c.mu.Unlock()
 		return false, nil
@@ -289,7 +313,7 @@ func (c *Console) runOne(parent context.Context) (bool, error) {
 	}
 	src, err := c.source(r[2], r[3])
 	if err == nil {
-		_, err = c.store.BackupWithID(ctx, r[1], src, id)
+		_, err = c.store.BackupPlan(ctx, r[1], src, id, opts)
 	} else {
 		c.mu.Lock()
 		e := backup.Alarm(c.db, r[1], "backup", "来源不可用，已冻结清理")
@@ -379,6 +403,9 @@ func (c *Console) retryBackup(id, job string) error {
 	delay := []int{60, 300}[number-1] + rand.IntN(11)
 	next, err := c.enqueueAttempt(job, "@retry", "", true)
 	if err != nil {
+		return err
+	}
+	if err = c.db.Exec("INSERT INTO run_options SELECT ?,body FROM run_options WHERE run=?", next, id); err != nil {
 		return err
 	}
 	if err = c.inheritFlow(id, next); err != nil {

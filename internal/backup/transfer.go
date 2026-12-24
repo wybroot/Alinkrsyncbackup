@@ -53,7 +53,7 @@ func (s *Store) source(src Source) (string, []string, error) {
 		if err != nil {
 			return "", nil, err
 		}
-		if !st.IsDir() || overlap(p, s.Pool) || overlap(p, s.state) {
+		if !st.IsDir() || s.overlapsPrimary(p) || overlap(p, s.state) {
 			return "", nil, errors.New("源必须是独立于控制目录和存储池的目录")
 		}
 		if src.VM != "" {

@@ -55,7 +55,7 @@ func (s *Store) SaveControl(dest, keyPath, sources string) error {
 	if err != nil {
 		return err
 	}
-	if dir != filepath.Dir(dest) || overlap(dest, s.state) || overlap(dest, s.Pool) {
+	if dir != filepath.Dir(dest) || overlap(dest, s.state) || s.overlapsPrimary(dest) {
 		return errors.New("请选择独立于控制目录和池的备份位置")
 	}
 	aead, err := controlCipher(keyPath)
@@ -177,7 +177,7 @@ func RecoverNode(ctx context.Context, dest, pool, file, keyPath, signingPath str
 	if err != nil {
 		return report, err
 	}
-	if overlap(dest, copy.Config.Pool) {
+	if copy.Config.overlapsPrimary(dest) {
 		return report, errors.New("控制目录不可与池重叠")
 	}
 	if _, err = os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
@@ -260,10 +260,51 @@ func RecoverNode(ctx context.Context, dest, pool, file, keyPath, signingPath str
 }
 
 func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
-	dir := filepath.Join(s.Pool, "snapshots")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
+	var entries []os.DirEntry
+	found := map[string]bool{}
+	gone := map[string]bool{}
+	for _, name := range append([]string{""}, s.PrimaryNames()...) {
+		root := s.root(name)
+		list, err := os.ReadDir(filepath.Join(root, "snapshots"))
+		if err != nil {
+			return err
+		}
+		for _, entry := range list {
+			id := entry.Name()
+			if found[id] {
+				return errors.New("多个主池包含同一版本，拒绝重建")
+			}
+			found[id] = true
+			if old, ok := s.locations.Load(id); ok && old != name {
+				return errors.New("版本主池与控制库不一致")
+			}
+			s.locations.Store(id, name)
+			entries = append(entries, entry)
+		}
+		markers := filepath.Join(root, "tombstones")
+		if err = checkDir(markers); err == nil {
+			list, err = os.ReadDir(markers)
+			if err != nil {
+				return err
+			}
+			for _, marker := range list {
+				id := marker.Name()
+				if strings.HasPrefix(id, ".pending-") {
+					continue
+				}
+				if old, ok := s.locations.Load(id); ok && old != name {
+					return errors.New("删除记录与版本主池不一致")
+				}
+				s.locations.Store(id, name)
+				valid, e := s.removed(id)
+				if e != nil || !valid {
+					return errors.New("存在不可验证的删除记录")
+				}
+				gone[id] = true
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	known, err := s.db.Query("SELECT id FROM snapshots")
 	if err != nil {
@@ -272,26 +313,6 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 	existing := map[string]bool{}
 	for _, row := range known {
 		existing[row[0]] = true
-	}
-	gone := map[string]bool{}
-	markers := filepath.Join(s.Pool, "tombstones")
-	if err = checkDir(markers); err == nil {
-		list, err := os.ReadDir(markers)
-		if err != nil {
-			return err
-		}
-		for _, marker := range list {
-			if strings.HasPrefix(marker.Name(), ".pending-") {
-				continue
-			}
-			valid, err := s.removed(marker.Name())
-			if err != nil || !valid {
-				return errors.New("存在不可验证的删除记录")
-			}
-			gone[marker.Name()] = true
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
 	}
 	deleted, err := s.db.Query("SELECT id FROM removals WHERE deleted>0")
 	if err != nil {
@@ -439,6 +460,11 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 				}
 				if err := s.register(v); err != nil {
 					return err
+				}
+				if v.Primary != "" {
+					if err := s.db.Exec("INSERT OR IGNORE INTO primary_locations VALUES(?,?,?)", v.ID, v.Primary, s.Primaries[v.Primary].ID); err != nil {
+						return err
+					}
 				}
 				report.Added++
 			}

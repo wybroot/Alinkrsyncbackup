@@ -34,6 +34,7 @@ type Version struct {
 	Entries                        int
 	Bytes                          int64
 	Export                         *Batch `json:",omitempty"`
+	Primary                        string `json:",omitempty"`
 }
 type commit struct {
 	Version   Version
@@ -278,7 +279,7 @@ func (s *Store) record(dir, id string) (Version, error) {
 		return Version{}, err
 	}
 	v := c.Version
-	if v.ID != id || v.Repo != s.Repo || !jobPattern.MatchString(v.Job) || !ed25519.Verify(s.Public, message(v), c.Signature) {
+	if v.Primary != s.location(id) || v.ID != id || v.Repo != s.Repo || !jobPattern.MatchString(v.Job) || !ed25519.Verify(s.Public, message(v), c.Signature) {
 		return Version{}, errors.New("版本身份或签名错误")
 	}
 	data, err = readRegular(filepath.Join(dir, "manifest.jsonl"))

@@ -84,7 +84,7 @@ func IssueWindowsTicket(state, job, host, to string) (winbatch.Grant, error) {
 		return empty, ErrWinTicket
 	}
 	dst, err := canonical(to)
-	if err != nil || !filepath.IsAbs(to) || to != dst || overlap(dst, p) || overlap(dst, cfg.Pool) || checkDir(filepath.Dir(dst)) != nil {
+	if err != nil || !filepath.IsAbs(to) || to != dst || overlap(dst, p) || cfg.overlapsPrimary(dst) || checkDir(filepath.Dir(dst)) != nil {
 		return empty, errors.New("凭证需写入控制目录和存储池之外的私有目录，使用新的绝对路径")
 	}
 	secret, err := json.Marshal(ticket)

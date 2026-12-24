@@ -45,12 +45,69 @@ function jobNotifications(id){
  };
 }
 
+function planFields(o={}){
+ const names=data?.primaries||[];
+ return `<label>本地主池<select name="Primary"><option value="">默认主池</option>
+ ${names.map(n=>'<option value="'+esc(n)+'" '+(n===o.Primary?"selected":"")+'>'+esc(n)+'</option>').join("")}</select></label>
+ <p class="hint">换池后首次备份重新传输文件，历史版本保留在原池。</p>
+ <label>排除规则（每行一条）<textarea rows="4" name="Exclude" placeholder="/cache/&#10;*.tmp">${esc((o.Exclude||[]).join("\n"))}</textarea></label>
+ <p class="hint">普通目录支持 rsync 排除模式。样本预览仅支持本机目录，最多展示各 10 条。</p>
+ <button type="button" id="sampleRules">预览采集样本</button><div id="ruleSamples" role="status"></div>
+ <div class="rules"><label>限速 KiB/s<input name="RsyncKiB" type="number" min="0" max="1048576" value="${esc(o.RsyncKiB||0)}"></label>
+ <label>超时（小时）<input name="BackupHours" type="number" min="0" max="168" value="${esc(o.BackupHours||0)}"></label></div>
+ <p class="hint">0 沿用全局设置。rsync 速率同时受全局上限约束。</p>`;
+}
+function planValues(f){
+ return {Primary:f.get("Primary")||"",Exclude:(f.get("Exclude")||"").split(/\r?\n/).filter(Boolean),RsyncKiB:Number(f.get("RsyncKiB")||0),BackupHours:Number(f.get("BackupHours")||0)};
+}
+function planInfo(o){
+ if(!o)return "";
+ return "<p>主池 · "+esc(o.Primary||"默认主池")+"<small>限速 "+(o.RsyncKiB?esc(o.RsyncKiB)+" KiB/s":"跟随全局")+" · 超时 "+(o.BackupHours?esc(o.BackupHours)+" 小时":"跟随全局")+"</small></p>"+
+ (o.Exclude?.length?"排除规则<ul>"+o.Exclude.map(x=>"<li>"+esc(x)+"</li>").join("")+"</ul>":"");
+}
+function bindSample(form,host){
+ const btn=form.querySelector("#sampleRules"),out=form.querySelector("#ruleSamples");
+ if(!btn||!out)return;
+ let seq=0;
+ form.addEventListener("input",()=>{seq++;out.textContent=""});
+ btn.onclick=async()=>{
+  const request=++seq;
+  btn.disabled=true;out.textContent="扫描样本中…";
+  try{
+   const r=await api("jobs/sample","POST",{Host:host||form.elements.Host.value,Options:planValues(new FormData(form))});
+   if(seq!==request||!form.isConnected)return;
+   const list=items=>items?.length?"<ul>"+items.map(x=>"<li>"+esc(x)+"</li>").join("")+"</ul>":"<p>暂无样本</p>";
+   out.innerHTML="<h3>将采集</h3>"+list(r.Included)+"<h3>已排除</h3>"+list(r.Excluded)+(r.Truncated?"<small>仅展示部分扫描结果</small>":"");
+  }catch(e){if(seq===request)out.textContent=e.message}
+  finally{btn.disabled=false}
+ };
+}
+async function planOptionsEditor(id){
+ const view=await api("jobs/"+id+"/lifecycle");
+ if(!data)return;
+ if(view.Busy||view.Config.Archived)throw Error("请等待任务结束或解除归档");
+ show("采集设置 · "+view.Config.Name,'<form id="planOptions">'+planFields(view.Config.Options)+'<button class="primary">保存采集设置</button></form>');
+ const form=$("#planOptions"),submit=form.querySelector("button.primary");
+ bindSample(form,view.Config.Host);
+ form.onsubmit=async e=>{
+  e.preventDefault();
+  const Options=planValues(new FormData(form));
+  if(Options.Primary!==view.Config.Options.Primary&&!confirm("确认切换主池？下次备份将重新传输文件，历史版本保留在原池。"))return;
+  submit.disabled=true;
+  try{
+   await api("jobs/"+id+"/options","PUT",{Token:view.Token,Options});
+   if(form.isConnected&&dialog.open){dialog.close();await refresh();toast("采集设置已保存")}
+  }catch(e){if(form.isConnected)$("#dialogError").textContent=e.message}
+  finally{submit.disabled=false}
+ };
+}
+
 function wizardSteps(hosts,admin,targets,channels,routes=null){
  const choices=hosts.map(h=>`<option value="${esc(h.id)}">${esc(h.name)} · ${esc(h.type)}</option>`).join("");
  const steps=[
   ["选择来源",`<label>任务名称<input name="Name" required maxlength="40" placeholder="例如 财务档案每日备份"></label>
    <label>来源主机<select name="Host" required>${choices}</select></label>
-   <p id="wizardSource" class="hint"></p><p class="hint">备份方式由来源类型决定。每次成功后在主池发布一个可恢复版本。</p>`],
+   <p id="wizardSource" class="hint"></p><p class="hint">备份方式由来源类型决定。每次成功后在主池发布一个可恢复版本。</p>${admin?planFields():""}`],
   ["执行计划",`<label>自动执行<select name="Enabled"><option value="no">停用 · 先手动备份</option><option value="yes">启用 · 按计划运行</option></select></label>
    <label>常用计划<select name="Preset"><option value="0 2 * * *">每天 02:00</option><option value="0 */6 * * *">每 6 小时</option><option value="0 2 * * 1">每周一 02:00</option><option value="">自定义</option></select></label>
    <label>五段 Cron（分 时 日 月 周）<input name="Cron" required maxlength="120" value="0 2 * * *"></label>
@@ -74,6 +131,7 @@ function wizardSteps(hosts,admin,targets,channels,routes=null){
 function wizardPayload(fields,admin,targets){
  const body={Name:fields.get("Name").trim(),Host:fields.get("Host"),Cron:fields.get("Cron").trim(),Zone:fields.get("Zone").trim(),Enabled:fields.get("Enabled")==="yes",Setup:{}};
  if(admin){
+  body.Setup.Options=planValues(fields);
   body.Policy={Enabled:fields.get("Cleanup")==="yes"};
   for(const key in retainFields)body.Policy[key]=Number(fields.get(key));
   body.Setup.Routes=selectedRoutes(fields);
@@ -94,7 +152,7 @@ function wizardReview(body,info,host,target){
  const routes=body.Setup.Routes,policy=body.Policy;
  return `<section class="review"><h2>${esc(body.Name)}</h2>
  <p>${esc(host.name)} · ${esc(host.type)}<small>上次检查 · ${esc(info.probe||"未检查")} ${when(info.checked)}</small></p>
- <p>主池剩余 ${size(info.capacity.Pool.Free)}<small>${esc(info.repo)}</small></p>
+ ${planInfo(body.Setup.Options)}<p>主池剩余 ${size(info.capacity.Pool.Free)}<small>${esc(info.repo)}</small></p>
  ${[info.capacity.Pool,info.capacity.Control].map(v=>v.Message?'<p class="alert">'+esc(v.Message)+'</p>':"").join("")}
  <h3>${body.Enabled?"自动执行":"计划停用，启用后预计执行"} · ${esc(body.Zone)}</h3>
  <small>${esc(body.Cron)}</small>${times(info.times)}
@@ -133,6 +191,7 @@ function jobWizard(){
  f.Cron.oninput=()=>{f.Preset.value=Array.from(f.Preset.options).some(o=>o.value===f.Cron.value)?f.Cron.value:""};
  if(admin){
   bindRouteFields(form);
+  bindSample(form);
   f.Target.onchange=()=>{$("#copyOptions").hidden=!f.Target.value};
  }
  back.onclick=()=>{confirmed=null;move(step-1)};

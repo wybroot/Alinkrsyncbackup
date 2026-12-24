@@ -9,6 +9,7 @@ import (
 // Setup is present only for the wizard. A nil route list inherits the
 // configured channels. An explicit empty list keeps just the local incident.
 type jobSetup struct {
+	Options  *backup.PlanOptions
 	CopyCron string
 	Routes   []string
 }
@@ -30,6 +31,11 @@ func (c *Console) checkJobOptions(s session, in action, at time.Time) ([]string,
 	}
 	if s.Role != "admin" && (in.Policy != nil || in.Setup.Routes != nil || in.Target != "") {
 		return nil, problem("只有管理员可设置清理、复制或通知渠道")
+	}
+	if o := in.Setup.Options; o != nil {
+		if err := c.checkPlanOptions(s, in.Host, *o); err != nil {
+			return nil, err
+		}
 	}
 	if err := c.checkRoutes(in.Setup.Routes); err != nil {
 		return nil, err
@@ -57,6 +63,11 @@ func (c *Console) checkJobOptions(s session, in action, at time.Time) ([]string,
 
 // Called inside the same transaction as the plan, replica and audit records.
 func (c *Console) saveJobOptions(s session, id string, in action) error {
+	if o := in.Setup.Options; o != nil {
+		if err := c.writePlanOptions(id, *o); err != nil {
+			return err
+		}
+	}
 	if in.Policy != nil {
 		at := time.Now()
 		view, err := backup.Plan(c.db, id, *in.Policy, at)

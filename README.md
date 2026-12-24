@@ -60,6 +60,21 @@ python3 -B deploy/setup.py --home "$demo/instance" --source "$demo/source" --adm
 3. 打开 **备份版本 → 浏览 / 恢复**，勾选 `合同.txt`，选择隔离目标 `sandbox`，点击 **预览恢复 → 开始恢复**。
 4. 在安装目录的 `recovered/` 下找到恢复的文件，核对内容。按 `Ctrl+C` 停止前台服务，实例和备份会保留。
 
+## 给任务选择主池和采集规则
+
+沿用上面的示例，停止服务后，可用安装账号登记第二个本地主池。父目录须存在，目标目录由程序创建，不能与数据源、控制目录或其他池重叠。
+
+```bash
+"$demo/instance/alinkbackup" primary-add -state "$demo/instance/state" -name cold -pool "$demo/cold"
+"$demo/instance/console" serve
+```
+
+管理员在 **备份任务 → 采集设置** 选择 `cold`。切换后首次备份重新传输文件，旧版本仍从原池恢复。所有已登记的主池都需要保持在线，路径失效或标识异常会阻止启动或备份。登记后请更新独立保存的控制配置和控制备份。启用这些设置后请勿用旧版程序打开实例。
+
+- 普通文件目录支持每行一条 rsync 排除规则，例如 `/cache/` 或 `*.tmp`。本机目录可先预览采集和排除样本。数据库、Windows 和虚拟机批次须完整采集。
+- 任务限速按 KiB/s 设置，同时受全局上限约束。超时按小时设置，任务值优先。两项填 0 均沿用全局设置。
+- 独立运行 `backup` 时用 `-primary cold`、`-exclude '*.tmp'`、`-rsync-kib 4096` 和 `-backup-hours 4` 指定本次参数。`-exclude` 可重复传入。
+
 ## 配置数据源和副本
 
 主池使用本地文件系统。副本池独立配置，可选本地磁盘、挂载的 NAS、SFTP 或 S3 兼容对象存储。同一台机器上的两个目录适合演练，生产副本应放到独立设备或异地。

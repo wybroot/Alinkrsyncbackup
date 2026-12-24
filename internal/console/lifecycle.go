@@ -10,6 +10,7 @@ import (
 )
 
 type planConfig struct {
+	Options                backup.PlanOptions
 	Freshness              freshnessPolicy
 	Flow                   flowRule
 	Name, Host, Cron, Zone string
@@ -60,6 +61,10 @@ func (c *Console) planConfig(id string) (planConfig, error) {
 				p.Routes = append(p.Routes, route[0])
 			}
 		}
+	}
+	p.Options, err = c.planOptions(id)
+	if err != nil {
+		return p, err
 	}
 	p.Flow, err = c.flowFor(id)
 	return p, err
@@ -120,6 +125,7 @@ func (c *Console) inspectPlan(s session, id string) (lifecycle, error) {
 	data, _ := json.Marshal([]any{id, view})
 	view.Token = fmt.Sprintf("%x", sha256.Sum256(data))
 	if s.Role != "admin" {
+		view.Config.Options = backup.PlanOptions{}
 		view.Config.Routes = nil
 		view.Config.Flow.Before = ""
 	}
@@ -176,7 +182,7 @@ func (c *Console) lifecycleAction(s session, id, op string, in action) (any, err
 		err = c.db.Exec("UPDATE plans SET due=? WHERE id=?", stamp(due), id)
 	case "clone":
 		p.Policy.Enabled = false
-		result, _, e := c.change(s, "POST /api/v1/jobs", "", "", action{Name: in.Name, Host: p.Host, Cron: p.Cron, Zone: p.Zone, Policy: &p.Policy, Setup: &jobSetup{Routes: p.Routes}})
+		result, _, e := c.change(s, "POST /api/v1/jobs", "", "", action{Name: in.Name, Host: p.Host, Cron: p.Cron, Zone: p.Zone, Policy: &p.Policy, Setup: &jobSetup{Routes: p.Routes, Options: &p.Options}})
 		if e != nil {
 			return nil, e
 		}

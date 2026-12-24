@@ -66,6 +66,10 @@ func Open(path string, create bool) (*DB, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := db.Exec("CREATE TABLE IF NOT EXISTS primary_locations(id TEXT PRIMARY KEY REFERENCES runs(id),name TEXT NOT NULL,pool TEXT NOT NULL)"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &db, nil
 }
 

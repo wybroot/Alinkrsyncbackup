@@ -27,6 +27,11 @@ type fixture struct {
 
 func setup(t *testing.T) *fixture {
 	t.Helper()
+	return setupWithPrimary(t, "")
+}
+
+func setupWithPrimary(t *testing.T, primary string) *fixture {
+	t.Helper()
 	dir := t.TempDir()
 	f := &fixture{state: filepath.Join(dir, "control"), path: filepath.Join(dir, "sources.json"), src: filepath.Join(dir, "private-source")}
 	must(t, os.Mkdir(f.src, 0700))
@@ -34,6 +39,9 @@ func setup(t *testing.T) *fixture {
 	config, _ := json.Marshal(map[string]backup.Source{"web": {Local: f.src}, "db": {Local: f.src}})
 	must(t, os.WriteFile(f.path, config, 0600))
 	must(t, backup.Init(f.state, filepath.Join(dir, "pool")))
+	if primary != "" {
+		must(t, backup.AddPrimary(f.state, primary, filepath.Join(dir, "extra")))
+	}
 	store, err := backup.Open(f.state)
 	must(t, err)
 	t.Cleanup(store.Close)

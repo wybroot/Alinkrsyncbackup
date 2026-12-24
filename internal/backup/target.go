@@ -93,6 +93,11 @@ func (s *Store) CheckTarget(t Target) error {
 	if t.ID == s.Repo {
 		return errors.New("禁止复制到原仓库")
 	}
+	for _, p := range s.Primaries {
+		if err := t.CheckPaths(p.Root); err != nil {
+			return err
+		}
+	}
 	return t.CheckPaths(s.Pool, s.state)
 }
 

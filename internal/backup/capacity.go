@@ -39,6 +39,7 @@ type Capacity struct {
 type Health struct {
 	Repo            string
 	Capacity        Capacity
+	Primaries       map[string]Volume `json:",omitempty"`
 	WorkDirectories int
 	Rsync           bool
 	Status          string
@@ -74,23 +75,38 @@ func volume(st unix.Statfs_t) Volume {
 	return v
 }
 
-func (s *Store) Capacity() Capacity {
-	read := func(path string) Volume {
-		var st unix.Statfs_t
-		measure := s.statfs
-		if measure == nil {
-			measure = unix.Statfs
-		}
-		if measure(path, &st) != nil {
-			return volume(unix.Statfs_t{})
-		}
-		return volume(st)
-	}
-	c := Capacity{Control: read(s.state), Pool: volume(unix.Statfs_t{})}
-	if s.checkPool() == nil {
-		c.Pool = read(s.Pool)
+func (s *Store) Capacity() Capacity { return s.PrimaryCapacity(s.writing) }
+
+func (s *Store) PrimaryCapacity(name string) Capacity {
+	c := Capacity{Control: s.readVolume(s.state), Pool: volume(unix.Statfs_t{})}
+	if s.root(name) != "" && s.checkPool() == nil {
+		c.Pool = s.readVolume(s.root(name))
 	}
 	return c
+}
+
+func (s *Store) AdditionalCapacity() map[string]Volume {
+	volumes := make(map[string]Volume, len(s.Primaries))
+	for name, p := range s.Primaries {
+		if name == "" || name == "default" || s.checkPrimary(name) != nil {
+			volumes[name] = volume(unix.Statfs_t{})
+			continue
+		}
+		volumes[name] = s.readVolume(p.Root)
+	}
+	return volumes
+}
+
+func (s *Store) readVolume(path string) Volume {
+	var st unix.Statfs_t
+	measure := s.statfs
+	if measure == nil {
+		measure = unix.Statfs
+	}
+	if measure(path, &st) != nil {
+		return volume(unix.Statfs_t{})
+	}
+	return volume(st)
 }
 
 func (c Capacity) Check(bytes, inodes uint64) error {
@@ -128,7 +144,7 @@ func HealthCheck(state string) (Health, error) {
 	if err != nil {
 		return Health{}, err
 	}
-	h := Health{Repo: s.Repo, Capacity: s.Capacity(), Status: "ok"}
+	h := Health{Repo: s.Repo, Capacity: s.Capacity(), Primaries: s.AdditionalCapacity(), Status: "ok"}
 	info, err := os.Lstat(filepath.Join(s.state, "catalog.db"))
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 		return Health{}, errors.New("控制数据库缺失或不可用")
@@ -137,13 +153,25 @@ func HealthCheck(state string) (Health, error) {
 		h.Status = "warning"
 	}
 	h.Rsync = unix.Access("/usr/bin/rsync", unix.X_OK) == nil
-	items, err := os.ReadDir(filepath.Join(s.Pool, "work"))
-	if err != nil {
-		return Health{}, err
-	}
-	for _, item := range items {
-		if item.IsDir() && idPattern.MatchString(item.Name()) {
-			h.WorkDirectories++
+	for _, name := range append(s.PrimaryNames(), "") {
+		if name != "" {
+			v := h.Primaries[name]
+			if v.Status == "warning" {
+				h.Status = "warning"
+			}
+			if err = (Capacity{Pool: v, Control: h.Capacity.Control}).Check(0, 0); err != nil {
+				h.Status = "blocked"
+				return h, fmt.Errorf("主池 %s: %w", name, err)
+			}
+		}
+		items, err := os.ReadDir(filepath.Join(s.root(name), "work"))
+		if err != nil {
+			return Health{}, err
+		}
+		for _, item := range items {
+			if item.IsDir() && idPattern.MatchString(item.Name()) {
+				h.WorkDirectories++
+			}
 		}
 	}
 	if err = h.Capacity.Check(0, 0); err != nil {

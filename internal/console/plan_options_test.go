@@ -1,0 +1,76 @@
+package console
+
+import (
+	"alinkbackup/internal/backup"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestPrimaryPlanOptions(t *testing.T) {
+	f := setupWithPrimary(t, "cold")
+	a := f.login(t, "boss", "admin", "")
+	job := a.job(t)
+	ops := f.login(t, "ops", "operator", "web")
+	must(t, os.WriteFile(filepath.Join(f.src, "草稿.tmp"), []byte("x"), 0600))
+	path := "jobs/" + job
+	opts := backup.PlanOptions{Primary: "cold", RsyncKiB: 1024, BackupHours: 3, Exclude: []string{"*.tmp"}}
+	encode := func(x any) string { b, e := json.Marshal(x); must(t, e); return string(b) }
+	payload := func(o backup.PlanOptions) string {
+		return encode(action{Token: lifecycleFor(t, a, job).Token, Options: &o})
+	}
+	body := payload(opts)
+	sample := encode(action{Host: "web", Options: &opts})
+	ops.call(t, "POST", "jobs/sample", sample, 403)
+	ops.call(t, "PUT", path+"/options", body, 403)
+	raw := a.call(t, "POST", "jobs/sample", sample, 200)
+	if !strings.Contains(raw, `"Included":["报告"]`) || !strings.Contains(raw, `"Excluded":["草稿.tmp"]`) {
+		t.Fatal(raw)
+	}
+	for _, bad := range []backup.PlanOptions{{Primary: "fake"}, {Exclude: []string{"../bad"}}, {RsyncKiB: -1}, {BackupHours: 169}} {
+		a.call(t, "PUT", path+"/options", payload(bad), 403)
+	}
+	a.call(t, "PUT", path+"/options", body, 200)
+	a.call(t, "PUT", path+"/options", body, 403)
+	id := a.post(t, path+"/runs", "{}")
+	a.call(t, "PUT", path+"/options", payload(backup.PlanOptions{}), 403)
+	pinned, e := f.c.readOptions("SELECT body FROM run_options WHERE run=?", id)
+	must(t, e)
+	if encode(pinned) != encode(opts) {
+		t.Fatal(pinned)
+	}
+	ok, e := f.c.runOne(t.Context())
+	must(t, e)
+	if !ok {
+		t.Fatal("not run")
+	}
+	v, _, e := f.c.store.Verify(t.Context(), id)
+	must(t, e)
+	if v.Primary != "cold" || v.Entries != 1 {
+		t.Fatal(v)
+	}
+	if raw := a.call(t, "GET", "dashboard?history=1", "", 200); !strings.Contains(raw, `"primary":"cold"`) || strings.Contains(raw, filepath.Dir(f.src)) {
+		t.Fatal("wrong primary or leaked root")
+	}
+	a.call(t, "PUT", path+"/options", payload(backup.PlanOptions{}), 200)
+	a.key = token()
+	id2 := a.post(t, path+"/runs", "{}")
+	_, e = f.c.runOne(t.Context())
+	must(t, e)
+	v, _, e = f.c.store.Verify(t.Context(), id2)
+	must(t, e)
+	if v.Primary != "" || v.Entries != 2 {
+		t.Fatal(v)
+	}
+	_, _, e = f.c.store.Verify(t.Context(), id)
+	must(t, e)
+	wizard := action{Name: "secondary", Host: "web", Cron: "0 2 * * *", Zone: "UTC", Setup: &jobSetup{Options: &opts}}
+	ops.call(t, "POST", "jobs/preview", encode(wizard), 403)
+	a.call(t, "POST", "jobs/preview", encode(wizard), 200)
+	newjob := a.post(t, "jobs", encode(wizard))
+	if got := lifecycleFor(t, a, newjob).Config.Options; encode(got) != encode(opts) {
+		t.Fatal(got)
+	}
+}

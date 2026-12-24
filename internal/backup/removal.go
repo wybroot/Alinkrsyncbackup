@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 )
 
-func (s *Store) tombstone(id string) string { return filepath.Join(s.Pool, "tombstones", id) }
+func (s *Store) tombstone(id string) string {
+	return filepath.Join(s.root(s.location(id)), "tombstones", id)
+}
 func (s *Store) deletionMessage(id string) []byte {
 	return []byte("alinkbackup/delete/v1\x00" + s.Repo + ":" + id)
 }
@@ -58,11 +60,14 @@ func (s *Store) resumeRemovals() error {
 	return nil
 }
 func (s *Store) remove(id string) error {
+	if err := s.checkPool(); err != nil {
+		return err
+	}
 	if !idPattern.MatchString(id) {
 		return errors.New("无效清理标识")
 	}
 	for _, dir := range []string{"trash", "tombstones"} {
-		path := filepath.Join(s.Pool, dir)
+		path := filepath.Join(s.root(s.location(id)), dir)
 		if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return err
 		}
@@ -70,7 +75,7 @@ func (s *Store) remove(id string) error {
 			return err
 		}
 	}
-	if err := syncDir(s.Pool); err != nil {
+	if err := syncDir(s.root(s.location(id))); err != nil {
 		return err
 	}
 	if _, err := s.record(s.version(id), id); err != nil {
@@ -80,7 +85,7 @@ func (s *Store) remove(id string) error {
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(s.Pool, "tombstones", ".pending-"+newID())
+	tmp := filepath.Join(s.root(s.location(id)), "tombstones", ".pending-"+newID())
 	if err = writeNew(tmp, ed25519.Sign(priv, s.deletionMessage(id))); err != nil {
 		return err
 	}
@@ -96,7 +101,7 @@ func (s *Store) finalizeRemoval(id string) error {
 		return err
 	}
 	for _, name := range []string{"trash", "tombstones"} {
-		if err := checkDir(filepath.Join(s.Pool, name)); err != nil {
+		if err := checkDir(filepath.Join(s.root(s.location(id)), name)); err != nil {
 			return err
 		}
 	}
@@ -107,7 +112,7 @@ func (s *Store) finalizeRemoval(id string) error {
 	if !marked {
 		return errors.New("缺少已签名删除记录")
 	}
-	trash := filepath.Join(s.Pool, "trash", id)
+	trash := filepath.Join(s.root(s.location(id)), "trash", id)
 	if _, err := os.Lstat(s.version(id)); err == nil {
 		if _, err = s.record(s.version(id), id); err != nil {
 			return err

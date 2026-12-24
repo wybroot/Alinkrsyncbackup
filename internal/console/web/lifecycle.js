@@ -12,7 +12,7 @@ const planActions={
 function planButtons(job,admin){
  const archived=job.archived==="1";
  const edit=archived?"":button("run","立即备份",job.id)+button("job","编辑计划",job.id)+button("retention","保留策略",job.id);
- const extra=(admin&&!archived?button("flow","任务编排",job.id)+button("freshness","备份时效",job.id):"")+(admin?button("replicate","创建副本",job.id)+button("job-notifications","任务通知",job.id):"");
+ const extra=(admin&&!archived?button("plan-options","采集设置",job.id)+button("flow","任务编排",job.id)+button("freshness","备份时效",job.id):"")+(admin?button("replicate","创建副本",job.id)+button("job-notifications","任务通知",job.id):"");
  return edit+extra+(admin||!archived?button("lifecycle","任务管理",job.id):"");
 }
 
@@ -20,7 +20,7 @@ function planSummary(p){
  const rules=Object.entries(retainFields).map(([key,label])=>label+" "+p.Policy[key]).join(" · ");
  const routes=p.Routes==null?"跟随系统":p.Routes.length?p.Routes.join("、"):"仅站内";
  return esc(p.Name)+" · "+esc(p.Host)+"<small>"+(p.Archived?"已归档":p.Enabled?"已启用":"已停用")+" · "+esc(p.Cron)+" · "+esc(p.Zone)+"</small>"+
-  "<small>自动清理"+(p.Policy.Enabled?"开启":"关闭")+" · "+esc(rules)+"</small><small>通知 · "+esc(routes)+"</small>"+freshnessSummary(p.Freshness)+(p.Flow?flowInfo(p.Flow.Before,p.Flow.Start,p.Flow.End,p.Flow.Retries):"");
+  "<small>自动清理"+(p.Policy.Enabled?"开启":"关闭")+" · "+esc(rules)+"</small><small>通知 · "+esc(routes)+"</small>"+planInfo(p.Options)+freshnessSummary(p.Freshness)+(p.Flow?flowInfo(p.Flow.Before,p.Flow.Start,p.Flow.End,p.Flow.Retries):"");
 }
 
 function managementHTML(view,admin){

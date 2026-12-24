@@ -187,6 +187,13 @@ test("wizard restricts admin options and omits stale choices",()=>{
  assert.equal(run('payload.Recheck'),undefined);
  assert.equal(run('wizardPayload(entries,false,[]).Policy'),undefined);
 });
+test("primary selection and exclusion settings escape values and preserve glob syntax",()=>{
+ const {run}=consoleUI();
+ const html=run(`data.primaries=["cold","<unsafe>"];planFields({Primary:"cold",Exclude:["</textarea><img>","*.tmp"]})`);
+ assert.match(html,/value="cold" selected/);
+ assert.doesNotMatch(html,/<img>|<unsafe>/);
+ assert.deepEqual(JSON.parse(run(`JSON.stringify(planValues(new Map([["Primary","cold"],["RsyncKiB","500"],["BackupHours","4"],["Exclude","*.tmp\\r\\n\\n/cache/"]])))`)),{Primary:"cold",RsyncKiB:500,BackupHours:4,Exclude:["*.tmp","/cache/"]});
+});
 test("wizard back, re-preview, confirm and copy schedule",async()=>{
  const {run}=consoleUI();
  await run(`(async()=>{
@@ -195,7 +202,7 @@ test("wizard back, re-preview, confirm and copy schedule",async()=>{
   data.channels={ops:"email"};
   dialog.showModal=()=>{dialog.open=true};dialog.close=()=>{dialog.open=false};
   const form=$("#jobWizard"),btn={},items=Array.from({length:5},()=>({classList:{toggle(){}},querySelectorAll(){return []}}));
-  Object.assign(form,{isConnected:true,querySelectorAll:()=>items,querySelector:s=>s==="button.primary"?btn:{},
+  Object.assign(form,{isConnected:true,addEventListener(){},querySelectorAll:()=>items,querySelector:s=>s==="button.primary"?btn:{},
    elements:{Host:{value:"files"},Preset:{},Cron:{},Target:{},RouteMode:{}}});
   const values={Name:"档案",Host:"files",Zone:"Asia/Shanghai",Cron:"0 2 * * *",Enabled:"yes",Cleanup:"yes",RouteMode:"selected",CopyCron:"0 5 * * *",Recheck:"yes",Target:"vault",...retainDefaults};
   globalThis.FormData=class extends Map{constructor(){super(Object.entries(values))}getAll(){return ["ops"]}};

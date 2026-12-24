@@ -79,7 +79,7 @@ func (s *Store) validateDatabase(src Source) error {
 	}
 	for _, p := range []string{d.CA, d.Credentials} {
 		real, err := filepath.EvalSymlinks(p)
-		if err != nil || overlap(real, s.Pool) || overlap(real, s.state) {
+		if err != nil || s.overlapsPrimary(real) || overlap(real, s.state) {
 			return ErrDBConfig
 		}
 		info, err := os.Lstat(p)

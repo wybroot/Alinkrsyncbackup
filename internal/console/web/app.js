@@ -30,7 +30,7 @@ const size=x=>{
  const n=Math.max(0,Math.min(4,Math.floor(Math.log2(Number(x)||1)/10)));
  return (Number(x)/1024**n).toFixed(n?1:0)+" "+["B","KiB","MiB","GiB","TiB"][n];
 };
-function capacityTable(capacity){
+function capacityTable(capacity,additional){
  if(!capacity)return "";
  const gauge=(free,total,format)=>{
   if(!total)return "未报告";
@@ -38,7 +38,7 @@ function capacityTable(capacity){
   return "<meter min='0' low='80' high='95' optimum='0' max='100' value='"+used+"'></meter> "+
    (Math.floor(used*10)/10).toFixed(1)+"%<small>剩余 "+format(free)+" / "+format(total)+"</small>";
  };
- return table("容量监测",["位置","空间使用率","inode 使用率","状态"],[["主池",capacity.Pool],["控制目录",capacity.Control]].map(([name,v])=>[
+ return table("容量监测",["位置","空间使用率","inode 使用率","状态"],[["默认主池",capacity.Pool],...Object.entries(additional||{}).map(([name,v])=>["主池 "+esc(name),v]),["控制目录",capacity.Control]].map(([name,v])=>[
    name,gauge(v.Free,v.Total,size),gauge(v.FreeInodes,v.Inodes,n=>n.toLocaleString("zh-CN")),
    esc(v.Message||"正常")
  ]))+"<p class='hint'>使用率达到 80% 时预警，达到 95% 时暂停新备份。同一文件系统的可用量不能相加。</p>";
@@ -179,7 +179,7 @@ function render(){
  const jobTable=()=>table("任务与计划",["任务 / 来源","计划","下次执行","最近可用版本","最近运行",...(write?["操作"]:[])],jobs.filter(j=>matchesJobFilter(j,focusList)).map(j=>[
   esc(j.name)+"<small>"+esc(hosts.find(h=>h.id===j.host)?.name||j.host)+"</small>"+
    (hosts.find(h=>h.id===j.host)?.type==="Windows · 静态文件批次"?"<small>签发凭证用任务 ID · "+esc(j.id)+"</small>":""),
-  (j.archived==="1"?"已归档":j.due==="0"?"已停用":esc(j.cron))+"<small>"+esc(j.zone)+"</small>"+flowBadge(flows.get(j.id)),when(j.due),when(j.latest)+freshnessBadge(j)+"<small>最近主池演练通过 "+when(j.lastDrill)+"</small><small>"+button("history","查看版本",j.id)+"</small>",badge(j.lastState),
+  (j.archived==="1"?"已归档":j.due==="0"?"已停用":esc(j.cron))+"<small>"+esc(j.zone)+"</small>"+flowBadge(flows.get(j.id))+"<small>主池 · "+esc(j.primary||"默认主池")+"</small>",when(j.due),when(j.latest)+freshnessBadge(j)+"<small>最近主池演练通过 "+when(j.lastDrill)+"</small><small>"+button("history","查看版本",j.id)+"</small>",badge(j.lastState),
   ...(write?[planButtons(j,admin)]:[])
  ]),focusList?"没有符合条件的任务":"尚未创建任务。请先登记来源。");
  const runTable=rows=>table("运行记录",["任务 / 触发者","排队时间","耗时","状态","阶段与结果",...(write?["操作"]:[])],rows.map(r=>[
@@ -206,7 +206,7 @@ function render(){
  case "hosts":html=table("已登记来源",["名称","来源标识","类型","最近检查","检查时间",...(admin?["操作"]:[])],hosts.map(h=>[esc(h.name),esc(h.id),esc(h.type),esc(h.probe||"未检查"),when(h.checked),...(admin?[button("probe","测试连接",h.id)]:[])]),"暂无已登记来源");break;
  case "runs":html=(focusList?button("page","进行中 · 显示全部记录","runs"):"")+runTable(focusList==="active"?runs.filter(active):runs);break;
  case "versions":html=(restore?archiveButtons():"")+table("备份版本 · 第 "+historyCursors.length+" 页",["任务 / 版本 ID","数据时间 / 批次","状态 / 最近校验","条目 / 大小","保护状态",...(restore?["恢复"]:[]),...(write?["操作"]:[])],versions.map(v=>[
-  esc(v.name)+"<small>"+esc(v.id)+"</small>",when(v.dataTime)+"<small>"+esc(v.batch||"文件采集")+"</small>",
+  esc(v.name)+"<small>"+esc(v.id)+"</small><small>主池 · "+esc(v.primary||"默认主池")+"</small>",when(v.dataTime)+"<small>"+esc(v.batch||"文件采集")+"</small>",
   badge(v.status)+"<small>"+(v.requested==="1"?"等待校验":when(v.checked))+"</small>",
   esc(v.entries)+"<small>"+size(v.bytes)+"</small>",
   guardStatus(v),
@@ -225,7 +225,7 @@ function render(){
    progress(c)+"<small>"+esc(c.attempts)+" 次</small>",when(c.checked),
    ...(write?[(c.state==="succeeded"?button("recheck","复核副本",c.id):["waiting","failed"].includes(c.state)?button("retry",c.state==="failed"?(Number(c.checked)?"重试复核":"重试原版本"):"立即复制",c.id):"")+(admin&&["waiting","queued","failed"].includes(c.state)?button("abandon","放弃",c.id):"")]:[])
   ]));break;
- case "pool":html=table("本机存储池",["仓库标识","可用空间","发布检查"],[[esc(data.repo),size(data.free),"签名清单 · 全量读回校验"]])+capacityTable(data.capacity)+
+ case "pool":html=table("本机存储池",["仓库标识","可用空间","发布检查"],[[esc(data.repo),size(data.free),"签名清单 · 全量读回校验"]])+capacityTable(data.capacity,data.primaryCapacity)+
   (admin?targetTable(targets):"");break;
  case "audit":html=table("最近操作",["时间","账号","操作","对象标识"],data.audit.map(a=>[when(a.at),esc(a.actor),esc(a.action),esc(a.target)]));break;
  }
@@ -480,6 +480,7 @@ document.addEventListener("click",async e=>{
   if(op==="cleanup-list"){await cleanupList(id);return}
   if(op==="replica-retention"){await replicaRetentionEditor(id);return}
   if(op==="freshness"){await freshnessEditor(id);return}
+  if(op==="plan-options"){await planOptionsEditor(id);return}
   if(op==="flow"){await flowEditor(id);return}
   if(op==="lifecycle"){await managePlan(id);return}
   if(op==="job-notifications"){jobNotifications(id);return}

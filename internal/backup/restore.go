@@ -109,7 +109,7 @@ func (s *Store) Restore(ctx context.Context, id, selection, to string, owners bo
 	if err != nil {
 		return result, err
 	}
-	if overlap(dest, s.state) || overlap(dest, s.Pool) {
+	if overlap(dest, s.state) || s.overlapsPrimary(dest) {
 		return result, errors.New("恢复位置不能与控制目录或存储池重叠")
 	}
 	if _, err = os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
