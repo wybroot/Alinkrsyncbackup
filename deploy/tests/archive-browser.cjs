@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const { execFileSync, spawn } = require("node:child_process");
-const { randomBytes } = require("node:crypto");
+const { randomBytes,createHash } = require("node:crypto");
 const { once } = require("node:events");
 const fs = require("node:fs");
 const net = require("node:net");
@@ -426,6 +426,27 @@ async function main() {
       if(fmt==="json") assert.equal(JSON.parse(text).length,1);
       else assert.equal(text.trim().split("\n").length,2);
     }
+    const archiveDone=page.waitForEvent("download");
+    await action("audit-archive").click();
+    const zip=await archiveDone;
+    const downloaded=await zip.path();
+    assert.match(zip.suggestedFilename(),/^audit-[0-9a-f]{32}\.zip$/);
+    const zipHash=createHash("sha256").update(fs.readFileSync(downloaded)).digest("hex");
+    const auditLog=await request("dashboard?audit=1&action="+encodeURIComponent("归档操作审计")+"&outcome=succeeded");
+    assert.ok(auditLog.audit.some(row=>row.target.includes(zipHash)));
+    const checked=JSON.parse(execFileSync("python3",[path.resolve(__dirname,"../verify_audit.py"),downloaded,"--sha256",zipHash],{encoding:"utf8"}));
+    assert.equal(checked.rows,1);
+    assert.equal(checked.parts,1);
+    assert.equal("audit-"+checked.id+".zip",zip.suggestedFilename());
+    const stalled=/\/api\/v1\/audit\/archive\?/;
+    let release;
+    const hold=new Promise(resolve=>{release=resolve});
+    await page.route(stalled,async route=>{await hold;await route.abort().catch(()=>{})});
+    await action("audit-archive").click();
+    await action("audit-cancel").click();
+    release();
+    await page.locator("#auditProgress").filter({hasText:"已取消归档"}).waitFor();
+    await page.unroute(stalled);
     fs.renameSync(file("offline"),file("vault"));
     fs.renameSync(path.join(src,"不选"),path.join(src,"移动后"));
     fs.chmodSync(path.join(src,"报告"),0o400);
@@ -512,7 +533,7 @@ async function main() {
     await team.locator("#signin").waitFor();
     await team.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json"], hostGrouping: true, grantRevoked: true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
+    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json","zip"], auditCanceled:true, hostGrouping: true, grantRevoked: true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
       exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", directoryReviews: dirs.Counts, fileLocations: trace.Items.length, fileCheck: trace.Items[0].check, nextBatchFiles: 3, pending: complete.Pending,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,

@@ -58,6 +58,13 @@ func auditResult(db *catalog.DB, actor, action, target, state string) error {
 // Scope is enforced for every page, including exports. Never expose arbitrary
 // diagnostic text in audit.result from the storage engine.
 func (c *Console) auditPage(s session, q url.Values, limit int) ([]record, string, error) {
+	return c.auditPageThrough(s, q, limit, nil)
+}
+
+// Capture independent sequence ceilings because timestamps can be equal or backdated.
+type auditCeilings struct{ activity, worker string }
+
+func (c *Console) auditPageThrough(s session, q url.Values, limit int, through *auditCeilings) ([]record, string, error) {
 	const userEvents = `SELECT at,actor,action,target,outcome,1 AS source,seq FROM activity`
 	const workerEvents = `SELECT unixepoch(at) AS at,'@worker' AS actor,CASE action WHEN 'expire' THEN '已按保留策略清理' WHEN 'backup' THEN '主池备份'
  WHEN 'restore' THEN '主池恢复' WHEN 'verify' THEN '主池校验' WHEN 'auto-lock' THEN '版本自动锁定'
@@ -127,16 +134,26 @@ func (c *Console) auditPage(s session, q url.Values, limit int) ([]record, strin
 	// An event outside its own source's first page cannot enter the
 	// combined first page. Apply every filter before either local limit.
 	maxRows := strconv.Itoa(limit + 1)
-	branch := func(events string) string {
-		return "SELECT * FROM (SELECT * FROM (" + events + ")" + sql + " ORDER BY at DESC,seq DESC LIMIT " + maxRows + ")"
+	var values []string
+	branch := func(events string, worker bool) string {
+		where := sql
+		values = append(values, args...)
+		if through != nil {
+			where += " AND seq<=CAST(? AS INTEGER)"
+			end := through.activity
+			if worker {
+				end = through.worker
+			}
+			values = append(values, end)
+		}
+		return "SELECT * FROM (SELECT * FROM (" + events + ")" + where + " ORDER BY at DESC,seq DESC LIMIT " + maxRows + ")"
 	}
-	combined := branch(userEvents)
+	combined := branch(userEvents, false)
 	if (s.Role == "admin" || s.Role == "auditor") && (strings.TrimSpace(q.Get("actor")) == "" || strings.TrimSpace(q.Get("actor")) == "@worker") {
-		combined += " UNION ALL " + branch(workerEvents)
-		args = append(args, args...)
+		combined += " UNION ALL " + branch(workerEvents, true)
 	}
 	sql = "SELECT * FROM (" + combined + ") ORDER BY at DESC,source DESC,seq DESC LIMIT " + maxRows
-	rows, err := c.records("at actor action target outcome source seq", sql, args...)
+	rows, err := c.records("at actor action target outcome source seq", sql, values...)
 	if err != nil {
 		return nil, "", err
 	}

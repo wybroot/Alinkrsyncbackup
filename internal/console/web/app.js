@@ -85,15 +85,45 @@ function auditFilters(area){
 }
 function auditTable(){
  const note=["admin","auditor"].includes(data.me.Role)?"全部账号":"仅当前账号";
- return '<p class="hint">'+note+' · 已记录表示操作已登记，执行结果请查看后续记录。导出按上次查询条件重新读取，最多 5000 条。</p>'+
- button("audit-csv","导出 CSV")+" "+button("audit-json","导出 JSON")+
+ return '<p class="hint">'+note+' · 已记录表示操作已登记，执行结果请查看后续记录。按上次查询条件导出。CSV 和 JSON 最多 5000 条，ZIP 包含全部匹配记录，每 1000 条一份，不删除原记录。</p>'+
+ button("audit-csv","导出 CSV")+" "+button("audit-json","导出 JSON")+" "+button("audit-archive","归档 ZIP")+'<span id="auditProgress" role="status"></span>'+
  table("操作审计",["时间","账号","操作","对象标识","结果"],(data.audit||[]).map(a=>[when(a.at),esc(a.actor),esc(a.action),esc(a.target),auditLabels[a.outcome]||"已记录"]),"没有匹配的操作记录")+
  (auditCursors.length>1?button("audit-prev","上一页"):"")+" 第 "+auditCursors.length+" 页 "+(data.nextAudit?button("audit-next","下一页"):"");
 }
 function auditCSV(items){
  return csvDocument([["时间（UTC）","账号","操作","对象标识","结果"],...items.map(a=>[new Date(Number(a.at)*1000).toISOString(),a.actor,a.action,a.target,auditLabels[a.outcome]||"已记录"])]);
 }
+let auditTransfer=null;
+function cancelAuditTransfer(){
+ auditTransfer?.abort();
+ auditTransfer=null;
+}
+async function saveAuditArchive(){
+ const current=generation,query=new URLSearchParams(auditQuery),progress=$("#auditProgress");
+ query.delete("start");query.delete("end");
+ const transfer=new AbortController();
+ cancelAuditTransfer();auditTransfer=transfer;
+ progress.innerHTML=' 正在归档… '+button("audit-cancel","取消归档");
+ try{
+  const response=await fetch("/api/v1/audit/archive?"+query,{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":data.me.CSRF},body:"{}",signal:transfer.signal});
+  if(!response.ok)throw Error((await response.text()).trim()||"归档失败");
+  const name=response.headers.get("Content-Disposition")?.match(/"(audit-[a-f0-9]{32}\.zip)"/)?.[1];
+  if(!name||response.headers.get("Content-Type")!=="application/zip")throw Error("归档响应格式无效");
+  const blob=await response.blob();
+  if(transfer.signal.aborted||current!==generation||page!=="audit")return;
+  const a=document.createElement("a");
+  a.download=name;a.href=URL.createObjectURL(blob);
+  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+  progress.textContent=" 已生成 "+name+" · "+size(blob.size)+"。可在操作审计中核对 SHA-256。";
+ }catch(err){
+  if(transfer.signal.aborted){progress.textContent=" 已取消归档";return}
+  progress.textContent=" 未保存归档";
+  throw err;
+ }finally{if(auditTransfer===transfer)auditTransfer=null}
+}
 async function auditCommand(op){
+ if(op==="audit-cancel"){cancelAuditTransfer();return}
+ if(op==="audit-archive")return saveAuditArchive();
  if(op==="audit-csv"||op==="audit-json"){
   const current=generation;
   const rows=await api("audit/export?"+auditQuery,"POST",{});
@@ -181,6 +211,7 @@ async function refreshHistory(){
 const dialog=$("dialog");
 dialog.onclose=()=>{if(!dialog.open){runWatch=null;logID="";stopBackfill();stopArchiveView()}if(!dialog.open&&$("#accountForm,#settingsForm,#connectionForm,#restoreForm,#applyRestore,.incident"))$("#detail").replaceChildren()};
 function signedOut(){
+ cancelAuditTransfer();
  runWatch=null;logID="";
  taskCalendarView=null;taskCalendarRequest++;
  diagnosticFilter="";diagnosticCursors=[];
@@ -328,6 +359,7 @@ async function checkEventSession(current){
  }
 }
 async function refresh(){
+ cancelAuditTransfer();
  clearTimeout(timer);
  const current=++generation;
  try{

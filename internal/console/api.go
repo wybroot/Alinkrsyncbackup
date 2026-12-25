@@ -92,6 +92,7 @@ func (c *Console) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/templates/{op}", c.templateAction)
 	mux.HandleFunc("POST /api/v1/settings/{op}", c.settingsAction)
 	mux.HandleFunc("POST /api/v1/restores/{op}", c.delivery)
+	mux.HandleFunc("POST /api/v1/audit/archive", c.archiveAudit)
 	for _, pattern := range []string{
 		"GET /api/v1/jobs/{id}/lifecycle", "POST /api/v1/jobs/{id}/lifecycle/{op}",
 		"POST /api/v1/jobs/{id}/inspections/{op}", "POST /api/v1/replicas/{id}/inspections/{op}",
