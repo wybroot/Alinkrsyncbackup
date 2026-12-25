@@ -85,3 +85,22 @@ func TestPlanDeadline(t *testing.T) {
 	}
 	t.Logf("1 MiB at 512 KiB/s backup and verify %s", elapsed)
 }
+
+func TestRsyncExitObservation(t *testing.T) {
+	var stages []string
+	ctx := ObserveRsync(t.Context(), func(stage string, code int) {
+		stages = append(stages, fmt.Sprintf("%s/%d", stage, code))
+	})
+	dest := t.TempDir()
+	src := t.TempDir()
+	must(t, runRsync(ctx, []string{"--dry-run", "-r", "--", src + "/", dest}, nil))
+	err := runRsync(ctx, []string{"-r", "--", filepath.Join(src, "missing"), dest}, nil)
+	if err == nil || strings.Join(stages, ",") != "estimate/0,transfer/23" {
+		t.Fatal(stages, err)
+	}
+	canceled, stop := context.WithCancel(ctx)
+	stop()
+	if runRsync(canceled, []string{"--version"}, nil) == nil || len(stages) != 2 {
+		t.Fatal("invented exit code")
+	}
+}

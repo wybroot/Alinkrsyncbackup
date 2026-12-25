@@ -757,8 +757,11 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 		result["jobs"] = jobs
 	}
 	if s.Role != "restorer" {
-		get("runs", "id job name actor created started ended state phase",
-			"SELECT q.id,q.job,p.name,q.actor,q.created,q.started,q.ended,q.state,q.phase FROM queue q JOIN plans p ON p.id=q.job"+filter+" ORDER BY q.ended IS NULL DESC,q.rowid DESC LIMIT 200", s.Scope, s.Scope)
+		get("runs", "id job name actor created started ended state phase estimateExit transferExit entries bytes rate hours primary",
+			`SELECT q.id,q.job,p.name,q.actor,q.created,q.started,q.ended,q.state,q.phase,m.estimate_exit,m.transfer_exit,
+			coalesce(m.entries,b.entries),coalesce(m.bytes,b.bytes),m.rate,m.hours,json_extract(o.body,'$.Primary')
+			FROM queue q JOIN plans p ON p.id=q.job LEFT JOIN run_metrics m ON m.run=q.id
+			LEFT JOIN snapshots b ON b.id=q.id LEFT JOIN run_options o ON o.run=q.id`+filter+" ORDER BY q.ended IS NULL DESC,q.rowid DESC LIMIT 200", s.Scope, s.Scope)
 	}
 	if err == nil {
 		result["versions"], result["nextVersion"], err = c.versions(s, q)

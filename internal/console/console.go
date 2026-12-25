@@ -133,6 +133,7 @@ func openDB(state string) (*catalog.DB, error) {
 			`CREATE TABLE IF NOT EXISTS stagger_history(id INTEGER PRIMARY KEY,actor TEXT NOT NULL,applied INTEGER NOT NULL,changed INTEGER NOT NULL,body TEXT NOT NULL,guards TEXT NOT NULL,restored INTEGER NOT NULL DEFAULT 0,restorer TEXT NOT NULL DEFAULT '')`,
 			"CREATE TABLE IF NOT EXISTS run_options(run TEXT PRIMARY KEY REFERENCES queue(id) ON DELETE CASCADE,body TEXT NOT NULL)",
 			"CREATE TABLE IF NOT EXISTS queue(id TEXT PRIMARY KEY,job TEXT REFERENCES plans(id),actor TEXT,created INTEGER,started INTEGER,ended INTEGER,state TEXT,phase TEXT)",
+			"CREATE TABLE IF NOT EXISTS run_metrics(run TEXT PRIMARY KEY REFERENCES queue(id) ON DELETE CASCADE,estimate_exit INTEGER,transfer_exit INTEGER,entries INTEGER,bytes INTEGER,rate INTEGER,hours INTEGER)",
 			"CREATE TABLE IF NOT EXISTS plan_flows(job TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,predecessor TEXT REFERENCES plans(id),opens TEXT NOT NULL,closes TEXT NOT NULL,retries INTEGER NOT NULL)",
 			"CREATE TABLE IF NOT EXISTS run_flows(run TEXT PRIMARY KEY REFERENCES queue(id),previous TEXT REFERENCES queue(id),opens TEXT NOT NULL,closes TEXT NOT NULL,zone TEXT NOT NULL,retries INTEGER NOT NULL)",
 			"CREATE INDEX IF NOT EXISTS flow_followers ON run_flows(previous)",

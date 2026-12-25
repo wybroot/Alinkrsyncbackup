@@ -201,6 +201,15 @@ async function api(path,method="GET",body){
  }
  return path==="restores/download"?res.blob():res.json();
 }
+function runMetrics(r){
+ const details=[];
+ if(r.primary||r.hours)details.push("主池 "+esc(r.primary||"默认主池"));
+ if(r.entries)details.push(esc(r.entries)+" 个条目 · 逻辑大小 "+size(r.bytes));
+ if(r.estimateExit)details.push("rsync 估算退出码 "+esc(r.estimateExit));
+ if(r.transferExit)details.push("rsync 传输退出码 "+esc(r.transferExit));
+ if(r.hours)details.push((Number(r.rate)?esc(r.rate)+" KiB/s":"未限速")+" · 超时 "+esc(r.hours)+" 小时");
+ return details.map(text=>"<small>"+text+"</small>").join("");
+}
 function progress(r){
  const value=/^[^%\n]*? (\d{1,3})%(?:\s|$)/.exec(r.phase);
  const pct=value?Math.min(100,Number(value[1])):null;
@@ -244,7 +253,7 @@ function render(){
   ...(write?[planButtons(j,admin)]:[])
  ]),focusList?"没有符合条件的任务":"尚未创建任务。请先登记来源。");
  const runTable=rows=>table("运行记录",["任务 / 触发者","排队时间","耗时","状态","阶段与结果",...(write?["操作"]:[])],rows.map(r=>[
-  esc(r.name)+"<small>"+esc(r.actor)+"</small>",when(r.created),r.started?Math.max(0,Math.floor((Number(r.ended)||Date.now()/1000)-Number(r.started)))+" 秒":"—",badge(r.state),progress(r),
+  esc(r.name)+"<small>"+esc(r.actor)+"</small>",when(r.created),r.started?Math.max(0,Math.floor((Number(r.ended)||Date.now()/1000)-Number(r.started)))+" 秒":"—",badge(r.state),progress(r)+runMetrics(r),
   ...(write?[button("log","日志",r.id)+(active(r)&&r.phase!=="发布"&&r.state!=="canceling"?button("cancel","取消",r.id):r.state==="failed"&&!jobs.some(j=>j.id===r.job&&j.archived==="1")?button("run","重试",r.job):"")]:[])
  ]));
  let html;

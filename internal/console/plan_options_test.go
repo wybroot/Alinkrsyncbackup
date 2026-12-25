@@ -46,6 +46,17 @@ func TestPrimaryPlanOptions(t *testing.T) {
 	if !ok {
 		t.Fatal("not run")
 	}
+	var results struct{ Runs []record }
+	must(t, json.Unmarshal([]byte(a.call(t, "GET", "dashboard", "", 200)), &results))
+	if len(results.Runs) != 1 {
+		t.Fatal(results)
+	}
+	metrics := results.Runs[0]
+	for k, want := range map[string]string{"entries": "1", "bytes": "11", "rate": "1024", "hours": "3", "primary": "cold", "estimateExit": "0", "transferExit": "0"} {
+		if metrics[k] != want {
+			t.Fatal(k, metrics)
+		}
+	}
 	v, _, e := f.c.store.Verify(t.Context(), id)
 	must(t, e)
 	if v.Primary != "cold" || v.Entries != 1 {

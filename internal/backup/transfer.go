@@ -175,6 +175,14 @@ func CheckRsync(ctx context.Context) error {
 	return runRsync(ctx, []string{"--version"}, nil)
 }
 
+type rsyncObserverKey struct{}
+
+// ObserveRsync reports actual process exit codes. A signal, launch failure or
+// cancellation without an exit code must never be presented as exit zero.
+func ObserveRsync(ctx context.Context, emit func(stage string, code int)) context.Context {
+	return context.WithValue(ctx, rsyncObserverKey{}, emit)
+}
+
 func runRsync(ctx context.Context, args []string, progress io.Writer) error {
 	cmd := exec.CommandContext(ctx, "/usr/bin/rsync", args...)
 	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/bin:/bin"}
@@ -186,7 +194,21 @@ func runRsync(ctx context.Context, args []string, progress io.Writer) error {
 	}
 	var stderr limitedError
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	if emit, ok := ctx.Value(rsyncObserverKey{}).(func(string, int)); ok && emit != nil && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() >= 0 {
+		stage := "transfer"
+		for _, arg := range args {
+			if arg == "--" {
+				break
+			}
+			if arg == "--dry-run" {
+				stage = "estimate"
+				break
+			}
+		}
+		emit(stage, cmd.ProcessState.ExitCode())
+	}
+	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

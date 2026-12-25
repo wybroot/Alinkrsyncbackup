@@ -22,6 +22,12 @@ func (c *Console) finish(id, state, msg string) error {
 	if err := c.db.Exec("UPDATE queue SET state=?,phase=?,ended=unixepoch() WHERE id=?", state, msg, id); err != nil {
 		return err
 	}
+	if state == "succeeded" {
+		if err := c.db.Exec(`INSERT INTO run_metrics(run,entries,bytes) SELECT id,entries,bytes FROM snapshots WHERE id=?
+  ON CONFLICT(run) DO UPDATE SET entries=excluded.entries,bytes=excluded.bytes`, id); err != nil {
+			return err
+		}
+	}
 	if err := c.event(id, msg); err != nil {
 		return err
 	}
@@ -277,6 +283,10 @@ func (c *Console) runOne(parent context.Context) (bool, error) {
 	}
 	defer c.releaseTransfer(primaryLane)
 	id := r[0]
+	if err = c.db.Exec("INSERT INTO run_metrics(run,rate,hours) VALUES(?,?,?) ON CONFLICT(run) DO UPDATE SET rate=excluded.rate,hours=excluded.hours,estimate_exit=NULL,transfer_exit=NULL", id, strconv.Itoa(settings.RsyncKiB), strconv.Itoa(settings.BackupHours)); err != nil {
+		c.mu.Unlock()
+		return false, err
+	}
 	if err = c.db.Exec("UPDATE queue SET state='running',started=unixepoch(),phase='准备' WHERE id=?", id); err != nil {
 		c.mu.Unlock()
 		return false, err
@@ -287,6 +297,26 @@ func (c *Console) runOne(parent context.Context) (bool, error) {
 	c.mu.Unlock()
 	defer cancel()
 	var progressErr error
+	ctx = backup.ObserveRsync(ctx, func(stage string, code int) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if progressErr != nil {
+			return
+		}
+		column, label := "transfer_exit", "传输"
+		if stage == "estimate" {
+			column, label = "estimate_exit", "估算"
+		}
+		progressErr = c.db.Transaction(func() error {
+			if e := c.db.Exec("UPDATE run_metrics SET "+column+"=? WHERE run=?", strconv.Itoa(code), id); e != nil {
+				return e
+			}
+			return c.event(id, "rsync "+label+"退出码 "+strconv.Itoa(code))
+		})
+		if progressErr != nil {
+			cancel()
+		}
+	})
 	c.store.Progress = func(msg string) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
