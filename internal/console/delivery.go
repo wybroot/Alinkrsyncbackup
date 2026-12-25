@@ -117,7 +117,8 @@ func (c *Console) deliveryView(s session, out map[string]any) error {
 
 type deliveryInput struct {
 	Paths                                      json.RawMessage
-	Dir, Compare, Filter                       string
+	Exact                                      bool
+	Dir, Compare, Filter, BeforeVersion        string
 	Version, Target, Policy, Path, Confirm, ID string
 	Offset                                     int
 }
@@ -126,6 +127,12 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 	denied := problem("无恢复权限或计划已失效")
 	if s.Role != "admin" && s.Role != "restorer" {
 		return q, d, denied
+	}
+	if in.Exact && (op != "explore" || in.Path == "" || in.Dir != "" || in.Offset != 0 || in.Compare != "") {
+		return q, d, problem("精确路径查询参数无效")
+	}
+	if in.BeforeVersion != "" && (op != "bases" || !key.MatchString(in.BeforeVersion)) {
+		return q, d, problem("比较基准游标无效")
 	}
 	if in.Filter != "" && (in.Compare == "" || !backup.ValidChangeFilter(in.Filter)) {
 		return q, d, problem("请选择基准版本和有效的变化类型")
@@ -137,7 +144,7 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 		var host string
 		state := "previewing"
 		switch op {
-		case "preview", "download", "browse", "explore":
+		case "preview", "download", "browse", "explore", "bases":
 			rows, err := c.db.Query(`SELECT p.host,p.id,b.digest,h.fingerprint FROM snapshots b JOIN runs r ON r.id=b.id JOIN plans p ON p.id=r.job JOIN hosts h ON h.id=p.host WHERE b.id=? AND b.status='ready' AND b.id NOT IN (SELECT id FROM removals)`, in.Version)
 			if err != nil {
 				return err
@@ -156,7 +163,7 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 				}
 			}
 			d = c.destinations[q.Target]
-			if op == "download" || op == "browse" || op == "explore" {
+			if op == "download" || op == "browse" || op == "explore" || op == "bases" {
 				if op == "download" && in.Path == "" || in.Target != "" {
 					return denied
 				}
@@ -171,7 +178,7 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 						return denied
 					}
 				}
-				if op == "browse" || op == "explore" {
+				if op != "download" {
 					return nil
 				}
 				state = "downloading"
@@ -236,6 +243,36 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 	return
 }
 
+const availableBase = ` FROM snapshots b JOIN runs r USING(id) JOIN protection p USING(id) WHERE r.job=? AND b.status='ready' AND b.id NOT IN(SELECT id FROM removals)`
+
+type comparisonBases struct {
+	Versions []record
+	NextBase string
+}
+
+// Keyset pagination keeps the current position when a newer backup arrives.
+// Normalize UTC timestamps so whole seconds sort before fractional seconds.
+func (c *Console) comparisonBases(q backup.Delivery, before string) (comparisonBases, error) {
+	var result comparisonBases
+	const ordered = `SELECT b.id,p.data_time,rtrim(p.data_time,'Z') AS stamp,b.bytes` + availableBase + ` AND b.id<>?`
+	sql := "WITH available AS (" + ordered + ") SELECT id,data_time,bytes FROM available"
+	args := []string{q.Job, q.Version}
+	if before != "" {
+		sql += " WHERE (stamp,id)<(SELECT stamp,id FROM available WHERE id=?)"
+		args = append(args, before)
+	}
+	rows, err := c.records("id time bytes", sql+" ORDER BY stamp DESC,id DESC LIMIT 101", args...)
+	if err != nil {
+		return result, err
+	}
+	if len(rows) > 100 {
+		rows = rows[:100]
+		result.NextBase = rows[99]["id"]
+	}
+	result.Versions = rows
+	return result, nil
+}
+
 func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 	var in deliveryInput
 	limit := int64(8192)
@@ -254,12 +291,11 @@ func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 	}
 	q, d, err := c.beginDelivery(s, in, r.PathValue("op"))
 	var base *backup.Delivery
-	var choices []record
-	if err == nil && r.PathValue("op") == "explore" {
-		const available = ` FROM snapshots b JOIN runs r USING(id) JOIN protection p USING(id) WHERE r.job=? AND b.status='ready' AND b.id NOT IN(SELECT id FROM removals)`
+	var choices comparisonBases
+	if err == nil && (r.PathValue("op") == "explore" || r.PathValue("op") == "bases") {
 		if in.Compare != "" {
 			var rows [][]string
-			rows, err = c.db.Query("SELECT b.digest"+available+" AND b.id=?", q.Job, in.Compare)
+			rows, err = c.db.Query("SELECT b.digest"+availableBase+" AND b.id=?", q.Job, in.Compare)
 			if err == nil {
 				if len(rows) != 1 || in.Compare == q.Version {
 					err = problem("请选择同一任务的另一个可用版本")
@@ -267,8 +303,8 @@ func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 					base = &backup.Delivery{Version: in.Compare, Job: q.Job, Digest: rows[0][0]}
 				}
 			}
-		} else if in.Offset == 0 && in.Dir == "" && in.Path == "" {
-			choices, err = c.records("id time", "SELECT b.id,p.data_time"+available+" AND b.id<>? ORDER BY p.data_time DESC,b.id DESC LIMIT 100", q.Job, q.Version)
+		} else if r.PathValue("op") == "bases" || in.Exact || in.Offset == 0 && in.Dir == "" && in.Path == "" {
+			choices, err = c.comparisonBases(q, in.BeforeVersion)
 		}
 	}
 	c.mu.Unlock()
@@ -282,15 +318,25 @@ func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(6 * time.Hour))
+	if r.PathValue("op") == "bases" {
+		send(w, choices)
+		return
+	}
 	if r.PathValue("op") == "explore" {
-		page, e := c.store.ExploreFiltered(q, base, in.Dir, in.Filter, in.Offset)
+		var page backup.FilePage
+		var e error
+		if in.Exact {
+			page, e = c.store.Lookup(q)
+		} else {
+			page, e = c.store.ExploreFiltered(q, base, in.Dir, in.Filter, in.Offset)
+		}
 		if e != nil {
 			fail(w, 409, "无法读取签名清单，请检查目录与版本状态")
 			return
 		}
 		send(w, struct {
 			backup.FilePage
-			Versions []record
+			comparisonBases
 		}{page, choices})
 		return
 	}

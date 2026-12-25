@@ -36,7 +36,7 @@ function fileRows(items,chosen,flat){
   const checkbox=removed||link?"":`<input type="checkbox" aria-label="选择 ${esc(item.Path)}" data-pick="${i}" ${chosen.has(item.Path)?"checked":""}>`;
   const meta=[changes[item.Change],dir?"目录":link?"链接 · 在线恢复跳过":size(item.Bytes),new Date(item.Modified).toLocaleString("zh-CN")];
   return `<div class="file-row"><div>${checkbox}</div><div>${title}<small>${esc(meta.filter(Boolean).join(" · "))}</small>${attributeChanges(item.Previous,item.Attributes)}</div>
-  ${!removed&&!dir&&!link?'<button type="button" data-download="'+i+'">下载</button>':""}</div>`;
+  ${removed&&!link?'<button type="button" data-previous="'+i+'">查看基准版本</button>':!removed&&!dir&&!link?'<button type="button" data-download="'+i+'">下载</button>':""}</div>`;
  }).join("")||'<p class="hint">没有符合条件的条目</p>';
 }
 function restoreSelection(chosen,whole){
@@ -49,8 +49,8 @@ function selectionSummary(paths){
  return paths?'<ol class="selected-paths">'+paths.map(p=>"<li>"+esc(p)+"</li>").join("")+"</ol>":"<strong>整个版本</strong>";
 }
 
-function restoreEditor(id){
- const version=data.versions.find(v=>v.id===id);
+function restoreEditor(id,initial=null){
+ const version=initial?.version||data.versions.find(v=>v.id===id);
  const job=data.jobs.find(j=>j.id===version.job);
  const choices=(data.destinations||[]).filter(t=>!t.original||t.original===job?.host).sort((a,b)=>Number(b.type==="隔离目录")-Number(a.type==="隔离目录"));
  show("浏览与恢复 · "+version.name,`<form id="restoreForm">
@@ -58,6 +58,7 @@ function restoreEditor(id){
   <div class="file-tools"><input id="fileSearch" type="search" aria-label="搜索相对路径" placeholder="在整个版本搜索路径" autocomplete="off">
    <button type="button" id="findEntry">搜索</button><button type="button" id="fileHome">根目录</button></div>
   <label>比较基准 · 从基准到当前版本<select id="fileBase"><option value="">浏览当前版本</option></select></label>
+  <button id="moreBases" type="button" hidden>加载更早版本</button>
   <label hidden id="changeGroup">变化类型 · 数量按搜索路径统计<select id="fileChange"></select></label>
   <div id="fileLocation"></div><div id="fileResults"></div>
   <div id="filePager" class="pager"></div>
@@ -70,7 +71,23 @@ function restoreEditor(id){
  </form>`);
  const form=$("#restoreForm"),search=$("#fileSearch"),base=$("#fileBase"),scope=$("#fileScope");
  const filter=$("#fileChange"),results=$("#fileResults"),status=$("#fileStatus"),pager=$("#filePager"),location=$("#fileLocation");
- const chosen=new Set();
+ const chosen=new Set(),bases=new Map(),more=$("#moreBases");
+ function fillBases(result,append=false){
+  if(!append){bases.clear();base.innerHTML='<option value="">浏览当前版本</option>'}
+  for(const v of result.Versions){
+   if(bases.has(v.id))continue;
+   bases.set(v.id,v);
+   base.add(new Option(when(v.time)+" · "+v.id,v.id));
+  }
+  more.hidden=!result.NextBase;
+  more.dataset.cursor=result.NextBase;
+ }
+ more.onclick=()=>run(async()=>{
+  const result=await api("restores/bases","POST",{Version:id,BeforeVersion:more.dataset.cursor});
+  if(!form.isConnected||!dialog.open)return;
+  if(!result.Versions.length)throw Error("可用版本已变化，请返回根目录刷新");
+  fillBases(result,true);
+ },"正在读取更早版本…");
  let busy=false,items=[],query={Dir:"",Path:"",Compare:"",Offset:0};
  const run=async(fn,message)=>{
   if(busy)return;
@@ -86,19 +103,19 @@ function restoreEditor(id){
    '<p class="hint">已选 '+chosen.size+' / 100 个路径 · 目录包含所有下级内容，跨页保留选择。</p>'+
    (chosen.size?'<div class="selected-paths">'+[...chosen].map((p,i)=>'<div><button type="button" data-remove="'+i+'">移除</button> '+esc(p)+'</div>').join("")+'</div>':"");
  }
- function load(next){
+ function load(next,prefetched){
   return run(async()=>{
-   const result=await api("restores/explore","POST",{Version:id,...next});
+   const result=prefetched||await api("restores/explore","POST",{Version:id,...next});
    if(!form.isConnected||!dialog.open)return;
    query=next;items=result.Items;
-   if(result.Versions)base.innerHTML='<option value="">浏览当前版本</option>'+result.Versions.map(v=>'<option value="'+esc(v.id)+'">'+esc(when(v.time))+' · '+esc(v.id)+'</option>').join("");
+   if(result.Versions)fillBases(result);
    base.value=query.Compare;search.value=query.Path;
    $("#changeGroup").hidden=!query.Compare;
    filter.innerHTML=query.Compare?changeOptions(result.Counts):"";
    filter.value=query.Filter||"";
    const flat=Boolean(query.Compare||query.Path);
    const parts=query.Dir?query.Dir.split("/"):[];
-   location.innerHTML=flat?'<p class="hint">'+(query.Compare?"仅显示差异。已删除项只能从基准版本恢复。":"搜索结果")+(query.Path?" · "+esc(query.Path):"")+'</p>':
+   location.innerHTML=flat?'<p class="hint">'+(query.Compare?"仅显示差异。打开基准版本可查看已删除的文件或目录，切换时清空勾选。":query.Exact?"基准版本中的原路径":"搜索结果")+(query.Path?" · "+esc(query.Path):"")+'</p>':
     '<div class="file-crumbs">'+["根目录",...parts].map((p,n)=>'<button type="button" data-level="'+n+'">'+esc(p)+'</button>').join(" / ")+"</div>";
    if(result.Hidden)location.innerHTML+='<p class="alert">清单中有 '+result.Hidden+' 个非 UTF-8 路径无法在网页显示。</p>';
    results.innerHTML=fileRows(items,chosen,flat);
@@ -131,13 +148,23 @@ function restoreEditor(id){
   if(d.level!==undefined)browse(query.Dir.split("/").slice(0,Number(d.level)).join("/"));
   if(d.offset!==undefined)load({...query,Offset:Number(d.offset)});
   if(d.remove!==undefined){chosen.delete([...chosen][Number(d.remove)]);displayChosen()}
+  if(d.previous!==undefined)run(async()=>{
+   const v=bases.get(query.Compare),item=items[Number(d.previous)];
+   if(!v||item.Change!=="deleted")throw Error("请重新选择比较基准");
+   if(chosen.size&&!confirm("打开基准版本将清空当前勾选的 "+chosen.size+" 个路径，继续吗？"))return;
+   const next={Dir:"",Path:item.Path,Compare:"",Offset:0,Exact:true};
+   const result=await api("restores/explore","POST",{Version:v.id,...next});
+   if(!form.isConnected||!dialog.open)return;
+   if(!result.Items.some(x=>x.Path===item.Path&&x.Kind===item.Kind))throw Error("基准版本中未找到原路径，请刷新版本列表");
+   restoreEditor(v.id,{version:{job:version.job,name:version.name,id:v.id,dataTime:v.time,bytes:v.bytes},next,result});
+  },"正在核对基准版本与路径…");
   if(d.download!==undefined)run(async()=>{
    const Path=items[Number(d.download)].Path;
    const b=await api("restores/download","POST",{Version:id,Path});
    const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=Path.split("/").pop();a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
   },"正在校验并下载文件…");
  };
- browse("");
+ if(initial)load(initial.next,initial.result);else browse("");
  if(!choices.length){form.onsubmit=e=>e.preventDefault();return}
  const target=form.elements.Target,policy=form.elements.Policy;
  scope.onchange=displayChosen;displayChosen();

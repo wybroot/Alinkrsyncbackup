@@ -3,6 +3,7 @@ package console
 import (
 	"alinkbackup/internal/backup"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -115,4 +116,59 @@ func TestExploreRestoreSelection(t *testing.T) {
 			t.Fatal(name, err)
 		}
 	}
+}
+
+func TestComparisonBasePagination(t *testing.T) {
+	f := setup(t)
+	a := f.login(t, "writer", "restorer", "web")
+	admin := f.login(t, "boss", "admin", "")
+	job := admin.job(t)
+	db := f.c.db
+	id := func(i int) string { return fmt.Sprintf("%032x", i) }
+	insert := func(n int, at string) error {
+		if err := db.Exec("INSERT INTO runs(id,job,started,state) VALUES(?,?,?,'succeeded')", id(n), job, at); err != nil {
+			return err
+		}
+		if err := db.Exec("INSERT INTO snapshots VALUES(?,'test',1,2,'ready')", id(n)); err != nil {
+			return err
+		}
+		return db.Exec("INSERT INTO protection(id,data_time) VALUES(?,?)", id(n), at)
+	}
+	must(t, db.Transaction(func() error {
+		if err := db.Exec("INSERT INTO jobs VALUES(?,?)", job, f.src); err != nil {
+			return err
+		}
+		for i := 1; i <= 205; i++ {
+			if err := insert(i, "2026-01-01T00:00:00Z"); err != nil {
+				return err
+			}
+		}
+		return insert(0, "2026-01-01T00:00:00.1Z")
+	}))
+	must(t, db.Exec("UPDATE snapshots SET status='suspect' WHERE id=?", id(1)))
+	must(t, db.Exec("INSERT INTO removals(id) VALUES(?)", id(2)))
+	body := func(cursor string) string { return `{"Version":"` + id(205) + `","BeforeVersion":"` + cursor + `"}` }
+	page := func(cursor string) comparisonBases {
+		var result comparisonBases
+		must(t, json.Unmarshal([]byte(a.call(t, "POST", "restores/bases", body(cursor), 200)), &result))
+		return result
+	}
+	first := page("")
+	if len(first.Versions) != 100 || first.Versions[0]["id"] != id(0) || first.NextBase != id(106) {
+		t.Fatal(first.NextBase)
+	}
+	must(t, insert(206, "2026-01-02T00:00:00Z"))
+	second := page(first.NextBase)
+	if len(second.Versions) != 100 || second.NextBase != id(6) {
+		t.Fatal(second.NextBase)
+	}
+	last := page(second.NextBase)
+	if len(last.Versions) != 3 || last.NextBase != "" || last.Versions[2]["id"] != id(3) {
+		t.Fatal(last)
+	}
+	if len(page(id(1)).Versions) > 0 {
+		t.Fatal("unavailable cursor accepted")
+	}
+	f.login(t, "outsider", "restorer", "db").call(t, "POST", "restores/bases", body(first.NextBase), 403)
+	a.call(t, "POST", "restores/bases", body("../"), 403)
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -187,6 +188,24 @@ func entryDifference(current, base Entry) string {
 		return "metadata"
 	}
 	return ""
+}
+
+// Lookup resolves a single path, even when many similar names precede it.
+func (s *Store) Lookup(q Delivery) (FilePage, error) {
+	var page FilePage
+	if !validRelative(q.Path) {
+		return page, errors.New("无效路径")
+	}
+	index, err := s.indexed(q)
+	if err != nil {
+		return page, err
+	}
+	path := []byte(q.Path)
+	n := sort.Search(len(index.entries), func(i int) bool { return bytes.Compare(index.entries[i].Path, path) >= 0 })
+	if n == len(index.entries) || !bytes.Equal(index.entries[n].Path, path) {
+		return page, errors.New("版本中找不到指定条目")
+	}
+	return FilePage{Items: []FileItem{fileItem(index.entries[n], "")}, Hidden: index.hidden}, nil
 }
 
 // Explore lists one directory, searches all paths, or merges two sorted

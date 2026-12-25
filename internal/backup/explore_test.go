@@ -29,6 +29,19 @@ func TestExplorePagesAndSignedBase(t *testing.T) {
 	if len(first.Items) != 100 || len(last.Items) != 5 || last.Next != 0 || last.Items[0].Path != "folder/b-100" {
 		t.Fatal(first.Next, last)
 	}
+	lookup := current
+	lookup.Path = "folder/b-104"
+	exact, err := s.Lookup(lookup)
+	must(t, err)
+	if len(exact.Items) != 1 || exact.Items[0].Path != lookup.Path {
+		t.Fatal(exact)
+	}
+	for _, bad := range []string{"folder/b-10", "../folder", "folder/b-105", ""} {
+		lookup.Path = bad
+		if _, err = s.Lookup(lookup); err == nil {
+			t.Fatal(bad)
+		}
+	}
 	for n, offset := range []int{0, 100, 200} {
 		page, err := s.Explore(current, &base, "", offset)
 		must(t, err)

@@ -73,7 +73,8 @@ async function main() {
     browser = await chromium.launch({ executablePath: process.env.CHROMIUM_BIN || undefined });
     page = await browser.newPage();
     page.on("pageerror", e => errors.push(e.message));
-    page.on("dialog", d => d.accept());
+    const acceptDialog=d=>d.accept();
+    page.on("dialog",acceptDialog);
     page.setDefaultTimeout(60000);
     await page.goto(url, { waitUntil: "domcontentloaded" });
     await page.locator("#login [name=Name]").fill("boss");
@@ -457,6 +458,25 @@ async function main() {
     await page.locator("#fileResults").getByText("合同目录/合同_104",{exact:true}).waitFor();
     await page.locator("#fileHome").click();
     await change.waitFor({state:"hidden"});
+    await page.locator("#fileBase").selectOption(versions[0]);
+    await change.selectOption("deleted");
+    const previous=page.locator("#fileResults [data-previous]");
+    await previous.waitFor();
+    page.off("dialog",acceptDialog);
+    page.once("dialog",prompt=>prompt.dismiss());
+    await previous.click();
+    assert.match(await page.locator("#chosenPaths").textContent(),/合同_100/);
+    page.on("dialog",acceptDialog);
+    await previous.click();
+    await page.locator("#fileLocation").getByText(/基准版本中的原路径/).waitFor();
+    assert.ok((await page.locator("#restoreForm .review").textContent()).includes(versions[0]));
+    assert.equal(await page.locator("#fileResults [data-pick]:checked").count(),0);
+    assert.match(await page.locator("#chosenPaths").textContent(),/已选 0/);
+    await page.locator("#fileResults [data-pick]").check();
+    await page.locator("#restoreForm button.primary").click();
+    await page.locator("#applyRestore").waitFor();
+    assert.ok((await page.locator("#applyRestore").textContent()).includes(versions[0]));
+    assert.equal(await page.locator("#applyRestore li").textContent(),"不选");
     await page.keyboard.press("Escape");
     await page.locator('nav [data-id="accounts"]').click();
     await action("account-create").click();
@@ -491,7 +511,7 @@ async function main() {
     await team.locator("#signin").waitFor();
     await team.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, runMetrics:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json"], hostGrouping: true, grantRevoked: true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
+    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json"], hostGrouping: true, grantRevoked: true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
       exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", directoryReviews: dirs.Counts, fileLocations: trace.Items.length, fileCheck: trace.Items[0].check, nextBatchFiles: 3, pending: complete.Pending,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,
