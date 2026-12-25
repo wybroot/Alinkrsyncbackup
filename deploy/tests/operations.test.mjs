@@ -1227,3 +1227,10 @@ test("primary change filter includes all categories and totals",()=>{
  assert.match(html,/属性变化 · 0 项/);
  assert.match(html,/类型变化 · 3 项/);
 });
+
+test("possible moves are escaped and show the opposite side",()=>{
+ const {run}=consoleUI();
+ const html=run(`matchedPath({Change:"added",MatchedPath:"<old>"})`);
+ assert.match(html,/基准路径 &lt;old&gt;/);
+ assert.equal(run(`matchedPath({Change:"deleted"})`),"");
+});

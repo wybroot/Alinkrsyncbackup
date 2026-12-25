@@ -601,7 +601,7 @@ function archiveBasesHTML(b,before){
 function archiveDiffHTML(f){
  const item=x=>x?(x.Kind==="link"?"链接":x.Kind==="dir"?"目录":size(x.Bytes))+"<small>"+new Date(x.Modified).toLocaleString("zh-CN")+"</small>":"—";
  const rows=f.page.Items.map((x,i)=>[
-  esc(x.Path),esc(changes[x.Change])+attributeChanges(x.Before?.Attributes,x.After?.Attributes),item(x.Before),item(x.After),
+  esc(x.Path)+matchedPath(x),esc(changes[x.Change])+attributeChanges(x.Before?.Attributes,x.After?.Attributes),item(x.Before),item(x.After),
   (x.Before&&(x.Before.Kind==="file"||x.Change==="deleted"&&x.Before.Kind==="dir")?button("archive-pick",f.chosen.has(x.Path)?"已选 · 移除":x.Change==="deleted"?"选择找回":"选择旧版",String(i),f.chosen.has(x.Path)?"primary":""):"")+
   button("archive-timeline","路径历史",String(i))
  ]);

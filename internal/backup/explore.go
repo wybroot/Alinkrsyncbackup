@@ -157,6 +157,7 @@ func (s *Store) Browse(q Delivery, offset int) (Matches, error) {
 
 type FileItem struct {
 	Path, Kind, Change string
+	MatchedPath        string `json:",omitempty"`
 	Bytes, Modified    int64
 	Attributes         FileAttributes
 	Previous           *FileAttributes `json:",omitempty"`
@@ -201,8 +202,8 @@ func (s *Store) Lookup(q Delivery) (FilePage, error) {
 		return page, err
 	}
 	path := []byte(q.Path)
-	n := sort.Search(len(index.entries), func(i int) bool { return bytes.Compare(index.entries[i].Path, path) >= 0 })
-	if n == len(index.entries) || !bytes.Equal(index.entries[n].Path, path) {
+	n, found := findEntry(index.entries, path)
+	if !found {
 		return page, errors.New("版本中找不到指定条目")
 	}
 	return FilePage{Items: []FileItem{fileItem(index.entries[n], "")}, Hidden: index.hidden}, nil
@@ -240,8 +241,9 @@ func filePage(current, old indexedManifest, compare bool, query, dir, filter str
 	page := FilePage{Items: []FileItem{}}
 	page.Hidden = current.hidden + old.hidden
 	if compare {
-		page.Counts, page.Next = changePage(current, old, query, filter, offset, func(e, previous Entry, change string) {
+		page.Counts, page.Next = changePage(current, old, query, filter, offset, func(e, previous Entry, change, matched string) {
 			item := fileItem(e, change)
+			item.MatchedPath = matched
 			if change != "deleted" && change != "added" {
 				prior := fileAttributes(previous)
 				if prior != item.Attributes {
@@ -300,7 +302,12 @@ func ValidChangeFilter(filter string) bool {
 
 // Count all visible matches for the path query. Only materialize one page of
 // the selected change kind, even when the result spans many pages.
-func changePage(current, old indexedManifest, query, filter string, offset int, emit func(Entry, Entry, string)) (map[string]int, int) {
+func changePage(current, old indexedManifest, query, filter string, offset int, emit func(Entry, Entry, string, string)) (map[string]int, int) {
+	type result struct {
+		entry, previous Entry
+		kind            string
+	}
+	var page []result
 	counts := changeCounts()
 	seen, next := 0, 0
 	visitEntries(current, old, func(e, previous Entry, change string) bool {
@@ -314,14 +321,77 @@ func changePage(current, old indexedManifest, query, filter string, offset int, 
 		seen++
 		if seen > offset {
 			if seen-offset <= 100 {
-				emit(e, previous, change)
+				page = append(page, result{e, previous, change})
 			} else {
 				next = offset + 100
 			}
 		}
 		return true
 	})
+	// Only index content keys for visible rows. Check uniqueness across
+	// both complete manifests, including unchanged and off-page copies.
+	matches := make(map[contentKey]*contentMatch)
+	if current.hidden+old.hidden == 0 {
+		for _, r := range page {
+			if (r.kind == "added" || r.kind == "deleted") && matchable(r.entry) {
+				matches[keyFor(r.entry)] = new(contentMatch)
+			}
+		}
+	}
+	if len(matches) > 0 {
+		for side, entries := range [][]Entry{old.entries, current.entries} {
+			for _, e := range entries {
+				if !matchable(e) {
+					continue
+				}
+				if m := matches[keyFor(e)]; m != nil {
+					m.count[side]++
+					if m.count[side] == 1 {
+						m.paths[side] = e.Path
+					}
+				}
+			}
+		}
+	}
+	for _, r := range page {
+		matched := ""
+		if m := matches[keyFor(r.entry)]; m != nil && m.count == [2]int{1, 1} {
+			switch r.kind {
+			case "added":
+				if !containsEntry(current.entries, m.paths[0]) {
+					matched = string(m.paths[0])
+				}
+			case "deleted":
+				if !containsEntry(old.entries, m.paths[1]) {
+					matched = string(m.paths[1])
+				}
+			}
+		}
+		emit(r.entry, r.previous, r.kind, matched)
+	}
 	return counts, next
+}
+
+type contentKey struct {
+	digest string
+	size   int64
+}
+type contentMatch struct {
+	count [2]int
+	paths [2][]byte
+}
+
+func keyFor(e Entry) contentKey { return contentKey{e.SHA256, e.Size} }
+func matchable(e Entry) bool {
+	return e.Mode&unix.S_IFMT == unix.S_IFREG && e.Size > 0 && e.SHA256 != ""
+}
+func containsEntry(entries []Entry, path []byte) bool {
+	_, ok := findEntry(entries, path)
+	return ok
+}
+func findEntry(entries []Entry, path []byte) (int, bool) {
+	n := sort.Search(len(entries), func(i int) bool { return bytes.Compare(entries[i].Path, path) >= 0 })
+	return n, n < len(entries) && bytes.Equal(entries[n].Path, path)
 }
 
 // Both primary and replica views use the same ordered manifest merge.

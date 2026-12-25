@@ -13,6 +13,7 @@ type ReplicaPoint struct {
 }
 type ReplicaChange struct {
 	Path, Change  string
+	MatchedPath   string `json:",omitempty"`
 	Before, After *FileItem
 }
 type ReplicaChanges struct {
@@ -44,8 +45,8 @@ func (s *Store) CompareReplicas(ctx context.Context, base, current ReplicaPoint,
 	}
 	a, b := visibleEntries(entries), visibleEntries(old)
 	out.Hidden = a.hidden + b.hidden
-	out.Counts, out.Next = changePage(a, b, query, filter, offset, func(e, previous Entry, change string) {
-		x := ReplicaChange{Path: string(e.Path), Change: change}
+	out.Counts, out.Next = changePage(a, b, query, filter, offset, func(e, previous Entry, change, matched string) {
+		x := ReplicaChange{MatchedPath: matched, Path: string(e.Path), Change: change}
 		if change == "deleted" {
 			previous = e
 		}

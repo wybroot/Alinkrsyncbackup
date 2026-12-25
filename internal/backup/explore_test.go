@@ -133,3 +133,40 @@ func TestCachedManifestRejectsNonRegularFiles(t *testing.T) {
 	_, err = s.Lookup(q)
 	must(t, err)
 }
+
+func TestComparisonMoveHints(t *testing.T) {
+	file := func(path string) Entry {
+		return Entry{Path: []byte(path), Size: 1, Mode: 0100600, SHA256: digest([]byte("x"))}
+	}
+	old := indexedManifest{entries: []Entry{file("before")}}
+	current := indexedManifest{entries: []Entry{file("after")}}
+	check := func(want string) {
+		t.Helper()
+		page := filePage(current, old, true, "before", "", "deleted", 0)
+		if len(page.Items) != 1 || page.Items[0].MatchedPath != want || page.Counts["deleted"] != 1 || page.Counts["added"] != 0 {
+			t.Fatal(page)
+		}
+	}
+	check("after")
+	if page := filePage(current, old, true, "", "", "added", 0); page.Items[0].MatchedPath != "before" {
+		t.Fatal(page)
+	}
+	current.hidden = 1
+	check("")
+	current.hidden = 0
+	current.entries = append(current.entries, file("other"))
+	check("")
+	current.entries = current.entries[:1]
+	old.entries = append(old.entries, file("other"))
+	check("")
+	old.entries = old.entries[:1]
+	current.entries[0].Size = 0
+	old.entries[0].Size = 0
+	check("")
+	current.entries[0] = file("after")
+	old.entries[0] = file("before")
+	changed := file("after")
+	changed.SHA256 = digest([]byte("y"))
+	old.entries = []Entry{changed, file("before")}
+	check("")
+}

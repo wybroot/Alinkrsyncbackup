@@ -427,7 +427,7 @@ async function main() {
       else assert.equal(text.trim().split("\n").length,2);
     }
     fs.renameSync(file("offline"),file("vault"));
-    fs.unlinkSync(path.join(src,"不选"));
+    fs.renameSync(path.join(src,"不选"),path.join(src,"移动后"));
     fs.chmodSync(path.join(src,"报告"),0o400);
     for(const name of series) fs.writeFileSync(path.join(seriesDir,name),name+"!");
     await request(base+"/runs",{});
@@ -446,6 +446,7 @@ async function main() {
     await page.locator("#fileResults [data-pick]").first().check();
     await change.selectOption("deleted");
     await page.locator("#fileResults").getByText("不选",{exact:true}).waitFor();
+    await page.locator("#fileResults").getByText(/可能改名或移动 · 当前路径 移动后/).waitFor();
     assert.equal(await page.locator("#fileResults [data-pick],#fileResults [data-download]").count(),0);
     assert.match(await page.locator("#chosenPaths").textContent(),/合同_100/);
     await change.selectOption("metadata");

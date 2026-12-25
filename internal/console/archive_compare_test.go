@@ -40,7 +40,9 @@ func TestArchiveCompareRecovery(t *testing.T) {
 	for i := 0; i < 250; i++ {
 		must(t, os.WriteFile(file(fmt.Sprintf("keep-%03d", i)), nil, 0600))
 	}
+	must(t, os.WriteFile(file("before"), []byte("moved"), 0600))
 	old := save()
+	must(t, os.Rename(file("before"), file("after")))
 	for i := 0; i < 102; i++ {
 		must(t, os.Remove(file(fmt.Sprintf("old-%03d", i))))
 	}
@@ -63,8 +65,11 @@ func TestArchiveCompareRecovery(t *testing.T) {
 	a.call(t, "POST", base+"compare", `{"Base":"2","Target":"safe"}`, 403)
 	var diff backup.ReplicaChanges
 	must(t, json.Unmarshal([]byte(a.call(t, "POST", base+"compare", body, 200)), &diff))
-	if diff.Next != 100 || len(diff.Items) != 100 || diff.Counts["deleted"] != 102 || diff.Counts["added"] != 1 || diff.Counts["type"] != 1 || diff.Counts["metadata"] != 1 || diff.Counts["content"] != 1 {
+	if diff.Next != 100 || len(diff.Items) != 100 || diff.Counts["deleted"] != 103 || diff.Counts["added"] != 2 || diff.Counts["type"] != 1 || diff.Counts["metadata"] != 1 || diff.Counts["content"] != 1 {
 		t.Fatal(diff.Counts)
+	}
+	if diff.Items[0].Path != "after" || diff.Items[0].MatchedPath != "before" || diff.Items[1].MatchedPath != "after" {
+		t.Fatal(diff.Items[:2])
 	}
 	page := a.call(t, "POST", base+"compare", `{"Base":"1","Target":"safe","Query":"old-","Filter":"deleted","Offset":100}`, 200)
 	if !strings.Contains(page, "old-101") || strings.Contains(page, "old-099") {
