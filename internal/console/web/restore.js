@@ -17,6 +17,12 @@ function reportHTML(r){
  ${r.Error?"<p class=alert>"+esc(r.Error)+"</p>":""}`;
 }
 const changes={added:"新增",deleted:"已删除",content:"内容变化",metadata:"属性变化",type:"类型变化"};
+function attributeChanges(before,after){
+ if(!before||!after)return "";
+ const fields=[["Permissions","权限"],["UID","属主 UID"],["GID","属组 GID"],["ModifiedUTC","修改时间（UTC）"]];
+ return fields.filter(([key])=>before[key]!==after[key]).map(([key,title])=>
+  "<small>"+title+" "+esc(before[key])+" → "+esc(after[key])+"</small>").join("");
+}
 function fileRows(items,chosen,flat){
  return items.map((item,i)=>{
   const removed=item.Change==="deleted",dir=item.Kind==="dir",link=item.Kind==="link";
@@ -24,7 +30,7 @@ function fileRows(items,chosen,flat){
   const title=dir&&!removed?`<button type="button" class="file-open" data-open="${i}">${path}</button>`:`<span>${path}</span>`;
   const checkbox=removed||link?"":`<input type="checkbox" aria-label="选择 ${esc(item.Path)}" data-pick="${i}" ${chosen.has(item.Path)?"checked":""}>`;
   const meta=[changes[item.Change],dir?"目录":link?"链接 · 在线恢复跳过":size(item.Bytes),new Date(item.Modified).toLocaleString("zh-CN")];
-  return `<div class="file-row"><div>${checkbox}</div><div>${title}<small>${esc(meta.filter(Boolean).join(" · "))}</small></div>
+  return `<div class="file-row"><div>${checkbox}</div><div>${title}<small>${esc(meta.filter(Boolean).join(" · "))}</small>${attributeChanges(item.Previous,item.Attributes)}</div>
   ${!removed&&!dir&&!link?'<button type="button" data-download="'+i+'">下载</button>':""}</div>`;
  }).join("")||'<p class="hint">没有符合条件的条目</p>';
 }

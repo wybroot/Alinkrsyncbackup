@@ -1207,3 +1207,14 @@ test("next preview reports the remaining number of files",()=>{
  assert.match(html,/待恢复 1005 个文件，本批 1000 个，成功后预计剩余 5 个/);
  assert.match(html,/返回复查报告/);
 });
+
+test("file attribute differences keep direction and sub-millisecond changes",()=>{
+ const {run}=consoleUI();
+ const html=run(`fileRows([{Path:"x",Kind:"file",Change:"content",Bytes:4,Modified:0,
+  Previous:{Permissions:"0640",UID:0,GID:102,ModifiedUTC:"a<1>"},
+  Attributes:{Permissions:"0600",UID:7,GID:102,ModifiedUTC:"a<2>"}}],new Set(),true)`);
+ assert.match(html,/权限 0640 → 0600/);
+ assert.match(html,/属主 UID 0 → 7/);
+ assert.doesNotMatch(html,/属组 GID/);
+ assert.match(html,/a&lt;1&gt; → a&lt;2&gt;/);
+});

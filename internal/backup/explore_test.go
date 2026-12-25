@@ -56,3 +56,27 @@ func TestSelectDirectoryUnion(t *testing.T) {
 		t.Fatal("oversized selection")
 	}
 }
+
+func TestFileAttributesComparison(t *testing.T) {
+	e := Entry{Path: []byte("file"), Mode: 0100644, UID: 1001, GID: 1002, MtimeNS: 1, SHA256: "a"}
+	other := e
+	other.Mode = 0104750
+	other.UID = 1003
+	other.GID = 1004
+	other.MtimeNS = 2
+	other.SHA256 = "b"
+	old := indexedManifest{entries: []Entry{e}}
+	now := indexedManifest{entries: []Entry{other}}
+	item := filePage(now, old, true, "", "", 0).Items[0]
+	if item.Change != "content" || item.Previous == nil || item.Previous.Permissions != "0644" || item.Previous.UID != 1001 || item.Attributes.Permissions != "4750" || item.Attributes.GID != 1004 || item.Previous.ModifiedUTC == item.Attributes.ModifiedUTC {
+		t.Fatal(item)
+	}
+	other.SHA256 = e.SHA256
+	now.entries[0] = other
+	if got := filePage(now, old, true, "", "", 0).Items[0]; got.Change != "metadata" || got.Previous == nil {
+		t.Fatal(got)
+	}
+	if got := filePage(old, now, true, "", "", 0).Items[0]; got.Previous.UID != 1003 || got.Attributes.UID != 1001 {
+		t.Fatal(got)
+	}
+}

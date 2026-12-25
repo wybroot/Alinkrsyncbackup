@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
@@ -155,7 +157,20 @@ func (s *Store) Browse(q Delivery, offset int) (Matches, error) {
 type FileItem struct {
 	Path, Kind, Change string
 	Bytes, Modified    int64
+	Attributes         FileAttributes
+	Previous           *FileAttributes `json:",omitempty"`
 }
+
+type FileAttributes struct {
+	Permissions string
+	UID, GID    uint32
+	ModifiedUTC string
+}
+
+func fileAttributes(e Entry) FileAttributes {
+	return FileAttributes{Permissions: fmt.Sprintf("%04o", e.Mode&07777), UID: e.UID, GID: e.GID, ModifiedUTC: time.Unix(0, e.MtimeNS).UTC().Format(time.RFC3339Nano)}
+}
+
 type FilePage struct {
 	Items        []FileItem
 	Next, Hidden int
@@ -201,7 +216,7 @@ func filePage(current, old indexedManifest, compare bool, query, dir string, off
 	page := FilePage{Items: []FileItem{}}
 	page.Hidden = current.hidden + old.hidden
 	seen := 0
-	visitEntries(current, old, compare, func(e, _ Entry, change string) bool {
+	visitEntries(current, old, compare, func(e, previous Entry, change string) bool {
 		path := string(e.Path)
 		if !compare && query == "" {
 			parent := ""
@@ -222,7 +237,14 @@ func filePage(current, old indexedManifest, compare bool, query, dir string, off
 			page.Next = seen
 			return false
 		}
-		page.Items = append(page.Items, fileItem(e, change))
+		item := fileItem(e, change)
+		if compare && change != "deleted" && change != "added" {
+			prior := fileAttributes(previous)
+			if prior != item.Attributes {
+				item.Previous = &prior
+			}
+		}
+		page.Items = append(page.Items, item)
 		seen++
 		return true
 	})
@@ -237,7 +259,7 @@ func fileItem(e Entry, change string) FileItem {
 	case unix.S_IFLNK:
 		kind = "link"
 	}
-	return FileItem{Path: string(e.Path), Kind: kind, Change: change, Bytes: e.Size, Modified: e.MtimeNS / 1e6}
+	return FileItem{Attributes: fileAttributes(e), Path: string(e.Path), Kind: kind, Change: change, Bytes: e.Size, Modified: e.MtimeNS / 1e6}
 }
 
 // Both primary and replica views use the same ordered manifest merge.
