@@ -86,3 +86,50 @@ func TestBrowseSignedPages(t *testing.T) {
 		t.Fatal("cached names hid corrupted manifest")
 	}
 }
+
+func TestCompareSignedPages(t *testing.T) {
+	count, samples := 600, 3
+	if os.Getenv("ALINK_MEASURE_BROWSE") == "1" {
+		count, samples = 100000, 100
+	}
+	s, _ := setup(t)
+	build := func(changed bool) Delivery {
+		v := Version{ID: newID(), Job: "docs", Repo: s.Repo}
+		dir := s.version(v.ID)
+		must(t, os.Mkdir(dir, 0700))
+		entries := make([]Entry, count)
+		original, updated := digest([]byte("A")), digest([]byte("B"))
+		for i := range entries {
+			e := Entry{Path: []byte(fmt.Sprintf("合同/%06d.txt", i)), Mode: 0100640, Size: 1, SHA256: original}
+			if changed {
+				if i%2 == 0 {
+					e.SHA256 = updated
+				} else {
+					e.Mode = 0100600
+				}
+			}
+			entries[i] = e
+		}
+		v, err := s.seal(dir, v, entries)
+		must(t, err)
+		return Delivery{Version: v.ID, Digest: v.Digest, Job: v.Job, Path: "合同"}
+	}
+	base, current := build(false), build(true)
+	check := func(offset int) time.Duration {
+		t.Helper()
+		start := time.Now()
+		page, err := s.ExploreFiltered(current, &base, "", "content", offset)
+		must(t, err)
+		if len(page.Items) != 100 || page.Items[0].Path != fmt.Sprintf("合同/%06d.txt", 2*offset) || page.Counts["content"] != count/2 || page.Counts["metadata"] != count/2 {
+			t.Fatal(offset, page.Counts)
+		}
+		return time.Since(start)
+	}
+	cold := check(0)
+	times := make([]time.Duration, samples)
+	for i := range times {
+		times[i] = check(i * (count/2 - 100) / (samples - 1))
+	}
+	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
+	t.Logf("entries=%d per manifest, queries=%d cold=%s p95=%s max=%s", count, samples, cold, times[(samples*95+99)/100-1], times[samples-1])
+}

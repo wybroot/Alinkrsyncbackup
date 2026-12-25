@@ -250,19 +250,29 @@ func (s *Store) signer() (ed25519.PrivateKey, error) {
 	return priv, nil
 }
 
-func readRegular(path string) ([]byte, error) {
+func openRegular(path string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
+		f.Close()
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
+		f.Close()
 		return nil, errors.New("无效的元数据文件")
 	}
+	return f, nil
+}
+
+func readRegular(path string) ([]byte, error) {
+	f, err := openRegular(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
 	return io.ReadAll(f)
 }
 
@@ -282,11 +292,18 @@ func (s *Store) record(dir, id string) (Version, error) {
 	if v.Primary != s.location(id) || v.ID != id || v.Repo != s.Repo || !jobPattern.MatchString(v.Job) || !ed25519.Verify(s.Public, message(v), c.Signature) {
 		return Version{}, errors.New("版本身份或签名错误")
 	}
-	data, err = readRegular(filepath.Join(dir, "manifest.jsonl"))
+	// Check the entire manifest on every read, including browse cache hits.
+	// Hash directly from the file so each request needs only a bounded buffer.
+	manifestFile, err := openRegular(filepath.Join(dir, "manifest.jsonl"))
 	if err != nil {
 		return Version{}, err
 	}
-	if digest(data) != v.Digest {
+	defer manifestFile.Close()
+	sum := sha256.New()
+	if _, err = io.Copy(sum, manifestFile); err != nil {
+		return Version{}, err
+	}
+	if hex.EncodeToString(sum.Sum(nil)) != v.Digest {
 		return Version{}, errors.New("清单摘要错误")
 	}
 	return v, nil

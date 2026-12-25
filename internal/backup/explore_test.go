@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestExplorePagesAndSignedBase(t *testing.T) {
@@ -104,4 +106,30 @@ func TestFileAttributesComparison(t *testing.T) {
 	if got := filePage(old, now, true, "", "", "", 0).Items[0]; got.Previous.UID != 1003 || got.Attributes.UID != 1001 {
 		t.Fatal(got)
 	}
+}
+
+func TestCachedManifestRejectsNonRegularFiles(t *testing.T) {
+	s, src := setup(t)
+	v := save(t, s, src)
+	q := Delivery{Job: v.Job, Version: v.ID, Digest: v.Digest, Path: "keep"}
+	_, err := s.Lookup(q)
+	must(t, err)
+	path := filepath.Join(s.version(v.ID), "manifest.jsonl")
+	saved := path + ".saved"
+	must(t, os.Rename(path, saved))
+	for _, replace := range []func() error{
+		func() error { return os.Symlink(saved, path) },
+		func() error { return unix.Mkfifo(path, 0600) },
+		func() error { return os.Mkdir(path, 0700) },
+		func() error { return os.WriteFile(path, nil, 0600) },
+	} {
+		must(t, replace())
+		if _, err = s.Lookup(q); err == nil {
+			t.Fatal("cache bypassed metadata checks")
+		}
+		must(t, os.Remove(path))
+	}
+	must(t, os.Rename(saved, path))
+	_, err = s.Lookup(q)
+	must(t, err)
 }
