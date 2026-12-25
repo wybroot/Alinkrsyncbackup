@@ -273,6 +273,62 @@ func (c *Console) comparisonBases(q backup.Delivery, before string) (comparisonB
 	return result, nil
 }
 
+// Recheck after slow filesystem work. Never hold the console lock while
+// writing to a client. Previously transferred bytes cannot be recalled.
+func (c *Console) stillAuthorized(r *http.Request, s session) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	active, ok := c.current(r)
+	return ok && active == s
+}
+
+var errReadRevoked = errors.New("登录已失效或读取权限已撤销")
+
+const downloadChunk = 256 << 10
+
+func (c *Console) streamDownload(w http.ResponseWriter, r *http.Request, s session, f *os.File, name string) (bool, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, errors.New("下载对象已变化")
+	}
+	left := info.Size()
+	buf := make([]byte, min(left, downloadChunk))
+	sent := false
+	for {
+		if err := r.Context().Err(); err != nil {
+			return sent, err
+		}
+		block := buf[:min(left, int64(len(buf)))]
+		if _, err := io.ReadFull(f, block); err != nil {
+			return sent, err
+		}
+		if !c.stillAuthorized(r, s) {
+			return sent, errReadRevoked
+		}
+		if !sent {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(name)}))
+			// Clients must reject a truncated response if access changes mid-stream.
+			w.Header().Set("Content-Length", fmt.Sprint(left))
+			sent = true
+		}
+		n, err := w.Write(block)
+		if err != nil {
+			return sent, err
+		}
+		if n != len(block) {
+			return sent, io.ErrShortWrite
+		}
+		left -= int64(n)
+		if left == 0 {
+			return sent, nil
+		}
+	}
+}
+
 func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 	var in deliveryInput
 	limit := int64(8192)
@@ -319,6 +375,10 @@ func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(6 * time.Hour))
 	if r.PathValue("op") == "bases" {
+		if !c.stillAuthorized(r, s) {
+			fail(w, 403, errReadRevoked.Error())
+			return
+		}
 		send(w, choices)
 		return
 	}
@@ -334,6 +394,10 @@ func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 			fail(w, 409, "无法读取签名清单，请检查目录与版本状态")
 			return
 		}
+		if !c.stillAuthorized(r, s) {
+			fail(w, 403, errReadRevoked.Error())
+			return
+		}
 		send(w, struct {
 			backup.FilePage
 			comparisonBases
@@ -344,6 +408,10 @@ func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 		names, e := c.store.Browse(q, in.Offset)
 		if e != nil {
 			fail(w, 409, "读取签名清单失败")
+			return
+		}
+		if !c.stillAuthorized(r, s) {
+			fail(w, 403, errReadRevoked.Error())
 			return
 		}
 		send(w, names)
@@ -357,10 +425,7 @@ func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 		err = e
 		if e == nil {
 			defer f.Close()
-			w.Header().Set("Content-Type", "application/octet-stream")
-			w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(q.Path)}))
-			sent = true
-			_, err = io.Copy(w, f)
+			sent, err = c.streamDownload(w, r, s, f, q.Path)
 			report.State = "succeeded"
 		}
 	} else {
@@ -369,6 +434,10 @@ func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 			defer c.mu.Unlock()
 			_ = c.db.Exec("UPDATE deliveries SET phase=? WHERE id=?", msg, q.ID)
 		})
+	}
+	if q.Operation == "preview" && !c.stillAuthorized(r, s) {
+		report = backup.DeliveryReport{}
+		err = errReadRevoked
 	}
 	if err != nil {
 		report.State = "failed"
@@ -397,6 +466,10 @@ func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		if errors.Is(err, errReadRevoked) {
+			fail(w, 403, errReadRevoked.Error())
+			return
+		}
 		fail(w, 409, report.Error)
 		return
 	}
