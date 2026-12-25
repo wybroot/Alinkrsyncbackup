@@ -75,12 +75,32 @@ func selectEntries(entries []Entry, path string, paths []string) ([]Entry, error
 
 type manifestIndex struct {
 	mu     sync.Mutex
-	recent [2]indexedManifest
+	recent []indexedManifest
 }
 type indexedManifest struct {
 	digest  string
 	entries []Entry
 	hidden  int
+}
+
+// Retain at least the current comparison pair. Smaller manifests share
+// the remaining budget so concurrent readers can reuse their parsed pages.
+const maxCachedManifests = 8
+const maxCachedEntries = 200000
+
+func (cache *manifestIndex) remember(index indexedManifest) {
+	cache.recent = append(cache.recent, indexedManifest{})
+	copy(cache.recent[1:], cache.recent)
+	cache.recent[0] = index
+	total := 0
+	for i, item := range cache.recent {
+		total += cap(item.entries)
+		if i >= 2 && (i >= maxCachedManifests || total > maxCachedEntries) {
+			clear(cache.recent[i:])
+			cache.recent = cache.recent[:i]
+			return
+		}
+	}
 }
 
 // Recheck the signed snapshot and on-disk digest on every page, including
@@ -102,7 +122,8 @@ func (s *Store) indexed(q Delivery) (indexedManifest, error) {
 	defer cache.mu.Unlock()
 	for i, item := range cache.recent {
 		if item.digest == v.Digest {
-			cache.recent[0], cache.recent[i] = cache.recent[i], cache.recent[0]
+			copy(cache.recent[1:i+1], cache.recent[:i])
+			cache.recent[0] = item
 			return item, nil
 		}
 	}
@@ -123,7 +144,7 @@ func (s *Store) indexed(q Delivery) (indexedManifest, error) {
 		}
 		index.entries = append(index.entries, e)
 	}
-	cache.recent[1], cache.recent[0] = cache.recent[0], index
+	cache.remember(index)
 	return index, nil
 }
 

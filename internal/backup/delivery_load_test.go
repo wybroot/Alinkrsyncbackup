@@ -133,3 +133,57 @@ func TestCompareSignedPages(t *testing.T) {
 	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
 	t.Logf("entries=%d per manifest, queries=%d cold=%s p95=%s max=%s", count, samples, cold, times[(samples*95+99)/100-1], times[samples-1])
 }
+
+func TestConcurrentComparisonEviction(t *testing.T) {
+	clients := maxCachedManifests + 2
+	count, rounds := 210, 4
+	if os.Getenv("ALINK_MEASURE_BROWSE") == "1" {
+		clients, count, rounds = 4, 10000, 25
+	}
+	s, _ := setup(t)
+	versions := make([]Delivery, clients)
+	for i := range versions {
+		v := Version{ID: newID(), Job: "docs", Repo: s.Repo}
+		dir := s.version(v.ID)
+		must(t, os.Mkdir(dir, 0700))
+		entries := make([]Entry, count)
+		for j := range entries {
+			entries[j] = Entry{Path: []byte(fmt.Sprintf("dir/%06d", j)), Mode: 0100600, UID: uint32(i + 1), SHA256: digest(nil)}
+		}
+		v, err := s.seal(dir, v, entries)
+		must(t, err)
+		versions[i] = Delivery{Version: v.ID, Digest: v.Digest, Job: v.Job}
+	}
+	type sample struct {
+		latency time.Duration
+		err     error
+	}
+	results := make(chan sample, clients*rounds)
+	start := make(chan struct{})
+	for i := range versions {
+		go func() {
+			<-start
+			for j := 0; j < rounds; j++ {
+				prev := (i + 1 + j%(clients-1)) % clients
+				offset := (count - 100) * j / (rounds - 1)
+				begin := time.Now()
+				page, err := s.ExploreFiltered(versions[i], &versions[prev], "", "metadata", offset)
+				if err == nil && (len(page.Items) != 100 || page.Counts["metadata"] != count || page.Items[0].Previous == nil || page.Items[0].Previous.UID != uint32(prev+1) || page.Items[0].Attributes.UID != uint32(i+1) || page.Items[0].Path != fmt.Sprintf("dir/%06d", offset)) {
+					err = fmt.Errorf("wrong page for %d vs %d at %d", i, prev, offset)
+				}
+				results <- sample{time.Since(begin), err}
+			}
+		}()
+	}
+	close(start)
+	latencies := make([]time.Duration, clients*rounds)
+	for i := range latencies {
+		r := <-results
+		if r.err != nil {
+			t.Error(r.err)
+		}
+		latencies[i] = r.latency
+	}
+	sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
+	t.Logf("clients=%d manifests=%d entries=%d queries=%d p95=%s max=%s", clients, len(versions), count, len(latencies), latencies[(len(latencies)*95+99)/100-1], latencies[len(latencies)-1])
+}

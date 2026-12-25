@@ -170,3 +170,24 @@ func TestComparisonMoveHints(t *testing.T) {
 	old.entries = []Entry{changed, file("before")}
 	check("")
 }
+
+func TestManifestCacheLimits(t *testing.T) {
+	var cache manifestIndex
+	for i := 0; i < 20; i++ {
+		cache.remember(indexedManifest{digest: fmt.Sprint(i)})
+	}
+	if len(cache.recent) != maxCachedManifests || cache.recent[0].digest != "19" || cache.recent[7].digest != "12" {
+		t.Fatal("cache count or order")
+	}
+	large := make([]Entry, 0, maxCachedEntries/2+1)
+	cache.remember(indexedManifest{digest: "a", entries: large})
+	cache.remember(indexedManifest{digest: "b", entries: large})
+	if len(cache.recent) != 2 || cache.recent[1].digest != "a" {
+		t.Fatal("eviction of active pair")
+	}
+	for _, unused := range cache.recent[2:cap(cache.recent)] {
+		if unused.digest != "" || unused.entries != nil {
+			t.Fatal("evicted entry still referenced")
+		}
+	}
+}
