@@ -221,6 +221,10 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 		q.Operation = op
 		raw, _ := json.Marshal(q)
 		if state == "previewing" || state == "downloading" {
+			// Restart the grace period even if the read finishes between two maintenance runs.
+			if err := c.db.Exec("UPDATE protection SET expires=0 WHERE id=? AND expires<>0", q.Version); err != nil {
+				return err
+			}
 			if err := c.db.Exec("INSERT INTO deliveries(id,origin,actor,host,target,config,request,state) VALUES(?,?,?,?,?,?,?,?)", q.ID, q.Version, s.Name, host, q.Target, configDigest(d), string(raw), state); err != nil {
 				return err
 			}

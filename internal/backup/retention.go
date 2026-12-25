@@ -97,8 +97,10 @@ func Plan(db *catalog.DB, job string, p Policy, now time.Time) (Preview, error) 
 		return result, err
 	}
 	rows, err := db.Query(`SELECT id,data_time,bytes,expires,locked,drill,status,requested,
- EXISTS(SELECT 1 FROM copies c WHERE c.origin=runs.id AND c.state NOT IN ('succeeded','abandoned','expired')), EXISTS(SELECT 1 FROM deliveries d WHERE d.origin=runs.id AND d.state IN ('running','previewing','downloading'))
- FROM protection JOIN snapshots USING(id) JOIN runs USING(id) WHERE job=?`, job)
+ EXISTS(SELECT 1 FROM copies c WHERE c.origin=runs.id AND c.state NOT IN ('succeeded','abandoned','expired')), EXISTS(SELECT 1 FROM deliveries d WHERE d.origin=runs.id AND d.state IN ('running','previewing','downloading')),
+ EXISTS(SELECT 1 FROM deliveries d WHERE d.origin=runs.id AND d.state='preview'
+ AND CAST(json_extract(d.request,'$.Expires') AS INTEGER)>CAST(? AS INTEGER))
+ FROM protection JOIN snapshots USING(id) JOIN runs USING(id) WHERE job=?`, strconv.FormatInt(now.Unix(), 10), job)
 	if err != nil {
 		return result, err
 	}
@@ -122,12 +124,13 @@ func Plan(db *catalog.DB, job string, p Policy, now time.Time) (Preview, error) 
 			return result, err
 		}
 		point := point{Decision{ID: r[0], Time: r[1], Bytes: size, Expires: expires}, t.In(loc), r[4] == "1", r[5] == "1", r[6] != "ready", r[7] == "1"}
-		if r[8] == "1" {
-			point.Reason = "待复制保护"
+		var references []string
+		for i, label := range []string{"待复制保护", "恢复读取保护", "恢复预览有效期内"} {
+			if r[8+i] == "1" {
+				references = append(references, label)
+			}
 		}
-		if r[9] == "1" {
-			point.Reason = "恢复读取保护"
-		}
+		point.Reason = strings.Join(references, " · ")
 		if point.suspect || point.at.After(now) {
 			freeze = true
 		}

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestWebRestoreAuthorizationAndRollback(t *testing.T) {
@@ -28,13 +29,25 @@ func TestWebRestoreAuthorizationAndRollback(t *testing.T) {
 	if !strings.Contains(ops.call(t, "POST", "restores/browse", input, 200), "报告") {
 		t.Fatal("missing entry")
 	}
+	checkGrace := func(want string) {
+		t.Helper()
+		rows, err := f.c.db.Query("SELECT expires FROM protection WHERE id=?", version)
+		must(t, err)
+		if len(rows) != 1 || rows[0][0] != want {
+			t.Fatal(rows)
+		}
+	}
+	must(t, f.c.db.Exec("UPDATE protection SET expires=1 WHERE id=?", version))
 	if got := ops.call(t, "POST", "restores/download", input, 200); got != "secret file" {
 		t.Fatal(got)
 	}
+	checkGrace("0")
+	must(t, f.c.db.Exec("UPDATE protection SET expires=1 WHERE id=?", version))
 	file := filepath.Join(f.src, "报告")
 	must(t, os.WriteFile(file, []byte("live"), 0600))
 	body := `{"Version":"` + version + `","Target":"original","Policy":"replace"}`
 	owner.call(t, "POST", "restores/preview", body, 403)
+	checkGrace("1")
 	id := func() string {
 		var view struct {
 			ID     string
@@ -46,6 +59,12 @@ func TestWebRestoreAuthorizationAndRollback(t *testing.T) {
 		}
 		return view.ID
 	}()
+	checkGrace("0")
+	view, err := backup.Plan(f.c.db, job, backup.Policy{Zone: "UTC"}, time.Now())
+	must(t, err)
+	if len(view.Versions) != 1 || !strings.Contains(view.Versions[0].Reason, "恢复预览有效期内") {
+		t.Fatal(view)
+	}
 	confirm := `{"ID":"` + id + `","Confirm":"original"}`
 	owner.call(t, "POST", "restores/apply", confirm, 403)
 	ops.call(t, "POST", "restores/apply", `{"ID":"`+id+`"}`, 403)
