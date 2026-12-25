@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const usage = "用法 alinkbackup <setup|init|primary-add|health|user|serve|backup|win-ticket|vm-export|vm-prepare|db-probe|db-backup|list|verify|restore|reconcile|save-control|recover|pool-init|pool-probe|replicate|archive-list|archive-verify|archive-restore|restore-agent|version> [选项]"
+const usage = "用法 alinkbackup <setup|init|primary-add|primary-probe|health|user|serve|backup|win-ticket|vm-export|vm-prepare|db-probe|db-backup|list|verify|restore|reconcile|save-control|recover|pool-init|pool-probe|replicate|archive-list|archive-verify|archive-restore|restore-agent|version> [选项]"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -122,6 +122,8 @@ func run(ctx context.Context, args []string) error {
 	case "-h", "--help", "help":
 		fmt.Println(usage)
 		return nil
+	case "primary-probe":
+		f.StringVar(&name, "name", "default", "主池名称")
 	case "primary-add":
 		f.StringVar(&pool, "pool", "", "新的独立主池目录")
 		f.StringVar(&name, "name", "", "主池名称")
@@ -307,6 +309,13 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	defer s.Close()
+	if op == "primary-probe" {
+		report, e := s.ProbePrimary(name)
+		if err = out.Encode(report); err != nil {
+			return err
+		}
+		return e
+	}
 	if op == "db-probe" || op == "db-backup" {
 		src, err = console.DatabaseSource(sources, name)
 		if err != nil {

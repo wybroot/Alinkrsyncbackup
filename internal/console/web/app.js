@@ -30,6 +30,13 @@ const size=x=>{
  const n=Math.max(0,Math.min(4,Math.floor(Math.log2(Number(x)||1)/10)));
  return (Number(x)/1024**n).toFixed(n?1:0)+" "+["B","KiB","MiB","GiB","TiB"][n];
 };
+function primaryTable(d){
+ const checks=new Map((d.primaryChecks||[]).map(p=>[p.name,p]));
+ return table("主池能力检测",["主池","协议","标识","试写","读回","硬链接","清理","最近检测","操作"],["default",...(d.primaries||[])].map(id=>{
+  const p=checks.get(id),flag=k=>p?.[k]==="1"?"通过":"—";
+  return [id==="default"?"默认主池":esc(id),"本地文件系统",flag("identity"),flag("written"),flag("readback"),flag("hardlink"),flag("cleaned"),p?esc(p.message)+"<small>"+when(p.checked)+"</small>":"未检测",button("primary-probe","检测主池",id)];
+ }))+'<p class="hint">检测在工作目录试写 4 KiB，读回后创建硬链接并清理。结果仅代表检测当时的状态。</p>';
+}
 function capacityTable(capacity,additional){
  if(!capacity)return "";
  const gauge=(free,total,format)=>{
@@ -280,7 +287,7 @@ function render(){
    ...(write?[(c.state==="succeeded"?button("recheck","复核副本",c.id):["waiting","failed"].includes(c.state)?button("retry",c.state==="failed"?(Number(c.checked)?"重试复核":"重试原版本"):"立即复制",c.id):"")+(admin&&["waiting","queued","failed"].includes(c.state)?button("abandon","放弃",c.id):"")]:[])
   ]));break;
  case "pool":html=table("本机存储池",["仓库标识","可用空间","发布检查"],[[esc(data.repo),size(data.free),"签名清单 · 全量读回校验"]])+capacityTable(data.capacity,data.primaryCapacity)+
-  (admin?targetTable(targets):"");break;
+  (admin?primaryTable(data)+targetTable(targets):"");break;
  case "audit":html=auditTable();break;
  }
  if(single&&["jobs","copies","drills"].includes(page))html='<div class="title"><b>当前任务 · '+esc(jobs.find(j=>j.id===single)?.name||"无权查看")+'</b><div>'+button("page","显示全部",page)+" "+button("page","返回风险中心","risks")+"</div></div>"+html;
@@ -585,6 +592,11 @@ document.addEventListener("click",async e=>{
   if(op==="replica-catch-up"){await replicaCatchUp(data.replicas.find(r=>r.id===id));return}
   if(op==="replicate"){replicaEditor(id);return}
   if(op==="registerPool"){registerPool(id);return}
+  if(op==="primary-probe"){
+   toast("正在检测主池…");
+   try{const result=await api("primaries/"+id+"/probe","POST",{});toast(result.Message)}finally{await refresh()}
+   return;
+  }
   if(op==="target"){try{const result=await api("targets/"+id+"/probe","POST",{});toast(result.message)}finally{await refresh()}return}
   if(op==="recheck"){await api("copies/"+id+"/verify","POST",{});await refresh();return}
   if(["pause","resume","retry","abandon"].includes(op)){

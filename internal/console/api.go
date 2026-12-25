@@ -117,7 +117,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/targets/{id}/probe", "POST /api/v1/jobs/{id}/replicas", "POST /api/v1/copies/{id}/{op}", "POST /api/v1/replicas/{id}/{op}",
 		"POST /api/v1/jobs/{id}/retention", "POST /api/v1/versions/{id}/{op}",
 		"POST /api/v1/audit/export", "GET /api/v1/me", "GET /api/v1/dashboard", "GET /api/v1/runs/{id}/events",
-		"DELETE /api/v1/sessions/current", "POST /api/v1/hosts", "PUT /api/v1/hosts/{id}/group", "POST /api/v1/hosts/{id}/probe",
+		"DELETE /api/v1/sessions/current", "POST /api/v1/hosts", "PUT /api/v1/hosts/{id}/group", "POST /api/v1/hosts/{id}/probe", "POST /api/v1/primaries/{id}/probe",
 		"POST /api/v1/jobs", "PUT /api/v1/jobs/{id}", "POST /api/v1/jobs/{id}/runs", "POST /api/v1/runs/{id}/cancel",
 	} {
 		mux.HandleFunc(pattern, c.api)
@@ -313,6 +313,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		out, err = c.records("at message", "SELECT e.at,e.message FROM events e JOIN queue q ON q.id=e.run JOIN plans p ON p.id=q.job WHERE e.run=? AND (?='*' OR p.host=?) ORDER BY seq DESC LIMIT 300", id, s.Scope, s.Scope)
+	case "POST /api/v1/primaries/{id}/probe":
+		out, err = c.probePrimary(r, s, id)
 	case "POST /api/v1/hosts/{id}/probe":
 		if s.Role != "admin" {
 			err = problem("仅管理员可检查来源")
@@ -732,6 +734,7 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 		if s.Role == "admin" {
 			result["primaries"] = c.store.PrimaryNames()
 			result["primaryCapacity"] = c.store.AdditionalCapacity()
+			get("primaryChecks", "name checked message identity written readback hardlink cleaned", "SELECT name,checked,message,identity_ok,written,readback,hardlink,cleaned FROM primary_checks ORDER BY name")
 		}
 	}
 	if err == nil {

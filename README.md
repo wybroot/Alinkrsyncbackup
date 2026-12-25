@@ -69,6 +69,8 @@ python3 -B deploy/setup.py --home "$demo/instance" --source "$demo/source" --adm
 "$demo/instance/console" serve
 ```
 
+管理员可在 **存储池 → 检测主池** 核对标识、试写、读回、硬链接和清理结果。检测只在所选池的工作目录写入 4 KiB 临时文件。停服后也可运行 `"$demo/instance/alinkbackup" primary-probe -state "$demo/instance/state" -name cold`。
+
 管理员在 **备份任务 → 采集设置** 选择 `cold`。切换后首次备份重新传输文件，旧版本仍从原池恢复。所有已登记的主池都需要保持在线，路径失效或标识异常会阻止启动或备份。登记后请更新独立保存的控制配置和控制备份。启用这些设置后请勿用旧版程序打开实例。
 
 - 普通文件目录支持每行一条 rsync 排除规则，例如 `/cache/` 或 `*.tmp`。本机目录可先预览采集和排除样本。数据库、Windows 和虚拟机批次须完整采集。

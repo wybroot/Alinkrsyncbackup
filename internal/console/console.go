@@ -46,6 +46,7 @@ type Console struct {
 	probes          map[string]backup.ProbeResult
 	probeTimes      map[string]int64
 	probing         map[string]bool
+	primaryBusy     map[string]bool
 	poolLabels      map[string]string
 	control         controlSettings
 	nextMaintenance time.Time
@@ -109,6 +110,7 @@ func openDB(state string) (*catalog.DB, error) {
 			"CREATE TABLE IF NOT EXISTS web_connections(id TEXT PRIMARY KEY,body TEXT NOT NULL,fingerprint TEXT NOT NULL)",
 			"CREATE TABLE IF NOT EXISTS web_pools(name TEXT PRIMARY KEY, pool TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, label TEXT NOT NULL, ready INTEGER DEFAULT 0)",
 			"CREATE TABLE IF NOT EXISTS hosts(id TEXT PRIMARY KEY,name TEXT UNIQUE,fingerprint TEXT,probe TEXT DEFAULT '',checked INTEGER DEFAULT 0)",
+			"CREATE TABLE IF NOT EXISTS primary_checks(name TEXT PRIMARY KEY,checked INTEGER,message TEXT,identity_ok INTEGER,written INTEGER,readback INTEGER,hardlink INTEGER,cleaned INTEGER)",
 			"CREATE TABLE IF NOT EXISTS host_groups(host TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,label TEXT NOT NULL,revision TEXT NOT NULL)",
 			"CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY,name TEXT UNIQUE,host TEXT REFERENCES hosts(id),cron TEXT,zone TEXT,due INTEGER)",
 			"CREATE TABLE IF NOT EXISTS plan_options(job TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,body TEXT NOT NULL)",
