@@ -91,6 +91,18 @@ python3 -B deploy/setup.py --home "$demo/instance" --source "$demo/source" --adm
 
 **接入真实数据前**，请将来源、备份池和恢复目录分开，避免路径嵌套。妥善保管实例的 `state/`、签名密钥和配置文件。先在目标环境完成恢复演练，再启用计划和自动清理。Windows、数据库、虚拟机及外部存储需要在各自环境中验证。
 
+## 换机后定位多个主池
+
+使用独立保管的可信配置文件恢复时，`-pool` 指向默认主池。附加主池的挂载位置有变化时，可重复传入 `-primary-root 池名=绝对路径`。示例使用尚不存在的控制目录进行预检。
+
+```bash
+./alinkbackup recover -check -state /srv/alink/rebuilt \
+  -trust /media/offline/config.json -pool /mnt/main \
+  -primary-root cold=/mnt/cold
+```
+
+核对已验证版本数和隔离记录。确认无误后移除 `-check` 再运行，创建只读恢复实例。映射只改变路径，所有主池仍须通过原仓库和池标识检查。使用加密控制备份时，将 `-trust` 及其参数替换为 `-from /media/offline/control.alink -control-key /media/keys/control.key`。
+
 ## 管理来源主机
 
 管理员可在 **来源主机** 登记时填写分组，也可选择 **调整分组**，留空即可移出分组。每个来源最多属于一个分组。分组用于列表筛选，账号的可见范围仍由授权决定。**测试连接** 会检查已配置来源，报告主机公钥、身份验证、网络、源目录或工具相关的问题。

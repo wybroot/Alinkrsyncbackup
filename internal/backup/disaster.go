@@ -149,6 +149,11 @@ func Recover(ctx context.Context, dest, pool, file, keyPath string) (Recovery, e
 // RecoverNode validates in a private sibling directory. Preview never installs
 // a signing key, and only the final no-replace rename publishes a usable node.
 func RecoverNode(ctx context.Context, dest, pool, file, keyPath, signingPath string, preview bool) (Recovery, error) {
+	return RecoverWithPrimaries(ctx, dest, pool, file, keyPath, signingPath, preview, nil)
+}
+
+// RecoverWithPrimaries remaps directories, never the trusted pool IDs.
+func RecoverWithPrimaries(ctx context.Context, dest, pool, file, keyPath, signingPath string, preview bool, roots map[string]string) (Recovery, error) {
 	var report Recovery
 	copy, err := readCopy(file, keyPath)
 	if err != nil {
@@ -172,6 +177,17 @@ func RecoverNode(ctx context.Context, dest, pool, file, keyPath, signingPath str
 		if err != nil {
 			return report, err
 		}
+	}
+	for name, root := range roots {
+		primary, ok := copy.Config.Primaries[name]
+		if !ok || name == "" || name == "default" {
+			return report, errors.New("恢复映射包含未登记主池")
+		}
+		if !filepath.IsAbs(root) || filepath.Clean(root) != root {
+			return report, errors.New("恢复映射需要规范绝对路径")
+		}
+		primary.Root = root
+		copy.Config.Primaries[name] = primary
 	}
 	dest, err = canonical(dest)
 	if err != nil {

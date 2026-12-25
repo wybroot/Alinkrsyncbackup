@@ -39,6 +39,8 @@ with tempfile.TemporaryDirectory(prefix="alink-recovery-") as tmp:
     key, saved = root / "control.key", root / "control.alink"
     key.write_bytes(secrets.token_bytes(32))
     key.chmod(0o600)
+    cold = root / "cold"
+    run("primary-add", "-state", node, "-name", "cold", "-pool", cold)
     trusted, signing = root / "trust.json", root / "offline.key"
     shutil.copy(node / "config.json", trusted)
     shutil.copy(node / "signing.key", signing)
@@ -46,25 +48,33 @@ with tempfile.TemporaryDirectory(prefix="alink-recovery-") as tmp:
     ids = []
     for text in ("earlier", "latest"):
         (source / "合同").write_text(text)
-        item = run("backup", "-state", node, *backup)
+        item = run("backup", "-state", node, *backup, *(["-primary", "cold"] if text == "latest" else []))
         ids.append(item["ID"])
         run("replicate", "-state", node, "-id", item["ID"], *location)
         if text == "earlier":
             run("save-control", "-state", node, "-to", saved, "-control-key", key)
     node.rename(root / "lost")
     pool = pool.rename(root / "relocated")
+    cold = cold.rename(root / "cold-relocated")
+    mapping = ["-primary-root", f"cold={cold}"]
     control = ["-from", saved, "-control-key", key]
     new = root / "new"
     recover = ["recover", "-state", new, "-pool", pool, *control]
+    for bad in ([], ["-primary-root", f"cold={pool}"], ["-primary-root", f"wrong={cold}"], mapping * 2):
+        run(*recover, *bad, "-check", reject=True)
+        require(not new.exists(), "invalid pool mapping published a control directory")
+    recover.extend(mapping)
     run(*recover, "-signing-key", key, reject=True)
     report = run(*recover, "-check", "-signing-key", signing)
     require(report["State"] == "checked" and report["Verified"] == 2 and report["Added"] == 1
             and report["SigningKeyMatched"] and not new.exists(), "unexpected preview")
     readonly = root / "readonly"
-    run("recover", "-state", readonly, "-pool", pool, "-trust", trusted)
+    run("recover", "-state", readonly, "-pool", pool, "-trust", trusted, *mapping)
     require(not (readonly / "signing.key").exists(), "unexpected key installation")
     run("restore", "-state", readonly, "-id", ids[0], "-to", root / "old")
     require((root / "old" / "合同").read_text() == "earlier", "wrong recovered version")
+    run("restore", "-state", readonly, "-id", ids[1], "-to", root / "moved")
+    require((root / "moved" / "合同").read_text() == "latest", "remapped pool restore failed")
     report = run(*recover, "-signing-key", signing)
     require(report["State"] == "recovered" and not report["Quarantined"], "rebuild failed")
     run(*recover, reject=True)
@@ -73,6 +83,7 @@ with tempfile.TemporaryDirectory(prefix="alink-recovery-") as tmp:
     run("verify", "-state", new, "-id", latest["ID"])
     source.rename(root / "lost-source")
     pool.rename(root / "lost-pool")
+    cold.rename(root / "lost-cold")
     new.rename(root / "lost-new")
     readonly.rename(root / "lost-readonly")
     trust = ["-trust", trusted]
@@ -91,4 +102,4 @@ with tempfile.TemporaryDirectory(prefix="alink-recovery-") as tmp:
             "corrupt version not separated")
     run("archive-restore", *location, *trust, "-id", ids[0], "-to", root / "invalid", reject=True)
     require(not (root / "invalid").exists(), "published damaged output")
-    print("新节点预检、迁移接管、补登版本、断源查找、独立恢复和损坏拦截通过。")
+    print("新节点预检、多主池迁移与错配拦截、迁移接管、补登版本、断源查找、独立恢复和损坏拦截通过。")

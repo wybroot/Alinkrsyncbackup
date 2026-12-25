@@ -47,6 +47,7 @@ func run(ctx context.Context, args []string) error {
 	var name, role, scope, addr, sources, cert, key string
 	var controlDir, controlKey, archive, trust string
 	var signingPath string
+	primaryRoots := map[string]string{}
 	var full bool
 	offline := op == "archive-list" || op == "archive-verify" || op == "archive-restore"
 	if offline || op == "recover" {
@@ -77,6 +78,14 @@ func run(ctx context.Context, args []string) error {
 		f.StringVar(&controlKey, "control-key", "", "32 字节控制备份密钥文件")
 		f.StringVar(&sources, "sources", "", "可选来源配置")
 	case "recover":
+		f.Func("primary-root", "重定位附加主池，格式为 池名=绝对路径，可重复", func(value string) error {
+			id, path, ok := strings.Cut(value, "=")
+			if !ok || id == "" || id == "default" || path == "" || primaryRoots[id] != "" {
+				return errors.New("请指定不重复的附加主池名称和目录，默认池用 -pool")
+			}
+			primaryRoots[id] = path
+			return nil
+		})
 		f.StringVar(&pool, "pool", "", "现有存储池，默认按可信配置定位")
 		f.BoolVar(&check, "check", false, "在临时目录验证重建，不发布控制目录")
 		f.StringVar(&signingPath, "signing-key", "", "可选，核对并接管原仓库的签名密钥文件")
@@ -281,7 +290,7 @@ func run(ctx context.Context, args []string) error {
 		}
 	}
 	if op == "recover" {
-		report, err := backup.RecoverNode(ctx, *state, pool, archive, controlKey, signingPath, check)
+		report, err := backup.RecoverWithPrimaries(ctx, *state, pool, archive, controlKey, signingPath, check, primaryRoots)
 		if err != nil {
 			return err
 		}
