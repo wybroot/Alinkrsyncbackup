@@ -102,3 +102,13 @@ func (c *Console) samplePlan(r *http.Request, s session, in action) (any, error)
 	}
 	return sample, audit(c.db, s.Name, "预览采集规则", in.Host)
 }
+
+func effectivePlanSettings(settings runtimeSettings, opts backup.PlanOptions) runtimeSettings {
+	if opts.BackupHours > 0 {
+		settings.BackupHours = opts.BackupHours
+	}
+	if opts.RsyncKiB > 0 && (settings.RsyncKiB == 0 || opts.RsyncKiB < settings.RsyncKiB) {
+		settings.RsyncKiB = opts.RsyncKiB
+	}
+	return settings
+}

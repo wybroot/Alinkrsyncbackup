@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"path/filepath"
@@ -96,31 +97,79 @@ func (s *Store) SampleRules(ctx context.Context, src Source, o PlanOptions) (Rul
 	args := []string{"-rln", "--one-file-system", "--debug=FILTER", "--out-format=ENTRY:%n"}
 	args = append(args, o.flags()...)
 	args = append(args, "--", source, filepath.Join(s.root(o.Primary), "work", "preview-"+newID())+"/")
-	var log limitedError
+	log := sampleWriter{sample: &out}
 	if err = runRsync(ctx, args, &log); err != nil {
 		return out, errors.New("预览失败，请检查来源权限或缩小范围")
 	}
-	out.Truncated = log.Len() >= 4096
-	lines := strings.Split(log.String(), "\n")
-	for _, line := range lines[:len(lines)-1] {
-		if line == "ENTRY:./" {
-			continue
-		}
-		if path, ok := strings.CutPrefix(line, "ENTRY:"); ok {
-			if len(out.Included) < 10 {
-				out.Included = append(out.Included, samplePath(path))
-			} else {
-				out.Truncated = true
-			}
-		} else if strings.HasPrefix(line, "[sender] hiding ") {
-			text := strings.TrimPrefix(line, "[sender] hiding ")
-			_, text, _ = strings.Cut(text, " ")
-			if len(out.Excluded) < 10 {
-				out.Excluded = append(out.Excluded, samplePath(strings.SplitN(text, " because of pattern ", 2)[0]))
-			} else {
-				out.Truncated = true
-			}
-		}
+	if len(log.pending) > 0 || log.skipping {
+		out.Truncated = true
 	}
 	return out, nil
+}
+
+// FILTER can print thousands of exclusions before the first included name.
+// Keep independent quotas and only buffer one incomplete diagnostic line.
+type sampleWriter struct {
+	sample   *RuleSample
+	pending  []byte
+	skipping bool
+}
+
+func (w *sampleWriter) Write(buf []byte) (int, error) {
+	size := len(buf)
+	for len(buf) > 0 {
+		if len(w.sample.Included) >= 10 && len(w.sample.Excluded) >= 10 && w.sample.Truncated {
+			break
+		}
+		n := bytes.IndexByte(buf, '\n')
+		done := n >= 0
+		if !done {
+			n = len(buf)
+		}
+		if len(w.pending)+n > 16384 {
+			w.skipping = true
+			w.sample.Truncated = true
+		}
+		if !w.skipping {
+			w.pending = append(w.pending, buf[:n]...)
+		}
+		if !done {
+			break
+		}
+		if !w.skipping {
+			w.line(string(w.pending))
+		}
+		w.pending = w.pending[:0]
+		w.skipping = false
+		buf = buf[n+1:]
+	}
+	return size, nil
+}
+
+func (w *sampleWriter) line(line string) {
+	if line == "ENTRY:./" {
+		return
+	}
+	group := &w.sample.Included
+	path, entry := strings.CutPrefix(line, "ENTRY:")
+	if !entry {
+		text, ok := strings.CutPrefix(line, "[sender] hiding ")
+		if !ok {
+			return
+		}
+		_, text, ok = strings.Cut(text, " ")
+		if !ok {
+			return
+		}
+		path, _, ok = strings.Cut(text, " because of pattern ")
+		if !ok {
+			return
+		}
+		group = &w.sample.Excluded
+	}
+	if len(*group) >= 10 {
+		w.sample.Truncated = true
+		return
+	}
+	*group = append(*group, samplePath(path))
 }

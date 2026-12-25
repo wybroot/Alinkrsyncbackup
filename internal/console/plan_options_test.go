@@ -74,3 +74,15 @@ func TestPrimaryPlanOptions(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestPlanSettingsPriority(t *testing.T) {
+	for _, tc := range []struct{ global, job, hours, rate, wantHours int }{
+		{0, 0, 0, 0, 6}, {1024, 0, 1, 1024, 1}, {0, 2048, 7, 2048, 7}, {1024, 4096, 0, 1024, 6}, {1024, 512, 3, 512, 3},
+	} {
+		settings := runtimeSettings{RsyncKiB: tc.global, BackupHours: 6, CopyKiB: 123}
+		got := effectivePlanSettings(settings, backup.PlanOptions{RsyncKiB: tc.job, BackupHours: tc.hours})
+		if got.RsyncKiB != tc.rate || got.BackupHours != tc.wantHours || got.CopyKiB != 123 {
+			t.Fatal(tc, got)
+		}
+	}
+}

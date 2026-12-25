@@ -270,12 +270,7 @@ func (c *Console) runOne(parent context.Context) (bool, error) {
 		c.mu.Unlock()
 		return false, err
 	}
-	if opts.BackupHours > 0 {
-		settings.BackupHours = opts.BackupHours
-	}
-	if opts.RsyncKiB > 0 && (settings.RsyncKiB == 0 || opts.RsyncKiB < settings.RsyncKiB) {
-		settings.RsyncKiB = opts.RsyncKiB
-	}
+	settings = effectivePlanSettings(settings, opts)
 	if !c.transfers.claim(primaryLane, settings.Concurrency) {
 		c.mu.Unlock()
 		return false, nil
