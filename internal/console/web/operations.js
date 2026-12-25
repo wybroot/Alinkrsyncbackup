@@ -81,7 +81,7 @@ function operationsPage(data){
   table("任务健康检查",["任务 / 来源","检查结果","最近运行","可用版本数据时间","排查"],health.map(h=>h.cells),"暂无备份计划")+
   (o.sampleError?'<p class="alert">容量采样写入失败，请检查控制库。</p>':"")+
   '<article class="panel"><div class="title"><h2>空间使用率 · 近 7 天</h2></div><div class="volumeGrid">'+
-  volumeChart(o,"pool","主池")+volumeChart(o,"control","控制目录")+
+  volumeChart(o,"pool","默认主池")+Object.entries(o.primaryTrends||{}).map(([name,trend])=>volumeChart({at:o.at,trend},"pool","主池 "+esc(name))).join("")+volumeChart(o,"control","控制目录")+
   '</div><p class="hint">每小时采样一次，空白表示没有数据。虚线标出 80% 预警线和 95% 停写线。悬停柱形查看采样时间及剩余空间。</p></article>'+
-  capacityTable(data.capacity)+settings;
+  capacityTable(data.capacity,data.primaryCapacity)+settings;
 }

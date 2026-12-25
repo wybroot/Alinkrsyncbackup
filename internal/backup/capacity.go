@@ -22,6 +22,7 @@ var (
 type Volume struct {
 	Total, Free, Inodes, FreeInodes uint64
 	Status, Message                 string
+	Filesystem                      string `json:"-"`
 }
 
 func CapacityError(err error) error {
@@ -51,7 +52,7 @@ func volume(st unix.Statfs_t) Volume {
 	if st.Blocks == 0 || st.Bsize <= 0 || st.Blocks > math.MaxUint64/uint64(st.Bsize) || st.Bavail > st.Blocks || st.Files > 0 && st.Ffree > st.Files {
 		return Volume{Status: "unknown", Message: ErrMeasure.Error()}
 	}
-	v := Volume{Total: st.Blocks * uint64(st.Bsize), Free: st.Bavail * uint64(st.Bsize), Inodes: st.Files, FreeInodes: st.Ffree, Status: "ok"}
+	v := Volume{Filesystem: fmt.Sprintf("%x-%x-%x", st.Type, st.Fsid.Val[0], st.Fsid.Val[1]), Total: st.Blocks * uint64(st.Bsize), Free: st.Bavail * uint64(st.Bsize), Inodes: st.Files, FreeInodes: st.Ffree, Status: "ok"}
 	var reasons []string
 	check := func(label string, free, total uint64) {
 		if free <= total/20 {
@@ -79,7 +80,7 @@ func (s *Store) Capacity() Capacity { return s.PrimaryCapacity(s.writing) }
 
 func (s *Store) PrimaryCapacity(name string) Capacity {
 	c := Capacity{Control: s.readVolume(s.state), Pool: volume(unix.Statfs_t{})}
-	if s.root(name) != "" && s.checkPool() == nil {
+	if s.root(name) != "" && s.checkPrimary(name) == nil {
 		c.Pool = s.readVolume(s.root(name))
 	}
 	return c

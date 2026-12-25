@@ -158,6 +158,7 @@ func openDB(state string) (*catalog.DB, error) {
 			"CREATE TABLE IF NOT EXISTS diagnostic_policy(id INTEGER PRIMARY KEY,revision TEXT NOT NULL,body TEXT NOT NULL,due INTEGER NOT NULL)",
 			"CREATE TABLE IF NOT EXISTS diagnostic_failures(kind TEXT PRIMARY KEY,name TEXT NOT NULL,failures INTEGER NOT NULL)",
 			"CREATE INDEX IF NOT EXISTS diagnostic_subject ON diagnostic_results(category,subject,run)",
+			"CREATE TABLE IF NOT EXISTS primary_volume_history(name TEXT NOT NULL,pool TEXT NOT NULL,hour INTEGER NOT NULL,at INTEGER NOT NULL,total TEXT,free TEXT,filesystem TEXT NOT NULL,PRIMARY KEY(name,pool,hour)) WITHOUT ROWID",
 			"CREATE TABLE IF NOT EXISTS volume_history(hour INTEGER PRIMARY KEY,at INTEGER NOT NULL,pool_total TEXT,pool_free TEXT,control_total TEXT,control_free TEXT)",
 			"CREATE TABLE IF NOT EXISTS activity(seq INTEGER PRIMARY KEY,at INTEGER,actor TEXT,action TEXT,target TEXT)",
 			"CREATE TABLE IF NOT EXISTS runtime_settings(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,actor TEXT NOT NULL,body TEXT NOT NULL,origin INTEGER NOT NULL)",

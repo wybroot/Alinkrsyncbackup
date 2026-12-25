@@ -226,7 +226,7 @@ function render(){
  if(page==="accounts"&&admin)$("#actions").innerHTML=button("account-create","＋ 新增账号","","primary");
  if(page==="settings"&&admin&&data.settings)$("#actions").innerHTML=button("settings-edit","编辑运行配置","","primary");
  versionFilters();
- const counts=[["备份任务",jobs.length,"jobs"],...(me.Role==="restorer"?[]:[["排队和运行中",data.health?.Active??runs.filter(active).length,"active"]]),["暂无可用版本",jobs.filter(j=>j.archived!=="1"&&!j.latest).length,"unprotected"],["存储池可用",size(data.free),"pool"]];
+ const counts=[["备份任务",jobs.length,"jobs"],...(me.Role==="restorer"?[]:[["排队和运行中",data.health?.Active??runs.filter(active).length,"active"]]),["暂无可用版本",jobs.filter(j=>j.archived!=="1"&&!j.latest).length,"unprotected"],["默认主池可用",data.free==null?"未报告":size(data.free),"pool"]];
  const stats=`<div class="stats">${counts.map(([k,v,id])=>`<button data-do="focus" data-id="${id}"><small>${k} ↗</small><strong>${v}</strong></button>`).join("")}</div>`;
  const alarms=data.alarms||[];
  const alerts=alarms.filter(a=>a.kind!=="capacity"||!data.capacity||Object.values(data.primaryCapacity||{}).some(v=>v.Message)).map(a=>esc(a.name)+" · "+esc(a.message))

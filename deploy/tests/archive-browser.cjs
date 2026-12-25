@@ -88,6 +88,10 @@ async function main() {
     const job = await request("jobs", { Name: "文档备份", Host: "web", Cron: "0 2 * * *", Zone: "Asia/Shanghai", Enabled: false });
     const base = "jobs/" + job.id;
     await page.evaluate(() => refresh());
+    await page.locator('nav [data-id="operations"]').click();
+    await page.locator(".volumeChart strong").filter({hasText:"主池 cold"}).waitFor();
+    await page.locator('nav [data-id="reports"]').click();
+    await page.locator("#body tr").filter({hasText:"cold"}).filter({hasText:"次"}).first().waitFor();
     await page.locator('nav [data-id="pool"]').click();
     await page.locator('[data-do="primary-probe"][data-id="cold"]').click();
     await page.locator("#body tr").filter({hasText:"cold"}).filter({hasText:"检测通过"}).waitFor();
@@ -439,7 +443,7 @@ async function main() {
     await team.locator("#signin").waitFor();
     await team.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, exclusionChecked: true, auditExports: ["csv","json"], hostGrouping: true, grantRevoked: true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
+    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, exclusionChecked: true, auditExports: ["csv","json"], hostGrouping: true, grantRevoked: true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
       exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", directoryReviews: dirs.Counts, fileLocations: trace.Items.length, fileCheck: trace.Items[0].check, nextBatchFiles: 3, pending: complete.Pending,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,

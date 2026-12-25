@@ -24,13 +24,15 @@ function reportChart(rows){
  <svg viewBox="0 0 960 124" role="img" aria-label="每日备份逻辑大小趋势，具体数值见每日明细">${bars}</svg>
  <div>${esc(rows[0].Label)}<span>${esc(rows.at(-1).Label)}</span></div></article>`;
 }
-function forecastTable(f){
- if(!f)return "";
- const rate=f.Samples>=20&&f.Last-f.First>=86400&&f.Status!=="无近期有效采样"&&f.Days!==0;
- return table("主池容量预测 · 最近 7 天采样",["有效采样","最近采样","剩余空间","每日净增长","达到 95% 使用率"],[[
-  f.Samples+" 次",when(f.Last),f.Total?size(f.Free):"—",rate?(f.DailyGrowth<0?"−":"")+size(Math.abs(f.DailyGrowth)):"—",
-  (f.Days>0?"约 "+f.Days+" 天":"—")+"<small>"+esc(f.Status)+"</small>"
- ]])+'<p class="hint">按最近连续采样的磁盘用量线性估算，独立于报表日期。其他程序写入、版本清理及 inode 余量都可能影响实际可用时间。</p>';
+function forecastTable(main,additional){
+ if(!main)return "";
+ const rows=[["默认主池",main],...Object.entries(additional||{})].map(([name,f])=>{
+  const rate=f.Samples>=20&&f.Last-f.First>=86400&&f.Status!=="无近期有效采样"&&f.Days!==0;
+  return [esc(name),f.Samples+" 次",when(f.Last),f.Total?size(f.Free):"—",rate?(f.DailyGrowth<0?"−":"")+size(Math.abs(f.DailyGrowth)):"—",
+   (f.Days>0?"约 "+f.Days+" 天":"—")+"<small>"+esc(f.Status)+"</small>"];
+ });
+ return table("主池容量预测 · 最近 7 天采样",["主池","有效采样","最近采样","剩余空间","每日净增长","达到 95% 使用率"],rows)+
+  '<p class="hint">按最近连续采样的磁盘用量线性估算，独立于报表日期。更换文件系统或容量变化后重新估算。同一磁盘上的主池共用空间，余量不能累加。</p>';
 }
 function reportsPage(d){
  const r=d.report,t=r.Total;
@@ -49,7 +51,7 @@ function reportsPage(d){
  <p class="hint">${esc(r.Start)} 至 ${esc(r.End)} · ${esc(r.Zone)} · ${esc(r.Job?r.Jobs[0]?.Label:"全部授权任务")} · 生成于 ${when(r.At)}</p>
  <div class="stats">${cards.map(([label,n,detail])=>'<article><small>'+label+'</small><strong>'+n+'</strong><small>'+detail+'</small></article>').join("")}</div>
  <p class="hint">按完成时间统计，成功率只计算成功和失败的执行。副本覆盖指至少一份当前校验通过的副本，含本机副本，物理异地需另行核实。</p>`+
- reportChart(r.Daily)+forecastTable(r.Forecast)+reportTable("按任务统计","任务",r.Jobs)+
+ reportChart(r.Daily)+forecastTable(r.Forecast,r.PrimaryForecasts)+reportTable("按任务统计","任务",r.Jobs)+
  reportTable("每日明细","日期",r.Daily.slice().reverse());
 }
 

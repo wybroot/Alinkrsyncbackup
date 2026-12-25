@@ -9,12 +9,12 @@ import (
 	"unicode/utf8"
 )
 
-const Version = "M142-preview"
+const Version = "M145-preview"
 const historyHours = 7 * 24
 
 // Keep one observation per UTC hour, even across restarts. An unavailable
 // volume has total=0 and must not be drawn as an empty disk.
-func (c *Console) sampleCapacity(at int64, v backup.Capacity) error {
+func (c *Console) sampleCapacity(at int64, v backup.Capacity, volumes map[string]backup.Volume) error {
 	hour := at / 3600
 	if c.sampledHour == hour && !c.sampleError {
 		return nil
@@ -22,6 +22,18 @@ func (c *Console) sampleCapacity(at int64, v backup.Capacity) error {
 	n := func(x uint64) string { return strconv.FormatUint(x, 10) }
 	err := c.db.Transaction(func() error {
 		if err := c.db.Exec("INSERT OR IGNORE INTO volume_history VALUES(?,?,?,?,?,?)", stamp(hour), stamp(at), n(v.Pool.Total), n(v.Pool.Free), n(v.Control.Total), n(v.Control.Free)); err != nil {
+			return err
+		}
+		for _, name := range append(c.store.PrimaryNames(), "") {
+			id, vol := c.store.Repo, v.Pool
+			if name != "" {
+				id, vol = c.store.Primaries[name].ID, volumes[name]
+			}
+			if err := c.db.Exec("INSERT OR IGNORE INTO primary_volume_history VALUES(?,?,?,?,?,?,?)", name, id, stamp(hour), stamp(at), n(vol.Total), n(vol.Free), vol.Filesystem); err != nil {
+				return err
+			}
+		}
+		if err := c.db.Exec("DELETE FROM primary_volume_history WHERE hour<=?", stamp(hour-historyHours)); err != nil {
 			return err
 		}
 		return c.db.Exec("DELETE FROM volume_history WHERE hour<=?", stamp(hour-historyHours))
@@ -52,6 +64,19 @@ func (c *Console) operations(s session, result map[string]any, at int64) error {
    SELECT rowid FROM queue WHERE job=p.id AND ended IS NOT NULL ORDER BY rowid DESC LIMIT 1)
    WHERE (?='*' OR p.host=?)`, s.Scope, s.Scope)
 	if s.Role == "admin" {
+		if err != nil {
+			return err
+		}
+		trends := map[string][]record{}
+		for _, name := range c.store.PrimaryNames() {
+			p := c.store.Primaries[name]
+			rows, e := c.records("at poolTotal poolFree", "SELECT at,total,free FROM primary_volume_history WHERE name=? AND pool=? AND hour>? AND hour<=? ORDER BY hour", name, p.ID, stamp(at/3600-historyHours), stamp(at/3600))
+			if e != nil {
+				return e
+			}
+			trends[name] = rows
+		}
+		ops["primaryTrends"] = trends
 		ops["config"] = map[string]any{"version": Version, "sources": len(c.sources), "targets": len(c.targets), "destinations": len(c.destinations), "channels": len(c.channels), "control": c.control.dir != ""}
 		get("controlBackup", "at", `SELECT at FROM activity WHERE actor='@worker' AND action='控制备份完成' ORDER BY seq DESC LIMIT 1`)
 	}

@@ -26,7 +26,8 @@ type backupReport struct {
 	At                    int64
 	Total                 reportStats
 	Daily, Jobs           []reportRow
-	Forecast              *capacityForecast `json:",omitempty"`
+	Forecast              *capacityForecast           `json:",omitempty"`
+	PrimaryForecasts      map[string]capacityForecast `json:",omitempty"`
 }
 
 func (m *reportStats) add(kind, state string, count, size, unknown, covered int64) {
@@ -141,12 +142,27 @@ func (c *Console) report(s session, q url.Values, at time.Time) (backupReport, e
 		}
 	}
 	if s.Scope == "*" && result.Job == "" {
-		samples, e := c.db.Query("SELECT at,pool_total,pool_free FROM volume_history WHERE at>=? AND at<=? ORDER BY at", stamp(result.At-7*86400), stamp(result.At))
-		if e != nil {
-			return result, e
+		names := []string{""}
+		if s.Role == "admin" {
+			names = append(names, c.store.PrimaryNames()...)
+			result.PrimaryForecasts = make(map[string]capacityForecast)
 		}
-		f := poolForecast(samples, result.At)
-		result.Forecast = &f
+		for _, name := range names {
+			id := c.store.Repo
+			if name != "" {
+				id = c.store.Primaries[name].ID
+			}
+			samples, e := c.db.Query("SELECT at,total,free,filesystem FROM primary_volume_history WHERE name=? AND pool=? AND hour>? AND hour<=? AND at<=? ORDER BY hour", name, id, stamp(result.At/3600-historyHours), stamp(result.At/3600), stamp(result.At))
+			if e != nil {
+				return result, e
+			}
+			f := poolForecast(samples, result.At)
+			if name == "" {
+				result.Forecast = &f
+			} else {
+				result.PrimaryForecasts[name] = f
+			}
+		}
 	}
 	return result, nil
 }
@@ -165,12 +181,18 @@ type capacityForecast struct {
 func poolForecast(rows [][]string, now int64) capacityForecast {
 	var f capacityForecast
 	var sumX, sumY, sumXX, sumXY, baseline float64
+	var filesystem string
 	for _, r := range rows {
 		at, e1 := strconv.ParseInt(r[0], 10, 64)
 		total, e2 := strconv.ParseUint(r[1], 10, 64)
 		free, e3 := strconv.ParseUint(r[2], 10, 64)
 		valid := e1 == nil && e2 == nil && e3 == nil && total > 0 && free <= total
-		if !valid || total != f.Total || at <= f.Last || at-f.Last > 3*3600 {
+		current := ""
+		if len(r) > 3 {
+			current = r[3]
+		}
+		if !valid || current != filesystem || total != f.Total || at <= f.Last || at-f.Last > 3*3600 {
+			filesystem = current
 			f = capacityForecast{First: at}
 			sumX, sumY, sumXX, sumXY = 0, 0, 0, 0
 		}

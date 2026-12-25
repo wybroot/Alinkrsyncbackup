@@ -167,7 +167,7 @@ func (c *Console) timer(ctx context.Context) error {
 		if err := c.trimEvents(now()); err != nil {
 			log.Print("运行事件清理失败 ", err)
 		}
-		if e := c.sampleCapacity(now(), capacity); e != nil {
+		if e := c.sampleCapacity(now(), capacity, volumes); e != nil {
 			if !c.sampleError {
 				log.Print("无法记录容量趋势 ", e)
 			}

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOperationsAndEventFilters(t *testing.T) {
@@ -91,12 +92,12 @@ func TestHourlySamples(t *testing.T) {
 	c := f.c
 	at := now() / 3600 * 3600
 	v := backup.Capacity{Pool: backup.Volume{Total: 100, Free: 32}, Control: backup.Volume{Status: "unknown"}}
-	must(t, c.sampleCapacity(at-historyHours*3600, v))
-	must(t, c.sampleCapacity(at-7200, v))
-	must(t, c.sampleCapacity(at, v))
+	must(t, c.sampleCapacity(at-historyHours*3600, v, nil))
+	must(t, c.sampleCapacity(at-7200, v, nil))
+	must(t, c.sampleCapacity(at, v, nil))
 	v.Pool.Free = 10
 	c.sampledHour = 0
-	must(t, c.sampleCapacity(at+1, v))
+	must(t, c.sampleCapacity(at+1, v, nil))
 	rows, err := c.db.Query("SELECT at,pool_free FROM volume_history ORDER BY hour")
 	must(t, err)
 	if len(rows) != 2 || rows[0][0] != stamp(at-7200) || rows[1][1] != "32" {
@@ -107,5 +108,54 @@ func TestHourlySamples(t *testing.T) {
 	trend := result["operations"].(map[string]any)["trend"].([]record)
 	if len(trend) != 2 || trend[0]["controlTotal"] != "0" {
 		t.Fatal(trend)
+	}
+}
+
+func TestNamedPrimaryForecast(t *testing.T) {
+	c := setupWithPrimary(t, "cold").c
+	end := now() / 3600 * 3600
+	v := backup.Capacity{Pool: backup.Volume{Total: 10000, Free: 5000, Filesystem: "main"}}
+	for i := int64(0); i <= 24; i++ {
+		extra := map[string]backup.Volume{"cold": {Total: 10000, Free: uint64(3140 - i*10), Filesystem: "one"}}
+		must(t, c.sampleCapacity(end-86400+i*3600, v, extra))
+	}
+	admin := session{Role: "admin", Scope: "*"}
+	report := func(s session, at int64) backupReport {
+		r, e := c.report(s, nil, time.Unix(at, 0))
+		must(t, e)
+		return r
+	}
+	f := report(admin, end).PrimaryForecasts["cold"]
+	if f.Days == nil || *f.Days != 10 || f.DailyGrowth != 240 {
+		t.Fatal(f)
+	}
+	for _, s := range []session{{Role: "operator", Scope: "web"}, {Role: "operator", Scope: "*"}, {Role: "auditor", Scope: "*"}} {
+		if len(report(s, end).PrimaryForecasts) != 0 {
+			t.Fatal("forecast scope")
+		}
+	}
+	for _, s := range []session{admin, {Role: "operator", Scope: "web"}} {
+		out := map[string]any{}
+		must(t, c.operations(s, out, end))
+		trends, ok := out["operations"].(map[string]any)["primaryTrends"].(map[string][]record)
+		if ok != (s.Role == "admin") || ok && len(trends["cold"]) != 25 {
+			t.Fatal("trend scope")
+		}
+	}
+	must(t, c.sampleCapacity(end+3600, v, map[string]backup.Volume{"cold": {Total: 10000, Free: 2800, Filesystem: "two"}}))
+	f = report(admin, end+3600).PrimaryForecasts["cold"]
+	if f.Samples != 1 || f.Days != nil {
+		t.Fatal("different filesystems combined", f)
+	}
+	must(t, c.sampleCapacity(end+7200, v, nil))
+	f = report(admin, end+7200).PrimaryForecasts["cold"]
+	if f.Samples != 0 || f.Days != nil {
+		t.Fatal("offline forecast", f)
+	}
+	must(t, c.sampleCapacity(end+historyHours*3600, v, nil))
+	rows, e := c.db.Query("SELECT count(*) FROM primary_volume_history WHERE name='cold'")
+	must(t, e)
+	if rows[0][0] != "3" {
+		t.Fatal("expired history", rows)
 	}
 }
