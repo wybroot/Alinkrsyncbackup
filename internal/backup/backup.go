@@ -156,7 +156,7 @@ func (s *Store) VerifyWithProgress(ctx context.Context, id string, report Progre
 	if !idPattern.MatchString(id) {
 		return Version{}, nil, errors.New("无效版本 ID")
 	}
-	if err := s.checkPool(); err != nil {
+	if err := s.checkPrimary(s.location(id)); err != nil {
 		return Version{}, nil, err
 	}
 	rows, err := s.db.Query("SELECT job,started,digest,status FROM runs JOIN snapshots USING(id) WHERE id=? AND id NOT IN (SELECT id FROM removals)", id)
@@ -173,7 +173,7 @@ func (s *Store) VerifyWithProgress(ctx context.Context, id string, report Progre
 	if ctx.Err() != nil {
 		return Version{}, nil, ctx.Err()
 	}
-	if poolErr := s.checkPool(); poolErr != nil {
+	if poolErr := s.checkPrimary(s.location(id)); poolErr != nil {
 		return Version{}, nil, poolErr
 	}
 	status := "ready"

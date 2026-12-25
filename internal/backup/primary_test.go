@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -101,4 +102,61 @@ func TestPrimarySwitch(t *testing.T) {
 	}
 	_, e = s.Restore(ctx, next.ID, "", path("offline"), false)
 	must(t, e)
+}
+
+func TestPrimaryReadIsolation(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	path := func(name string) string { return filepath.Join(root, name) }
+	must(t, Init(path("state"), path("main")))
+	must(t, AddPrimary(path("state"), "cold", path("cold")))
+	s, e := Open(path("state"))
+	must(t, e)
+	defer s.Close()
+	must(t, os.Mkdir(path("src"), 0700))
+	must(t, os.WriteFile(path("src/a"), []byte("ok"), 0600))
+	src := Source{Local: path("src")}
+	a := save(t, s, src.Local)
+	b, e := s.BackupOptions(ctx, "documents", src, PlanOptions{Primary: "cold"})
+	must(t, e)
+	target := archiveTarget(t, s)
+	for _, pair := range [][2]Version{{a, b}, {b, a}} {
+		good, bad := pair[0], pair[1]
+		req := func(v Version) Delivery { return Delivery{Job: v.Job, Version: v.ID, Digest: v.Digest, Path: "a"} }
+		_, e = s.Browse(req(bad), 0)
+		must(t, e)
+		off := s.root(bad.Primary)
+		must(t, os.Rename(off, off+".offline"))
+		_, e = s.Browse(req(good), 0)
+		must(t, e)
+		f, err := s.Download(ctx, req(good))
+		must(t, err)
+		data, err := io.ReadAll(f)
+		must(t, err)
+		must(t, f.Close())
+		if string(data) != "ok" {
+			t.Fatal("unexpected content")
+		}
+		_, e = s.Restore(ctx, good.ID, "", path("restored-"+good.ID), false)
+		must(t, e)
+		_, e = s.CopyPinned(ctx, target, good.ID, good.Job, good.Digest, nil)
+		must(t, e)
+		if _, err = s.Browse(req(bad), 0); err == nil {
+			t.Fatal("offline cache hit")
+		}
+		if _, _, err = s.Verify(ctx, bad.ID); err == nil {
+			t.Fatal("offline accepted")
+		}
+		if _, err = s.BackupOptions(ctx, "documents", src, PlanOptions{Primary: good.Primary}); err == nil {
+			t.Fatal("unhealthy repository accepted writes")
+		}
+		rows, err := s.db.Query("SELECT status FROM snapshots WHERE id=?", bad.ID)
+		must(t, err)
+		if rows[0][0] != "ready" {
+			t.Fatal("offline marked corrupt")
+		}
+		must(t, os.Rename(off+".offline", off))
+		_, _, e = s.Verify(ctx, bad.ID)
+		must(t, e)
+	}
 }

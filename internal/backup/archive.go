@@ -338,7 +338,7 @@ func (s *Store) CopyPinned(ctx context.Context, t Target, id, job, sum string, p
 	if err := s.CheckTarget(t); err != nil {
 		return Version{}, err
 	}
-	if err := s.checkPool(); err != nil {
+	if err := s.checkPrimary(s.location(id)); err != nil {
 		return Version{}, err
 	}
 	p.emit("读取源版本", 0, 0, Version{})
@@ -351,7 +351,7 @@ func (s *Store) CopyPinned(ctx context.Context, t Target, id, job, sum string, p
 
 func (s *Store) sendArchive(ctx context.Context, t Target, v Version, files []Entry, p ProgressFunc) (Version, error) {
 	var empty Version
-	report, err := t.Probe(ctx, false, s.Pool)
+	report, err := t.Probe(ctx, false, s.root(v.Primary))
 	if err != nil {
 		return empty, err
 	}
@@ -434,7 +434,7 @@ func (s *Store) publishArchive(ctx context.Context, t Target, o objects, report 
 	if err = proof.verify(t, fetched, false, p); err != nil {
 		return empty, err
 	}
-	if err = s.checkPool(); err != nil {
+	if err = s.checkPrimary(v.Primary); err != nil {
 		return empty, err
 	}
 	if err = checkID(o, t.ID); err != nil {

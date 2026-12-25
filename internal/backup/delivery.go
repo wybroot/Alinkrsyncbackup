@@ -100,12 +100,15 @@ func (s *Store) selected(ctx context.Context, q Delivery) ([]Entry, error) {
 	if !idPattern.MatchString(q.Version) || !q.ValidSelection() {
 		return nil, errors.New("无效版本或相对路径")
 	}
-	if err := s.checkPool(); err != nil {
+	if err := s.checkPrimary(s.location(q.Version)); err != nil {
 		return nil, err
 	}
 	v, entries, err := s.verifyTree(ctx, s.version(q.Version), q.Version)
 	if err != nil || v.Digest != q.Digest || v.Job != q.Job {
 		return nil, errors.New("源版本校验失败")
+	}
+	if err = s.checkPrimary(v.Primary); err != nil {
+		return nil, err
 	}
 	return selectEntries(entries, q.Path, q.Paths)
 }

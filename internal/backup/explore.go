@@ -87,7 +87,7 @@ func (s *Store) indexed(q Delivery) (indexedManifest, error) {
 	if !idPattern.MatchString(q.Version) {
 		return index, errors.New("无效版本")
 	}
-	if err := s.checkPool(); err != nil {
+	if err := s.checkPrimary(s.location(q.Version)); err != nil {
 		return index, err
 	}
 	v, err := s.record(s.version(q.Version), q.Version)
