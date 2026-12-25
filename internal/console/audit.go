@@ -36,6 +36,9 @@ func auditSchema(db *catalog.DB) error {
 	if err = db.Exec("CREATE INDEX IF NOT EXISTS activity_time ON activity(at DESC,seq DESC)"); err != nil {
 		return err
 	}
+	if err = db.Exec("CREATE INDEX IF NOT EXISTS audit_epoch_seq ON audit(unixepoch(at) DESC,seq DESC)"); err != nil {
+		return err
+	}
 	return db.Exec("CREATE INDEX IF NOT EXISTS activity_actor_time ON activity(actor,at DESC,seq DESC)")
 }
 
@@ -55,17 +58,16 @@ func auditResult(db *catalog.DB, actor, action, target, state string) error {
 // Scope is enforced for every page, including exports. Never expose arbitrary
 // diagnostic text in audit.result from the storage engine.
 func (c *Console) auditPage(s session, q url.Values, limit int) ([]record, string, error) {
-	sql := `SELECT at,actor,action,target,outcome,source,seq FROM (
- SELECT at,actor,action,target,outcome,1 AS source,seq FROM activity
- UNION ALL
- SELECT unixepoch(at),'@worker',CASE action WHEN 'expire' THEN '已按保留策略清理' WHEN 'backup' THEN '主池备份'
+	const userEvents = `SELECT at,actor,action,target,outcome,1 AS source,seq FROM activity`
+	const workerEvents = `SELECT unixepoch(at) AS at,'@worker' AS actor,CASE action WHEN 'expire' THEN '已按保留策略清理' WHEN 'backup' THEN '主池备份'
  WHEN 'restore' THEN '主池恢复' WHEN 'verify' THEN '主池校验' WHEN 'auto-lock' THEN '版本自动锁定'
- WHEN 'save-control' THEN '保存控制备份' WHEN 'rebuild' THEN '重建目录' END,version,
+ WHEN 'save-control' THEN '保存控制备份' WHEN 'rebuild' THEN '重建目录' END AS action,version AS target,
  CASE WHEN result IN ('deleted','verified','ready','succeeded') THEN 'succeeded'
  WHEN result IN ('failed','suspect') THEN 'failed' WHEN result='partial' THEN 'partial'
- WHEN result='canceled' THEN 'canceled' ELSE 'recorded' END,0,seq FROM audit
+ WHEN result='canceled' THEN 'canceled' ELSE 'recorded' END AS outcome,0 AS source,seq FROM audit
  WHERE action IN ('expire','backup','restore','verify','auto-lock','save-control','rebuild')
- ) WHERE 1=1`
+`
+	sql := " WHERE 1=1"
 	var args []string
 	if s.Role != "admin" && s.Role != "auditor" {
 		sql += " AND actor=?"
@@ -122,7 +124,18 @@ func (c *Console) auditPage(s session, q url.Values, limit int) ([]record, strin
 		sql += " AND (at,source,seq)<(CAST(? AS INTEGER),CAST(? AS INTEGER),CAST(? AS INTEGER))"
 		args = append(args, parts...)
 	}
-	sql += " ORDER BY at DESC,source DESC,seq DESC LIMIT " + strconv.Itoa(limit+1)
+	// An event outside its own source's first page cannot enter the
+	// combined first page. Apply every filter before either local limit.
+	maxRows := strconv.Itoa(limit + 1)
+	branch := func(events string) string {
+		return "SELECT * FROM (SELECT * FROM (" + events + ")" + sql + " ORDER BY at DESC,seq DESC LIMIT " + maxRows + ")"
+	}
+	combined := branch(userEvents)
+	if (s.Role == "admin" || s.Role == "auditor") && (strings.TrimSpace(q.Get("actor")) == "" || strings.TrimSpace(q.Get("actor")) == "@worker") {
+		combined += " UNION ALL " + branch(workerEvents)
+		args = append(args, args...)
+	}
+	sql = "SELECT * FROM (" + combined + ") ORDER BY at DESC,source DESC,seq DESC LIMIT " + maxRows
 	rows, err := c.records("at actor action target outcome source seq", sql, args...)
 	if err != nil {
 		return nil, "", err
