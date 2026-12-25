@@ -75,6 +75,7 @@ type action struct {
 	Policy                 *backup.Policy
 	Token                  string
 	Name, Host, Cron, Zone string
+	HostGroup              string
 	Enabled                bool
 }
 type problem string
@@ -116,7 +117,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/targets/{id}/probe", "POST /api/v1/jobs/{id}/replicas", "POST /api/v1/copies/{id}/{op}", "POST /api/v1/replicas/{id}/{op}",
 		"POST /api/v1/jobs/{id}/retention", "POST /api/v1/versions/{id}/{op}",
 		"POST /api/v1/audit/export", "GET /api/v1/me", "GET /api/v1/dashboard", "GET /api/v1/runs/{id}/events",
-		"DELETE /api/v1/sessions/current", "POST /api/v1/hosts", "POST /api/v1/hosts/{id}/probe",
+		"DELETE /api/v1/sessions/current", "POST /api/v1/hosts", "PUT /api/v1/hosts/{id}/group", "POST /api/v1/hosts/{id}/probe",
 		"POST /api/v1/jobs", "PUT /api/v1/jobs/{id}", "POST /api/v1/jobs/{id}/runs", "POST /api/v1/runs/{id}/cancel",
 	} {
 		mux.HandleFunc(pattern, c.api)
@@ -464,16 +465,22 @@ func (c *Console) probe(w http.ResponseWriter, r *http.Request, s session, id st
 	if err == nil {
 		err = c.store.Probe(ctx, src)
 	}
-	msg := "连接正常"
+	msg, state := "连接正常", "succeeded"
 	if err != nil {
-		msg = reason(err)
+		msg, state = probeReason(src, err), "failed"
 	}
 	c.mu.Lock()
+	current, ok := c.current(r)
+	if !ok || current.CSRF != s.CSRF || current.Role != "admin" {
+		c.mu.Unlock()
+		fail(w, 403, "请重新登录后再检查")
+		return
+	}
 	err = c.db.Transaction(func() error {
 		if err := c.db.Exec("UPDATE hosts SET probe=?,checked=unixepoch() WHERE id=?", msg, id); err != nil {
 			return err
 		}
-		return audit(c.db, s.Name, "检查来源 "+msg, id)
+		return auditResult(c.db, s.Name, "检查来源 "+msg, id, state)
 	})
 	c.mu.Unlock()
 	if err != nil {
@@ -502,6 +509,8 @@ func (c *Console) change(s session, pattern, id, req string, in action) (any, fu
 	var actionName string
 	var err error
 	switch pattern {
+	case "PUT /api/v1/hosts/{id}/group":
+		return map[string]string{"id": id}, nil, c.setHostGroup(s, id, in.HostGroup, in.Token)
 	case "POST /api/v1/hosts":
 		src, ok := c.sources[in.Host]
 		if s.Role != "admin" || !ok || !valid {
@@ -509,6 +518,9 @@ func (c *Console) change(s session, pattern, id, req string, in action) (any, fu
 		}
 		id = in.Host
 		err = c.db.Exec("INSERT INTO hosts(id,name,fingerprint) VALUES(?,?,?)", id, in.Name, fingerprint(src))
+		if err == nil && in.HostGroup != "" {
+			err = c.setHostGroup(s, id, in.HostGroup, "")
+		}
 		actionName = "登记主机"
 	case "POST /api/v1/jobs", "PUT /api/v1/jobs/{id}":
 		if !valid {
@@ -674,7 +686,7 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 	if s.canRun() {
 		get("flows", "job before start end retries", `SELECT f.job,CASE WHEN ?='*' OR prev.host=? THEN f.predecessor WHEN f.predecessor IS NOT NULL THEN 'restricted' END,f.opens,f.closes,f.retries
  FROM plan_flows f JOIN plans p ON p.id=f.job LEFT JOIN plans prev ON prev.id=f.predecessor`+filter, s.Scope, s.Scope, s.Scope, s.Scope)
-		get("hosts", "id name probe checked fingerprint", "SELECT id,name,probe,checked,fingerprint FROM hosts WHERE (?='*' OR id=?) ORDER BY name", s.Scope, s.Scope)
+		get("hosts", "id name probe checked fingerprint group groupToken", "SELECT h.id,h.name,h.probe,h.checked,h.fingerprint,g.label,g.revision FROM hosts h LEFT JOIN host_groups g ON h.id=g.host WHERE (?='*' OR h.id=?) ORDER BY h.name", s.Scope, s.Scope)
 		if err != nil {
 			return nil, err
 		}

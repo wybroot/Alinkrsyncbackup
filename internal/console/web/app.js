@@ -173,7 +173,7 @@ function signedOut(){
  incidentQuery="";incidentCursors=[""];
  riskFilter=riskLevel="";riskPage=0;
  eventQuery="";eventCursors=[""];
- auditQuery="";auditCursors=[""];
+ hostGroupFilter="";auditQuery="";auditCursors=[""];
  historyQuery="";historyCursors=[""];focusList="";$("#filters").replaceChildren();
  generation++;clearTimeout(timer);inspectionJob="";reportQuery="";data=null;page="home";dialog.close();
  $("#body").replaceChildren();$("#detail").replaceChildren();$("#app").hidden=true;$("#signin").hidden=false;
@@ -222,7 +222,7 @@ function render(){
  const counts=[["备份任务",jobs.length,"jobs"],...(me.Role==="restorer"?[]:[["排队和运行中",data.health?.Active??runs.filter(active).length,"active"]]),["暂无可用版本",jobs.filter(j=>j.archived!=="1"&&!j.latest).length,"unprotected"],["存储池可用",size(data.free),"pool"]];
  const stats=`<div class="stats">${counts.map(([k,v,id])=>`<button data-do="focus" data-id="${id}"><small>${k} ↗</small><strong>${v}</strong></button>`).join("")}</div>`;
  const alarms=data.alarms||[];
- const alerts=alarms.filter(a=>a.kind!=="capacity"||!data.capacity).map(a=>esc(a.name)+" · "+esc(a.message))
+ const alerts=alarms.filter(a=>a.kind!=="capacity"||!data.capacity||Object.values(data.primaryCapacity||{}).some(v=>v.Message)).map(a=>esc(a.name)+" · "+esc(a.message))
   .concat(jobs.filter(j=>j.lastState==="failed"&&!alarms.some(a=>a.job===j.id)).map(j=>esc(j.name)+" 最近一次备份失败"))
   .concat(versions.filter(v=>v.status==="suspect"&&!alarms.some(a=>a.job===v.job&&a.kind==="integrity")).map(v=>esc(v.name)+" 版本 "+esc(v.id)+" 疑似损坏"));
  if(data.capacity){
@@ -257,7 +257,7 @@ function render(){
  case "jobs":html=(admin?button("task-calendar","任务日历与资源冲突","7"):"")+jobFilters(jobs,focusList)+jobTable();break;
  case "notices":html=noticePage();break;
  case "incidents":html=incidentHistoryPage(data);break;
- case "hosts":html=table("已登记来源",["名称","来源标识","类型","最近检查","检查时间",...(admin?["操作"]:[])],hosts.map(h=>[esc(h.name),esc(h.id),esc(h.type),esc(h.probe||"未检查"),when(h.checked),...(admin?[button("probe","测试连接",h.id)]:[])]),"暂无已登记来源");break;
+ case "hosts":html=hostTable(hosts,admin);break;
  case "runs":html=(focusList?button("page","进行中 · 显示全部记录","runs"):"")+runTable(focusList==="active"?runs.filter(active):runs);break;
  case "versions":html=(restore?archiveButtons():"")+table("备份版本 · 第 "+historyCursors.length+" 页",["任务 / 版本 ID","数据时间 / 批次","状态 / 最近校验","条目 / 大小","保护状态",...(restore?["恢复"]:[]),...(write?["操作"]:[])],versions.map(v=>[
   esc(v.name)+"<small>"+esc(v.id)+"</small><small>主池 · "+esc(v.primary||"默认主池")+"</small>",when(v.dataTime)+"<small>"+esc(v.batch||"文件采集")+"</small>",
@@ -285,6 +285,7 @@ function render(){
  }
  if(single&&["jobs","copies","drills"].includes(page))html='<div class="title"><b>当前任务 · '+esc(jobs.find(j=>j.id===single)?.name||"无权查看")+'</b><div>'+button("page","显示全部",page)+" "+button("page","返回风险中心","risks")+"</div></div>"+html;
  if($("#body").innerHTML!==html)$("#body").innerHTML=html;
+ if(page==="hosts"&&$("#hostFilter"))$("#hostFilter").onchange=e=>{hostGroupFilter=e.target.value;render()};
  if(page==="reports"&&data.report)bindReportForm();
  if(page==="inspections"&&$("#inspectionJob"))$("#inspectionJob").onchange=e=>{inspectionJob=e.target.value;refresh()};
 }
@@ -432,6 +433,36 @@ function replicaEditor(id){
   catch(err){$("#dialogError").textContent=err.message}finally{submit.disabled=false}
  };
 }
+let hostGroupFilter="";
+function hostLabels(hosts){
+ return [...new Set(hosts.map(h=>h.group).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"zh-CN"));
+}
+function hostGroupField(value=""){
+ return `<label>分组（选填）<input name="HostGroup" value="${esc(value)}" list="hostLabels" maxlength="40" placeholder="输入或选择分组"></label>
+ <datalist id="hostLabels">${hostLabels(data.hosts||[]).map(g=>'<option value="'+esc(g)+'"></option>').join("")}</datalist>`;
+}
+function hostTable(hosts,admin){
+ const labels=hostLabels(hosts);
+ if(hostGroupFilter&&!labels.includes(hostGroupFilter)&&hostGroupFilter!=="未分组")hostGroupFilter="";
+ const visible=hosts.filter(h=>!hostGroupFilter||(h.group||"未分组")===hostGroupFilter);
+ return '<label>按分组筛选<select id="hostFilter"><option value="">全部分组</option>'+[...labels,"未分组"].map(g=>'<option value="'+esc(g)+'" '+(g===hostGroupFilter?"selected":"")+'>'+esc(g)+'</option>').join("")+'</select></label>'+
+ table("已登记来源",["名称","分组","来源标识","类型","最近检查","检查时间",...(admin?["操作"]:[])],visible.map(h=>[esc(h.name),esc(h.group||"未分组"),esc(h.id),esc(h.type),esc(h.probe||"未检查"),when(h.checked),...(admin?[button("probe","测试连接",h.id)+button("host-group","调整分组",h.id)]:[])]),"暂无符合条件的来源");
+}
+function editHostGroup(id){
+ const h=data.hosts.find(x=>x.id===id);
+ if(!h)return;
+ show("调整分组 · "+h.name,'<form id="hostGroupForm">'+hostGroupField(h.group)+'<p class="hint">留空移出分组。分组仅用于整理来源，不改变账号权限。</p><button class="primary">保存分组</button></form>');
+ const form=$("#hostGroupForm");
+ form.onsubmit=async e=>{
+  e.preventDefault();
+  const submit=form.querySelector("button.primary");submit.disabled=true;
+  try{
+   const HostGroup=form.elements.HostGroup.value.trim();
+   await api("hosts/"+id+"/group","PUT",{HostGroup,Token:h.groupToken||""});
+   if(form.isConnected&&dialog.open){hostGroupFilter="";dialog.close();await refresh();toast("来源分组已更新")}
+  }catch(e){toast(e.message)}finally{submit.disabled=false}
+ };
+}
 function editor(job,id){
  const item=data.jobs.find(j=>j.id===id);
  const choices=job?data.hosts:data.available.map(id=>({name:id,id}));
@@ -443,7 +474,7 @@ function editor(job,id){
  <div class="hint">目标为本机存储池。停用计划后，在途任务继续执行。</div>`:"";
  show(job?"编辑计划":"登记主机",`<form id="editor">
  <div id="settings"><label>名称<input name="Name" maxlength="40" required value="${esc(item?.name)}"></label>
- <label>来源<select name="Host" required ${item?"disabled":""}>${host}</select></label>${config}
+ <label>来源<select name="Host" required ${item?"disabled":""}>${host}</select></label>${config}${job?"":hostGroupField()}
  </div><div id="review" hidden></div>
  <button type="button" id="back" hidden>返回修改</button>
  <button type="submit" class="primary">${job?"下一步 · 核对计划":"保存"}</button></form>`);
@@ -490,6 +521,7 @@ document.addEventListener("click",async e=>{
   if(op.startsWith("archive-")){await archiveCommand(op,id);return}
   if(op.startsWith("backfill-")){await backfillCommand(op,id);return}
   if(op.startsWith("task-")){await taskCalendarCommand(op,id);return}
+  if(op==="host-group"){editHostGroup(id);return}
   if(op==="diagnose"||op.startsWith("diagnostic-")){await diagnosticCommand(op,id);return}
   if(op.startsWith("risk-")){await riskCommand(op,id);return}
   if(op==="page"||op==="focus"||op==="history"||op==="eventJob"){

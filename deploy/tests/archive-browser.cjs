@@ -88,6 +88,15 @@ async function main() {
     const job = await request("jobs", { Name: "文档备份", Host: "web", Cron: "0 2 * * *", Zone: "Asia/Shanghai", Enabled: false });
     const base = "jobs/" + job.id;
     await page.evaluate(() => refresh());
+    await page.locator('nav [data-id="hosts"]').click();
+    await page.locator('[data-do="host-group"]').click();
+    await page.locator('#hostGroupForm [name="HostGroup"]').fill("业务组");
+    await page.locator("#hostGroupForm button.primary").click();
+    await page.locator("#body td").filter({hasText:"业务组"}).waitFor();
+    await page.locator("#hostFilter").selectOption("未分组");
+    assert.equal(await page.locator('[data-do="host-group"]').count(),0);
+    await page.locator("#hostFilter").selectOption("业务组");
+    assert.equal(await page.locator('[data-do="host-group"]').count(),1);
     await page.locator('nav [data-id="jobs"]').click();
     await page.locator('[data-do="plan-options"]').click();
     await page.locator('#planOptions [name="Primary"]').selectOption("cold");
@@ -394,7 +403,7 @@ async function main() {
       else assert.equal(text.trim().split("\n").length,2);
     }
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", exclusionChecked: true, auditExports: ["csv","json"], original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
+    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", exclusionChecked: true, auditExports: ["csv","json"], hostGrouping: true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
       exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", directoryReviews: dirs.Counts, fileLocations: trace.Items.length, fileCheck: trace.Items[0].check, nextBatchFiles: 3, pending: complete.Pending,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,

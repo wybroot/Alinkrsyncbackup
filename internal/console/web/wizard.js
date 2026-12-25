@@ -103,7 +103,7 @@ async function planOptionsEditor(id){
 }
 
 function wizardSteps(hosts,admin,targets,channels,routes=null){
- const choices=hosts.map(h=>`<option value="${esc(h.id)}">${esc(h.name)} · ${esc(h.type)}</option>`).join("");
+ const choices=hosts.map(h=>`<option value="${esc(h.id)}">${h.group?esc(h.group)+" / ":""}${esc(h.name)} · ${esc(h.type)}</option>`).join("");
  const steps=[
   ["选择来源",`<label>任务名称<input name="Name" required maxlength="40" placeholder="例如 财务档案每日备份"></label>
    <label>来源主机<select name="Host" required>${choices}</select></label>
