@@ -134,6 +134,12 @@ func (s *Store) Download(ctx context.Context, q Delivery) (*os.File, error) {
 }
 
 func (s *Store) Deliver(ctx context.Context, d Destination, q Delivery, progress func(string)) (DeliveryReport, error) {
+	return s.DeliverAuthorized(ctx, d, q, progress, nil)
+}
+
+// DeliverAuthorized checks the caller's grant after the potentially long
+// verification pass and before signing a request or opening a receiver.
+func (s *Store) DeliverAuthorized(ctx context.Context, d Destination, q Delivery, progress func(string), authorize func() error) (DeliveryReport, error) {
 	var report DeliveryReport
 	if err := s.ValidateDestination(d); err != nil {
 		return report, err
@@ -154,6 +160,14 @@ func (s *Store) Deliver(ctx context.Context, d Destination, q Delivery, progress
 		progress("校验源版本")
 		env.Entries, err = s.selected(ctx, q)
 		if err != nil {
+			return report, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return report, err
+	}
+	if authorize != nil {
+		if err := authorize(); err != nil {
 			return report, err
 		}
 	}

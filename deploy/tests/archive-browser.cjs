@@ -51,7 +51,7 @@ async function main() {
     cli(args("user", "-name", "boss", "-role", "admin", "-scope", "*"), password + "\n");
     const sources = config("sources.json", { web: { Local: src } });
     const destinations = config("destinations.json", {
-      safe: { Root: dest, Work: dir("work"), Allow: ["boss"], Isolated: true }
+      safe: { Root: dest, Work: dir("work"), Allow: ["boss:admin"], Isolated: true }
     });
     const pools = {};
     for (const key of ["vault", "mirror"]) {

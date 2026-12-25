@@ -34,7 +34,7 @@ func (c *Console) archiveDestinations(s session) []string {
 		return ds
 	}
 	for id, d := range c.destinations {
-		if d.Isolated && d.Host == "" && d.Original == "" && slices.Contains(d.Allow, s.Name) {
+		if d.Isolated && d.Host == "" && d.Original == "" && s.destinationGrant(d.Allow) {
 			ds = append(ds, id)
 		}
 	}

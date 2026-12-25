@@ -83,7 +83,7 @@ func TestAdditionalRoleQueue(t *testing.T) {
 	must(t, err)
 	root, work := t.TempDir(), t.TempDir()
 	must(t, os.Chmod(work, 0700))
-	c.destinations = map[string]backup.Destination{"safe": {Root: root, Work: work, Isolated: true, Allow: []string{"team"}}}
+	c.destinations = map[string]backup.Destination{"safe": {Root: root, Work: work, Isolated: true, Allow: []string{"team:restorer"}}}
 	a.call(t, "POST", "accounts/create", `{"Name":"team","Current":"test-password","Password":"team-password","Role":"auditor","Scope":"*","Additional":[{"Role":"restorer","Scope":"web"}]}`, 200)
 	member := &client{f: f, key: token()}
 	member.call(t, "POST", "sessions", `{"Name":"team","Password":"team-password","Role":"restorer"}`, 200)

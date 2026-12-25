@@ -12,8 +12,40 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 )
+
+// An unqualified account retains the original per-account behavior.
+// A role suffix narrows the grant to that active role.
+func (s session) destinationGrant(accounts []string) bool {
+	return (s.Role == "restorer" || s.Role == "admin") && (slices.Contains(accounts, s.Name) || slices.Contains(accounts, s.Name+":"+s.Role))
+}
+
+func validDestinationGrants(d backup.Destination) bool {
+	for _, list := range [][]string{d.Allow, d.Replace} {
+		for _, entry := range list {
+			name, role, scoped := strings.Cut(entry, ":")
+			if !key.MatchString(name) || scoped && role != "admin" && role != "restorer" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Keep authorization metadata in the catalog only. The receiving agent
+// still consumes the original signed delivery envelope.
+type deliveryRecord struct {
+	backup.Delivery
+	Role  string
+	Grant string
+}
+
+func deliveryRequest(s session, q backup.Delivery) string {
+	raw, _ := json.Marshal(deliveryRecord{Delivery: q, Role: s.Role, Grant: s.workRevision()})
+	return string(raw)
+}
 
 func (c *Console) ConfigureDestinations(path string) error {
 	if path == "" {
@@ -33,6 +65,9 @@ func (c *Console) ConfigureDestinations(path string) error {
 	for name, d := range ds {
 		if !key.MatchString(name) || len(d.Allow) == 0 {
 			return errors.New("恢复目标缺少名称或账号授权")
+		}
+		if !validDestinationGrants(d) {
+			return fmt.Errorf("恢复目标 %s 的授权须填写账号名或账号名加 :admin 或 :restorer", name)
 		}
 		if err = c.store.ValidateDestination(d); err != nil {
 			return err
@@ -98,7 +133,7 @@ func (c *Console) deliveryView(s session, out map[string]any) error {
 	}
 	ds := []record{}
 	for name, d := range c.destinations {
-		if !slices.Contains(d.Allow, s.Name) || d.Original != "" && !s.allowed(d.Original) {
+		if !s.destinationGrant(d.Allow) || d.Original != "" && !s.allowed(d.Original) {
 			continue
 		}
 		kind := "指定服务器"
@@ -107,10 +142,10 @@ func (c *Console) deliveryView(s session, out map[string]any) error {
 		} else if d.Original != "" {
 			kind = "原服务器"
 		}
-		ds = append(ds, record{"id": name, "type": kind, "original": d.Original, "replace": fmt.Sprint(slices.Contains(d.Replace, s.Name)), "owners": fmt.Sprint(d.Owners)})
+		ds = append(ds, record{"id": name, "type": kind, "original": d.Original, "replace": fmt.Sprint(s.destinationGrant(d.Replace)), "owners": fmt.Sprint(d.Owners)})
 	}
 	out["destinations"] = ds
-	rows, err := c.records("id origin target state phase result created policy", `SELECT id,origin,target,state,phase,result,created,json_extract(request,'$.Policy') FROM deliveries WHERE actor=? AND (?='*' OR host=?) AND target<>'' ORDER BY rowid DESC LIMIT 100`, s.Name, s.Scope, s.Scope)
+	rows, err := c.records("id origin target state phase result created policy", `SELECT id,origin,target,state,phase,result,created,json_extract(request,'$.Policy') FROM deliveries WHERE actor=? AND (?='*' OR host=?) AND target<>'' AND coalesce(json_extract(request,'$.Role'),?)=? ORDER BY rowid DESC LIMIT 100`, s.Name, s.Scope, s.Scope, s.Role, s.Role)
 	out["deliveries"] = rows
 	return err
 }
@@ -170,7 +205,7 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 				if s.Role == "admin" {
 					allowed := false
 					for _, dest := range c.destinations {
-						if slices.Contains(dest.Allow, s.Name) && (dest.Original == "" || dest.Original == host) {
+						if s.destinationGrant(dest.Allow) && (dest.Original == "" || dest.Original == host) {
 							allowed = true
 						}
 					}
@@ -190,15 +225,17 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 			if err != nil {
 				return err
 			}
-			if len(rows) != 1 || json.Unmarshal([]byte(rows[0][0]), &q) != nil || !s.allowed(rows[0][2]) {
+			var stored deliveryRecord
+			if len(rows) != 1 || json.Unmarshal([]byte(rows[0][0]), &stored) != nil || !s.allowed(rows[0][2]) || stored.Role != "" && stored.Role != s.Role {
 				return denied
 			}
+			q = stored.Delivery
 			d = c.destinations[q.Target]
 			if configDigest(d) != rows[0][3] {
 				return denied
 			}
 			if op == "apply" {
-				if rows[0][1] != "preview" || q.Expires <= now() {
+				if stored.Grant != s.workRevision() || stored.Role != s.Role || rows[0][1] != "preview" || q.Expires <= now() {
 					return denied
 				}
 				active, err := c.db.Query("SELECT 1 FROM snapshots WHERE id=? AND status='ready' AND digest=? AND id NOT IN(SELECT id FROM removals)", q.Version, q.Digest)
@@ -222,20 +259,20 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 		default:
 			return denied
 		}
-		if op != "download" && (!slices.Contains(d.Allow, s.Name) || q.Policy == "replace" && !slices.Contains(d.Replace, s.Name) || !slices.Contains([]string{"skip", "replace", "rename"}, q.Policy)) {
+		if op != "download" && (!s.destinationGrant(d.Allow) || q.Policy == "replace" && !s.destinationGrant(d.Replace) || !slices.Contains([]string{"skip", "replace", "rename"}, q.Policy)) {
 			return denied
 		}
 		q.Operation = op
-		raw, _ := json.Marshal(q)
+		raw := deliveryRequest(s, q)
 		if state == "previewing" || state == "downloading" {
 			// Restart the grace period even if the read finishes between two maintenance runs.
 			if err := c.db.Exec("UPDATE protection SET expires=0 WHERE id=? AND expires<>0", q.Version); err != nil {
 				return err
 			}
-			if err := c.db.Exec("INSERT INTO deliveries(id,origin,actor,host,target,config,request,state) VALUES(?,?,?,?,?,?,?,?)", q.ID, q.Version, s.Name, host, q.Target, configDigest(d), string(raw), state); err != nil {
+			if err := c.db.Exec("INSERT INTO deliveries(id,origin,actor,host,target,config,request,state) VALUES(?,?,?,?,?,?,?,?)", q.ID, q.Version, s.Name, host, q.Target, configDigest(d), raw, state); err != nil {
 				return err
 			}
-		} else if err := c.db.Exec("UPDATE deliveries SET state=?,phase='',result='',request=? WHERE id=?", state, string(raw), q.ID); err != nil {
+		} else if err := c.db.Exec("UPDATE deliveries SET state=?,phase='',result='',request=? WHERE id=?", state, raw, q.ID); err != nil {
 			return err
 		}
 		return audit(c.db, s.Name, "恢复 "+op+" "+q.Target+" "+q.Policy, q.ID+" "+q.Version)
@@ -429,10 +466,18 @@ func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 			report.State = "succeeded"
 		}
 	} else {
-		report, err = c.store.Deliver(r.Context(), d, q, func(msg string) {
+		report, err = c.store.DeliverAuthorized(r.Context(), d, q, func(msg string) {
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			_ = c.db.Exec("UPDATE deliveries SET phase=? WHERE id=?", msg, q.ID)
+		}, func() error {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			active, ok := c.current(r)
+			if !ok || active != s || configDigest(c.destinations[q.Target]) != configDigest(d) {
+				return errReadRevoked
+			}
+			return nil
 		})
 	}
 	if q.Operation == "preview" && !c.stillAuthorized(r, s) {
@@ -449,10 +494,10 @@ func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 		q.Expires = now() + 600
 	}
 	payload, _ := json.Marshal(report)
-	raw, _ := json.Marshal(q)
+	raw := deliveryRequest(s, q)
 	c.mu.Lock()
 	dbErr := c.db.Transaction(func() error {
-		if e := c.db.Exec("UPDATE deliveries SET request=?,state=?,phase=?,result=? WHERE id=?", string(raw), report.State, report.Error, string(payload), q.ID); e != nil {
+		if e := c.db.Exec("UPDATE deliveries SET request=?,state=?,phase=?,result=? WHERE id=?", raw, report.State, report.Error, string(payload), q.ID); e != nil {
 			return e
 		}
 		return auditResult(c.db, s.Name, "恢复 "+q.Operation+" "+report.State, q.ID+" "+q.Version, report.State)
