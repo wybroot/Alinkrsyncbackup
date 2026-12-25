@@ -116,7 +116,7 @@ func (c *Console) Handler() http.Handler {
 		"PUT /api/v1/jobs/{id}/freshness", "PUT /api/v1/jobs/{id}/flow", "PUT /api/v1/jobs/{id}/options", "POST /api/v1/jobs/preview", "POST /api/v1/jobs/sample", "PUT /api/v1/jobs/{id}/notifications",
 		"POST /api/v1/targets/{id}/probe", "POST /api/v1/jobs/{id}/replicas", "POST /api/v1/copies/{id}/{op}", "POST /api/v1/replicas/{id}/{op}",
 		"POST /api/v1/jobs/{id}/retention", "POST /api/v1/versions/{id}/{op}",
-		"POST /api/v1/audit/export", "GET /api/v1/me", "GET /api/v1/dashboard", "GET /api/v1/runs/{id}/events",
+		"POST /api/v1/audit/export", "GET /api/v1/me", "GET /api/v1/dashboard", "GET /api/v1/runs/{id}/events", "GET /api/v1/runs/{id}",
 		"DELETE /api/v1/sessions/current", "POST /api/v1/hosts", "PUT /api/v1/hosts/{id}/group", "POST /api/v1/hosts/{id}/probe", "POST /api/v1/primaries/{id}/probe",
 		"POST /api/v1/jobs", "PUT /api/v1/jobs/{id}", "POST /api/v1/jobs/{id}/runs", "POST /api/v1/runs/{id}/cancel",
 	} {
@@ -307,6 +307,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		out, err = c.samplePlan(r, s, in)
 	case "POST /api/v1/jobs/preview":
 		out, err = c.previewPlan(s, in, time.Now())
+	case "GET /api/v1/runs/{id}":
+		out, err = c.runDetail(s, id)
 	case "GET /api/v1/runs/{id}/events":
 		if !s.canRun() {
 			err = problem("无日志权限")
@@ -756,12 +758,8 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 		}
 		result["jobs"] = jobs
 	}
-	if s.Role != "restorer" {
-		get("runs", "id job name actor created started ended state phase estimateExit transferExit entries bytes rate hours primary",
-			`SELECT q.id,q.job,p.name,q.actor,q.created,q.started,q.ended,q.state,q.phase,m.estimate_exit,m.transfer_exit,
-			coalesce(m.entries,b.entries),coalesce(m.bytes,b.bytes),m.rate,m.hours,json_extract(o.body,'$.Primary')
-			FROM queue q JOIN plans p ON p.id=q.job LEFT JOIN run_metrics m ON m.run=q.id
-			LEFT JOIN snapshots b ON b.id=q.id LEFT JOIN run_options o ON o.run=q.id`+filter+" ORDER BY q.ended IS NULL DESC,q.rowid DESC LIMIT 200", s.Scope, s.Scope)
+	if err == nil && s.Role != "restorer" {
+		err = c.runHistory(s, result, q)
 	}
 	if err == nil {
 		result["versions"], result["nextVersion"], err = c.versions(s, q)

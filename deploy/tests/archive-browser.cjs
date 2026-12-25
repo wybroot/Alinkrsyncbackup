@@ -123,6 +123,11 @@ async function main() {
 
     await page.locator('nav [data-id="runs"]').click();
     await page.locator("#body tr").filter({hasText:"rsync 传输退出码 0"}).filter({hasText:"逻辑大小"}).first().waitFor();
+    await page.locator('#historyForm [name="status"]').selectOption("succeeded");
+    await page.locator('#historyForm button.primary').click();
+    await page.locator('[data-do="run-detail"]').first().click();
+    await page.locator("#detail").getByText("首次运行与自动重试",{exact:true}).waitFor();
+    await page.keyboard.press("Escape");
     const versions = fs.readdirSync(file("cold/snapshots"));
     assert.equal(versions.length, 1);
     const tree = path.join(file("cold/snapshots"), versions[0], "tree");
@@ -445,7 +450,7 @@ async function main() {
     await team.locator("#signin").waitFor();
     await team.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, runMetrics:true, exclusionChecked: true, auditExports: ["csv","json"], hostGrouping: true, grantRevoked: true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
+    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, runMetrics:true, runDetail:true, exclusionChecked: true, auditExports: ["csv","json"], hostGrouping: true, grantRevoked: true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
       exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", directoryReviews: dirs.Counts, fileLocations: trace.Items.length, fileCheck: trace.Items[0].check, nextBatchFiles: 3, pending: complete.Pending,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,

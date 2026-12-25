@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 )
 
-const Version = "M151-preview"
+const Version = "M154-preview"
 const historyHours = 7 * 24
 
 // Keep one observation per UTC hour, even across restarts. An unavailable
@@ -90,55 +90,12 @@ func (c *Console) searchEvents(s session, result map[string]any, q url.Values) e
 	sql := `SELECT e.seq,e.at,p.name,e.run,r.actor,r.state,e.message FROM events e
  JOIN queue r ON r.id=e.run JOIN plans p ON p.id=r.job WHERE (?='*' OR p.host=?)`
 	args := []string{s.Scope, s.Scope}
-	if id := q.Get("job"); id != "" {
-		if !key.MatchString(id) {
-			return errLogFilter
-		}
-		sql += " AND p.id=?"
-		args = append(args, id)
+	where, extra, err := activityFilter(q, false)
+	if err != nil {
+		return err
 	}
-	switch state := q.Get("status"); state {
-	case "":
-	case "succeeded", "failed", "running", "queued", "canceling", "canceled":
-		sql += " AND r.state=?"
-		args = append(args, state)
-	default:
-		return errLogFilter
-	}
-	if text := strings.TrimSpace(q.Get("q")); text != "" {
-		if !utf8.ValidString(text) || len(text) > 256 || strings.ContainsRune(text, 0) {
-			return errLogFilter
-		}
-		sql += " AND (instr(lower(e.message),lower(?))>0 OR instr(lower(r.id),lower(?))>0 OR instr(lower(r.actor),lower(?))>0)"
-		args = append(args, text, text, text)
-	}
-	var start int64
-	for _, field := range []string{"from", "until", "before"} {
-		raw := q.Get(field)
-		if raw == "" {
-			continue
-		}
-		n, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || n < 0 || field != "before" && n > 253402300799 {
-			return errLogFilter
-		}
-		switch field {
-		case "from":
-			start = n
-			sql += " AND e.at>=?"
-		case "until":
-			if n <= start {
-				return errLogFilter
-			}
-			sql += " AND e.at<?"
-		case "before":
-			if n == 0 {
-				return errLogFilter
-			}
-			sql += " AND e.seq<?"
-		}
-		args = append(args, stamp(n))
-	}
+	sql += where
+	args = append(args, extra...)
 	rows, err := c.records("seq at name run actor state message", sql+" ORDER BY e.seq DESC LIMIT 51", args...)
 	if err != nil {
 		return err
@@ -149,4 +106,128 @@ func (c *Console) searchEvents(s session, result map[string]any, q url.Values) e
 	}
 	result["events"] = rows
 	return nil
+}
+
+// Keep the time and cursor columns fixed for the two independent feeds.
+func activityFilter(q url.Values, runs bool) (string, []string, error) {
+	var args []string
+	sql := ""
+	at, seq, message := "e.at", "e.seq", "e.message"
+	if runs {
+		at, seq, message = "r.created", "r.rowid", "coalesce(r.phase,'')||' '||p.name"
+	}
+	if id := q.Get("job"); id != "" {
+		if !key.MatchString(id) {
+			return "", nil, errLogFilter
+		}
+		sql += " AND p.id=?"
+		args = append(args, id)
+	}
+	switch state := q.Get("status"); state {
+	case "":
+	case "active":
+		if !runs {
+			return "", nil, errLogFilter
+		}
+		sql += " AND r.state IN ('queued','running','canceling')"
+	case "succeeded", "failed", "running", "queued", "canceling", "canceled":
+		sql += " AND r.state=?"
+		args = append(args, state)
+	default:
+		return "", nil, errLogFilter
+	}
+	if text := strings.TrimSpace(q.Get("q")); text != "" {
+		if !utf8.ValidString(text) || len(text) > 256 || strings.ContainsRune(text, 0) {
+			return "", nil, errLogFilter
+		}
+		sql += " AND (instr(lower(" + message + "),lower(?))>0 OR instr(lower(r.id),lower(?))>0 OR instr(lower(r.actor),lower(?))>0)"
+		args = append(args, text, text, text)
+	}
+	var start int64
+	for _, field := range []string{"from", "until", "before"} {
+		raw := q.Get(field)
+		if raw == "" {
+			continue
+		}
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 0 || field != "before" && n > 253402300799 {
+			return "", nil, errLogFilter
+		}
+		switch field {
+		case "from":
+			start = n
+			sql += " AND " + at + ">=?"
+		case "until":
+			if n <= start {
+				return "", nil, errLogFilter
+			}
+			sql += " AND " + at + "<?"
+		case "before":
+			if n == 0 {
+				return "", nil, errLogFilter
+			}
+			sql += " AND " + seq + "<?"
+		}
+		args = append(args, stamp(n))
+	}
+
+	return sql, args, nil
+}
+
+const runColumns = "cursor id job name actor created started ended state phase estimateExit transferExit entries bytes rate hours primary origin attempt retryDue"
+const runSelect = `SELECT r.rowid,r.id,r.job,p.name,r.actor,r.created,r.started,r.ended,r.state,r.phase,m.estimate_exit,m.transfer_exit,
+ coalesce(m.entries,b.entries),coalesce(m.bytes,b.bytes),m.rate,m.hours,json_extract(o.body,'$.Primary'),t.origin,t.attempt,t.due
+ FROM queue r JOIN plans p ON p.id=r.job LEFT JOIN run_metrics m ON m.run=r.id
+ LEFT JOIN snapshots b ON b.id=r.id LEFT JOIN run_options o ON o.run=r.id
+ LEFT JOIN backup_retries t ON t.run=r.id WHERE (?='*' OR p.host=?)`
+
+func (c *Console) runHistory(s session, result map[string]any, q url.Values) error {
+	args := []string{s.Scope, s.Scope}
+	suffix := " ORDER BY r.ended IS NULL DESC,r.rowid DESC LIMIT 200"
+	paged := q.Get("runs") == "1"
+	if paged {
+		where, extra, err := activityFilter(q, true)
+		if err != nil {
+			return err
+		}
+		suffix = where + " ORDER BY r.rowid DESC LIMIT 51"
+		args = append(args, extra...)
+	}
+	rows, err := c.records(runColumns, runSelect+suffix, args...)
+	if err != nil {
+		return err
+	}
+	if paged && len(rows) > 50 {
+		rows = rows[:50]
+		result["nextRun"] = rows[49]["cursor"]
+	}
+	for _, row := range rows {
+		delete(row, "cursor")
+	}
+	result["runs"] = rows
+	return nil
+}
+
+func (c *Console) runDetail(s session, id string) (any, error) {
+	if !s.canRun() && s.Role != "auditor" {
+		return nil, problem("无运行详情权限")
+	}
+	rows, err := c.records(runColumns, runSelect+" AND r.id=?", s.Scope, s.Scope, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) != 1 {
+		return nil, problem("运行不存在或无权查看")
+	}
+	run := rows[0]
+	delete(run, "cursor")
+	root := run["origin"]
+	if root == "" {
+		root = id
+	}
+	attempts, err := c.records("id state created ended attempt", "SELECT r.id,r.state,r.created,r.ended,coalesce(t.attempt,0) FROM queue r LEFT JOIN backup_retries t ON t.run=r.id WHERE r.job=? AND (r.id=? OR t.origin=?) ORDER BY r.rowid", run["job"], root, root)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"run": run, "attempts": attempts}, nil
 }

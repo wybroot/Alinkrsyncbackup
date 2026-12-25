@@ -40,6 +40,41 @@ func TestOperationsAndEventFilters(t *testing.T) {
 		t.Fatal("invalid config")
 	}
 	op := f.login(t, "scoped", "operator", "web")
+	readRuns := func(suffix string) ([]record, string) {
+		var page struct {
+			Runs    []record
+			NextRun string
+		}
+		must(t, json.Unmarshal([]byte(op.call(t, "GET", "dashboard?runs=1"+suffix, "", 200)), &page))
+		return page.Runs, page.NextRun
+	}
+	page, cursor := readRuns("&status=succeeded")
+	if len(page) != 50 || cursor == "" || page[0]["id"] != "ok212" {
+		t.Fatal(len(page), cursor)
+	}
+	insert("after", id, "succeeded", at-86402)
+	page, _ = readRuns("&status=succeeded&before=" + cursor)
+	if len(page) != 50 || page[0]["id"] != "ok162" {
+		t.Fatal("cursor")
+	}
+	page, _ = readRuns("&status=active")
+	if len(page) != 1 {
+		t.Fatal(page)
+	}
+	page, _ = readRuns("&status=failed&from=" + stamp(at) + "&until=" + stamp(at+1))
+	if len(page) != 1 || page[0]["id"] != "broken" {
+		t.Fatal(page)
+	}
+	page, _ = readRuns("&q=PRIVATE")
+	if len(page) != 0 {
+		t.Fatal("cross scope history")
+	}
+	for _, bad := range []string{"before=0", "until=-1", "job=..", "status=bad", "q=%00"} {
+		op.call(t, "GET", "dashboard?runs=1&"+bad, "", 400)
+	}
+	op.call(t, "GET", "runs/private", "", 403)
+	op.call(t, "GET", "runs/old", "", 200)
+	a.call(t, "GET", "runs/private", "", 200)
 	var view struct {
 		Operations struct {
 			Runs, Completed []record
