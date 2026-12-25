@@ -55,7 +55,7 @@ const table=(title,heads,rows,empty="暂无记录")=>`<article class="panel"><di
  `<div class="scroll"><table><thead><tr>${heads.map(h=>`<th>${h}</th>`).join("")}</tr></thead>
  <tbody>${rows.map(row=>`<tr>${row.map(v=>`<td>${v}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`:
  `<div class="empty">${empty}</div>`}</article>`;
-let data,page="home",timer,notice,logID="",generation=0;
+let data,page="home",timer,notice,logID="",generation=0,runWatch=null;
 let historyQuery="",historyCursors=[""],focusList="";
 let eventQuery="",eventCursors=[""];
 let runQuery="",runCursors=[""];
@@ -179,8 +179,9 @@ async function refreshHistory(){
  await refresh();
 }
 const dialog=$("dialog");
-dialog.onclose=()=>{logID="";if(!dialog.open){stopBackfill();stopArchiveView()}if(!dialog.open&&$("#accountForm,#settingsForm,#connectionForm,#restoreForm,#applyRestore,.incident"))$("#detail").replaceChildren()};
+dialog.onclose=()=>{if(!dialog.open){runWatch=null;logID="";stopBackfill();stopArchiveView()}if(!dialog.open&&$("#accountForm,#settingsForm,#connectionForm,#restoreForm,#applyRestore,.incident"))$("#detail").replaceChildren()};
 function signedOut(){
+ runWatch=null;logID="";
  taskCalendarView=null;taskCalendarRequest++;
  diagnosticFilter="";diagnosticCursors=[];
  incidentQuery="";incidentCursors=[""];
@@ -204,7 +205,7 @@ async function api(path,method="GET",body){
  const res=await fetch("/api/v1/"+path,{headers,method,body:JSON.stringify(body),signal:AbortSignal.timeout(path.startsWith("restores/")?21600000:/^archive-points\/[^/]+\/(timeline|verify-file)$/.test(path)?305000:30000)});
  if(!res.ok){
   if(res.status===401)signedOut();
-  throw Error((await res.text()).trim()||"请求失败");
+  throw Object.assign(Error((await res.text()).trim()||"请求失败"),{status:res.status});
  }
  return path==="restores/download"?res.blob():res.json();
 }
@@ -319,6 +320,7 @@ async function checkEventSession(current){
   if(current!==generation)return;
   if(me.CSRF!==data.me.CSRF){signedOut();return}
   if(dialog.open&&logID)await logs(logID);
+  if(dialog.open&&runWatch)await updateRunDetail(runWatch);
  }catch(e){
   if(current===generation)toast(e.message);
  }finally{
@@ -340,20 +342,23 @@ async function refresh(){
   $("#sync").className="";
   $("#sync").textContent="更新于 "+new Date().toLocaleTimeString("zh-CN")+" · 时间按浏览器所在时区显示"+(page==="events"?" · 点击查询刷新日志":"");
   if(dialog.open&&logID)await logs(logID);
+  if(dialog.open&&runWatch)await updateRunDetail(runWatch);
  }catch(e){
   if(current!==generation)return;
+  if(runWatch&&dialog.open)$("#dialogError").textContent="连接中断，正在重连。显示的是上次获取的运行信息。";
   $("#sync").className="bad";
   $("#sync").textContent=(page==="audit"||page==="events"||page==="reports"?"查询失败，请重新查询。":"刷新失败，正在重连。")+e.message;
   $("#error").textContent=e.message;
  }finally{
   if(current===generation){
-   const busy=data?.diagnostics?.Progress?.Running||data?.runs?.some(active)||data?.copies?.some(active)||data?.deliveries?.some(active)||data?.drills?.some(active)||data?.inspections?.some(active);
+   const busy=runWatch?.active||data?.diagnostics?.Progress?.Running||data?.runs?.some(active)||data?.copies?.some(active)||data?.deliveries?.some(active)||data?.drills?.some(active)||data?.inspections?.some(active);
    if(page==="audit"||page==="events"||page==="reports")timer=setTimeout(()=>checkEventSession(current),5000);
    else timer=setTimeout(refresh,busy&&page!=="operations"?1000:5000);
   }
  }
 }
 function show(title,html){
+ runWatch=null;
  $("dialog h2").textContent=title;$("#detail").innerHTML=html;$("#dialogError").textContent="";
  dialog.showModal();
 }
@@ -367,6 +372,28 @@ function runDetailHTML({run:r,attempts}){
  (r.retryDue?'<p>计划重试时间 '+when(r.retryDue)+'</p>':"")+
  table("首次运行与自动重试",["次数","运行 ID","状态","入队时间"],attempts.map(a=>[
  Number(a.attempt)?"重试 "+esc(a.attempt):"首次运行",a.id===r.id?esc(a.id):button("run-detail",esc(a.id),a.id),badge(a.state),when(a.created)]));
+}
+async function updateRunDetail(watch){
+ if(!watch||watch.pending||runWatch!==watch||!dialog.open)return;
+ watch.pending=true;
+ try{
+  const result=await api("runs/"+encodeURIComponent(watch.id));
+  if(runWatch!==watch||!dialog.open||data?.me.CSRF!==watch.session)return;
+  const html=runDetailHTML(result);
+  if(watch.html!==html)$("#detail").innerHTML=html;
+  watch.html=html;
+  watch.active=result.attempts.some(active)||active(result.run);
+  $("#dialogError").textContent="";
+ }catch(e){
+  if(runWatch!==watch||!dialog.open)return;
+  if(e.status===403||e.status===404){
+   runWatch=null;
+   $("#detail").replaceChildren();
+   $("#dialogError").textContent="运行不存在或权限已变更。";
+  }else{
+   $("#dialogError").textContent="运行详情暂时不可用，正在重连。";
+  }
+ }finally{watch.pending=false}
 }
 async function logs(id){
  const rows=await api("runs/"+id+"/events");
@@ -649,11 +676,11 @@ document.addEventListener("click",async e=>{
    await refresh();toast(op==="verify"?"已申请读回校验":"已更新保护状态");return;
   }
   if(op==="run-detail"){
-   const me=data.me.CSRF;
-   const detail=await api("runs/"+id);
-   if(!data||data.me.CSRF!==me)return;
-   if(dialog.open){$("dialog h2").textContent="运行详情";$("#detail").innerHTML=runDetailHTML(detail)}
-   else show("运行详情",runDetailHTML(detail));
+   logID="";
+   if(!dialog.open)show("运行详情","读取中…");
+   else{$("#detail").textContent="读取中…";$("#dialogError").textContent=""}
+   runWatch={id,session:data.me.CSRF,active:true};
+   await updateRunDetail(runWatch);
    return;
   }
   if(op==="log"){logID=id;show("运行日志","读取中…");await logs(id);return}
