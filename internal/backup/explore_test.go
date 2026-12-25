@@ -36,6 +36,18 @@ func TestExplorePagesAndSignedBase(t *testing.T) {
 			t.Fatal(page)
 		}
 	}
+	for _, offset := range []int{0, 100, 105} {
+		page, err := s.ExploreFiltered(current, &base, "", "added", offset)
+		must(t, err)
+		if len(page.Items) != min(100, 105-offset) || page.Counts["deleted"] != 105 || page.Counts["added"] != 105 || (offset == 0) != (page.Next == 100) {
+			t.Fatal(offset, page.Counts, len(page.Items), page.Next)
+		}
+		for i, item := range page.Items {
+			if item.Change != "added" || item.Path != fmt.Sprintf("folder/b-%03d", offset+i) {
+				t.Fatal(item)
+			}
+		}
+	}
 	must(t, os.WriteFile(filepath.Join(s.version(base.Version), "manifest.jsonl"), []byte("bad"), 0600))
 	if _, err = s.Explore(current, &base, "", 0); err == nil {
 		t.Fatal("stale cached comparison accepted")
@@ -67,16 +79,16 @@ func TestFileAttributesComparison(t *testing.T) {
 	other.SHA256 = "b"
 	old := indexedManifest{entries: []Entry{e}}
 	now := indexedManifest{entries: []Entry{other}}
-	item := filePage(now, old, true, "", "", 0).Items[0]
+	item := filePage(now, old, true, "", "", "", 0).Items[0]
 	if item.Change != "content" || item.Previous == nil || item.Previous.Permissions != "0644" || item.Previous.UID != 1001 || item.Attributes.Permissions != "4750" || item.Attributes.GID != 1004 || item.Previous.ModifiedUTC == item.Attributes.ModifiedUTC {
 		t.Fatal(item)
 	}
 	other.SHA256 = e.SHA256
 	now.entries[0] = other
-	if got := filePage(now, old, true, "", "", 0).Items[0]; got.Change != "metadata" || got.Previous == nil {
+	if got := filePage(now, old, true, "", "", "", 0).Items[0]; got.Change != "metadata" || got.Previous == nil {
 		t.Fatal(got)
 	}
-	if got := filePage(old, now, true, "", "", 0).Items[0]; got.Previous.UID != 1003 || got.Attributes.UID != 1001 {
+	if got := filePage(old, now, true, "", "", "", 0).Items[0]; got.Previous.UID != 1003 || got.Attributes.UID != 1001 {
 		t.Fatal(got)
 	}
 }

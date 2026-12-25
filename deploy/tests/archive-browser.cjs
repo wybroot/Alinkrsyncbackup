@@ -425,6 +425,39 @@ async function main() {
       if(fmt==="json") assert.equal(JSON.parse(text).length,1);
       else assert.equal(text.trim().split("\n").length,2);
     }
+    fs.renameSync(file("offline"),file("vault"));
+    fs.unlinkSync(path.join(src,"不选"));
+    fs.chmodSync(path.join(src,"报告"),0o400);
+    for(const name of series) fs.writeFileSync(path.join(seriesDir,name),name+"!");
+    await request(base+"/runs",{});
+    await waitUntil(()=>fs.readdirSync(file("cold/snapshots")).length===2,"second snapshot");
+    const current=fs.readdirSync(file("cold/snapshots")).find(id=>id!==versions[0]);
+    await page.evaluate(()=>refresh());
+    await page.locator('nav [data-id="versions"]').click();
+    await page.locator('[data-do="restore"][data-id="'+current+'"]').click();
+    await page.locator("#fileBase").selectOption(versions[0]);
+    const change=page.locator("#fileChange");
+    await change.waitFor();
+    assert.match(await change.textContent(),/内容变化 · 105 项/);
+    await change.selectOption("content");
+    await page.locator("#filePager [data-offset='100']").click();
+    await page.locator("#filePager").getByText(/第 2 页 · 5 项/).waitFor();
+    await page.locator("#fileResults [data-pick]").first().check();
+    await change.selectOption("deleted");
+    await page.locator("#fileResults").getByText("不选",{exact:true}).waitFor();
+    assert.equal(await page.locator("#fileResults [data-pick],#fileResults [data-download]").count(),0);
+    assert.match(await page.locator("#chosenPaths").textContent(),/合同_100/);
+    await change.selectOption("metadata");
+    await page.locator("#fileResults").getByText(/权限 .* → 0400/).waitFor();
+    await page.locator("#fileSearch").fill("合同_104");
+    await page.locator("#findEntry").click();
+    await page.locator("#fileResults").getByText("没有符合条件的条目").waitFor();
+    assert.match(await change.textContent(),/内容变化 · 1 项/);
+    await change.selectOption("content");
+    await page.locator("#fileResults").getByText("合同目录/合同_104",{exact:true}).waitFor();
+    await page.locator("#fileHome").click();
+    await change.waitFor({state:"hidden"});
+    await page.keyboard.press("Escape");
     await page.locator('nav [data-id="accounts"]').click();
     await action("account-create").click();
     const account = page.locator("#accountForm");
@@ -458,7 +491,7 @@ async function main() {
     await team.locator("#signin").waitFor();
     await team.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, runMetrics:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json"], hostGrouping: true, grantRevoked: true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
+    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, runMetrics:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json"], hostGrouping: true, grantRevoked: true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
       exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", directoryReviews: dirs.Counts, fileLocations: trace.Items.length, fileCheck: trace.Items[0].check, nextBatchFiles: 3, pending: complete.Pending,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,

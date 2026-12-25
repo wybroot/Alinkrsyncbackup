@@ -173,6 +173,7 @@ func fileAttributes(e Entry) FileAttributes {
 
 type FilePage struct {
 	Items        []FileItem
+	Counts       map[string]int `json:",omitempty"`
 	Next, Hidden int
 }
 
@@ -191,8 +192,12 @@ func entryDifference(current, base Entry) string {
 // Explore lists one directory, searches all paths, or merges two sorted
 // manifests to show changes from base to q. Deleted paths are display-only.
 func (s *Store) Explore(q Delivery, base *Delivery, dir string, offset int) (FilePage, error) {
+	return s.ExploreFiltered(q, base, dir, "", offset)
+}
+
+func (s *Store) ExploreFiltered(q Delivery, base *Delivery, dir, filter string, offset int) (FilePage, error) {
 	page := FilePage{Items: []FileItem{}}
-	if offset < 0 || dir != "" && (!validRelative(dir) || q.Path != "" || base != nil) {
+	if offset < 0 || filter != "" && (base == nil || !ValidChangeFilter(filter)) || dir != "" && (!validRelative(dir) || q.Path != "" || base != nil) {
 		return page, errors.New("无效目录或页码")
 	}
 	current, err := s.indexed(q)
@@ -209,45 +214,48 @@ func (s *Store) Explore(q Delivery, base *Delivery, dir string, offset int) (Fil
 			return page, err
 		}
 	}
-	return filePage(current, old, base != nil, q.Path, dir, offset), nil
+	return filePage(current, old, base != nil, q.Path, dir, filter, offset), nil
 }
 
-func filePage(current, old indexedManifest, compare bool, query, dir string, offset int) FilePage {
+func filePage(current, old indexedManifest, compare bool, query, dir, filter string, offset int) FilePage {
 	page := FilePage{Items: []FileItem{}}
 	page.Hidden = current.hidden + old.hidden
+	if compare {
+		page.Counts, page.Next = changePage(current, old, query, filter, offset, func(e, previous Entry, change string) {
+			item := fileItem(e, change)
+			if change != "deleted" && change != "added" {
+				prior := fileAttributes(previous)
+				if prior != item.Attributes {
+					item.Previous = &prior
+				}
+			}
+			page.Items = append(page.Items, item)
+		})
+		return page
+	}
 	seen := 0
-	visitEntries(current, old, compare, func(e, previous Entry, change string) bool {
+	for _, e := range current.entries {
 		path := string(e.Path)
-		if !compare && query == "" {
+		if query == "" {
 			parent := ""
 			if n := strings.LastIndexByte(path, '/'); n >= 0 {
 				parent = path[:n]
 			}
 			if parent != dir {
-				return true
+				continue
 			}
 		} else if !strings.Contains(path, query) {
-			return true
-		}
-		if seen < offset {
-			seen++
-			return true
+			continue
 		}
 		if len(page.Items) == 100 {
 			page.Next = seen
-			return false
+			break
 		}
-		item := fileItem(e, change)
-		if compare && change != "deleted" && change != "added" {
-			prior := fileAttributes(previous)
-			if prior != item.Attributes {
-				item.Previous = &prior
-			}
+		if seen >= offset {
+			page.Items = append(page.Items, fileItem(e, ""))
 		}
-		page.Items = append(page.Items, item)
 		seen++
-		return true
-	})
+	}
 	return page
 }
 
@@ -262,8 +270,43 @@ func fileItem(e Entry, change string) FileItem {
 	return FileItem{Attributes: fileAttributes(e), Path: string(e.Path), Kind: kind, Change: change, Bytes: e.Size, Modified: e.MtimeNS / 1e6}
 }
 
+func changeCounts() map[string]int {
+	return map[string]int{"added": 0, "deleted": 0, "type": 0, "content": 0, "metadata": 0}
+}
+
+func ValidChangeFilter(filter string) bool {
+	_, ok := changeCounts()[filter]
+	return filter == "" || ok
+}
+
+// Count all visible matches for the path query. Only materialize one page of
+// the selected change kind, even when the result spans many pages.
+func changePage(current, old indexedManifest, query, filter string, offset int, emit func(Entry, Entry, string)) (map[string]int, int) {
+	counts := changeCounts()
+	seen, next := 0, 0
+	visitEntries(current, old, func(e, previous Entry, change string) bool {
+		if !strings.Contains(string(e.Path), query) {
+			return true
+		}
+		counts[change]++
+		if filter != "" && change != filter {
+			return true
+		}
+		seen++
+		if seen > offset {
+			if seen-offset <= 100 {
+				emit(e, previous, change)
+			} else {
+				next = offset + 100
+			}
+		}
+		return true
+	})
+	return counts, next
+}
+
 // Both primary and replica views use the same ordered manifest merge.
-func visitEntries(current, old indexedManifest, compare bool, visit func(Entry, Entry, string) bool) {
+func visitEntries(current, old indexedManifest, visit func(Entry, Entry, string) bool) {
 	a, b := current.entries, old.entries
 	for len(a)+len(b) > 0 {
 		var e, previous Entry
@@ -272,10 +315,7 @@ func visitEntries(current, old indexedManifest, compare bool, visit func(Entry, 
 		case len(a) == 0 || len(b) > 0 && bytes.Compare(a[0].Path, b[0].Path) > 0:
 			e, b, change = b[0], b[1:], "deleted"
 		case len(b) == 0 || bytes.Compare(a[0].Path, b[0].Path) < 0:
-			e, a = a[0], a[1:]
-			if compare {
-				change = "added"
-			}
+			e, a, change = a[0], a[1:], "added"
 		default:
 			previous = b[0]
 			e, change = a[0], entryDifference(a[0], b[0])

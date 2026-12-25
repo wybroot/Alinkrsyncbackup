@@ -117,7 +117,7 @@ func (c *Console) deliveryView(s session, out map[string]any) error {
 
 type deliveryInput struct {
 	Paths                                      json.RawMessage
-	Dir, Compare                               string
+	Dir, Compare, Filter                       string
 	Version, Target, Policy, Path, Confirm, ID string
 	Offset                                     int
 }
@@ -126,6 +126,9 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 	denied := problem("无恢复权限或计划已失效")
 	if s.Role != "admin" && s.Role != "restorer" {
 		return q, d, denied
+	}
+	if in.Filter != "" && (in.Compare == "" || !backup.ValidChangeFilter(in.Filter)) {
+		return q, d, problem("请选择基准版本和有效的变化类型")
 	}
 	if op != "explore" && (in.Dir != "" || in.Compare != "") || op != "preview" && in.Paths != nil || in.Offset < 0 {
 		return q, d, problem("恢复参数无效")
@@ -276,7 +279,7 @@ func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(6 * time.Hour))
 	if r.PathValue("op") == "explore" {
-		page, e := c.store.Explore(q, base, in.Dir, in.Offset)
+		page, e := c.store.ExploreFiltered(q, base, in.Dir, in.Filter, in.Offset)
 		if e != nil {
 			fail(w, 409, "无法读取签名清单，请检查目录与版本状态")
 			return

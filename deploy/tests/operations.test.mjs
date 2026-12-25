@@ -1218,3 +1218,12 @@ test("file attribute differences keep direction and sub-millisecond changes",()=
  assert.doesNotMatch(html,/属组 GID/);
  assert.match(html,/a&lt;1&gt; → a&lt;2&gt;/);
 });
+
+test("primary change filter includes all categories and totals",()=>{
+ const {run}=consoleUI();
+ const html=run(`changeOptions({metadata:0,type:3,added:1,content:105,deleted:2})`);
+ assert.match(html,/全部变化 · 111 项/);
+ assert.match(html,/内容变化 · 105 项/);
+ assert.match(html,/属性变化 · 0 项/);
+ assert.match(html,/类型变化 · 3 项/);
+});

@@ -31,9 +31,15 @@ func TestExploreRestoreSelection(t *testing.T) {
 	write("账目/合同", "A")
 	write("账目/备注", "keep")
 	write("old", "gone")
+	write("替换", "old")
+	before, err := os.Stat(filepath.Join(f.src, "账目/合同"))
+	must(t, err)
 	old := save(job)
+	must(t, os.Remove(filepath.Join(f.src, "替换")))
+	must(t, os.Mkdir(filepath.Join(f.src, "替换"), 0700))
 	must(t, os.Remove(filepath.Join(f.src, "old")))
 	write("账目/合同", "B")
+	must(t, os.Chtimes(filepath.Join(f.src, "账目/合同"), before.ModTime(), before.ModTime()))
 	write("新增", "new")
 	must(t, os.Chmod(filepath.Join(f.src, "报告"), 0640))
 	id := save(job)
@@ -43,7 +49,7 @@ func TestExploreRestoreSelection(t *testing.T) {
 		must(t, json.Unmarshal([]byte(owner.call(t, "POST", "restores/explore", payload, 200)), &view))
 		return view
 	}
-	if got := explore(""); len(got.Items) != 3 {
+	if got := explore(""); len(got.Items) != 4 || got.Counts != nil {
 		t.Fatal(got)
 	}
 	if got := explore(`,"Dir":"账目"`); len(got.Items) != 2 {
@@ -60,6 +66,21 @@ func TestExploreRestoreSelection(t *testing.T) {
 	if changes["新增"] != "added" || changes["old"] != "deleted" || changes["账目/合同"] != "content" || changes["报告"] != "metadata" || changes["账目/备注"] != "" {
 		t.Fatal(changes)
 	}
+	for _, kind := range []string{"added", "deleted", "type", "metadata", "content"} {
+		got := explore(`,"Compare":"` + old + `","Filter":"` + kind + `"`)
+		if len(got.Items) != 1 || got.Items[0].Change != kind || got.Counts[kind] != 1 || len(got.Counts) != 5 || got.Counts["content"] != 1 {
+			t.Fatal(kind, got)
+		}
+		if kind == "metadata" && (got.Items[0].Previous == nil || got.Items[0].Attributes.Permissions != "0640") {
+			t.Fatal(got)
+		}
+	}
+	filtered := explore(`,"Compare":"` + old + `","Filter":"added","Path":"账目"`)
+	if len(filtered.Items) != 0 || filtered.Counts["content"] != 1 || filtered.Counts["added"] != 0 {
+		t.Fatal(filtered)
+	}
+	owner.call(t, "POST", "restores/explore", `{"Version":"`+id+`","Filter":"added"}`, 403)
+	owner.call(t, "POST", "restores/explore", `{"Version":"`+id+`","Compare":"`+old+`","Filter":"unknown"}`, 403)
 	other := owner.post(t, "jobs", `{"Host":"web","Name":"other","Zone":"UTC","Cron":"0 5 * * *"}`)
 	otherID := save(other)
 	owner.call(t, "POST", "restores/explore", `{"Version":"`+id+`","Compare":"`+otherID+`"}`, 403)

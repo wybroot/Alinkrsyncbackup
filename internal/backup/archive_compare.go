@@ -3,7 +3,6 @@ package backup
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -35,8 +34,8 @@ func (s *Store) replicaPair(ctx context.Context, base, current ReplicaPoint) ([]
 }
 
 func (s *Store) CompareReplicas(ctx context.Context, base, current ReplicaPoint, query, filter string, offset int) (ReplicaChanges, error) {
-	out := ReplicaChanges{Items: []ReplicaChange{}, Counts: map[string]int{"added": 0, "deleted": 0, "type": 0, "content": 0, "metadata": 0}}
-	if _, ok := out.Counts[filter]; offset < 0 || filter != "" && !ok {
+	out := ReplicaChanges{Items: []ReplicaChange{}}
+	if offset < 0 || !ValidChangeFilter(filter) {
 		return out, errors.New("筛选或页码无效")
 	}
 	old, entries, err := s.replicaPair(ctx, base, current)
@@ -45,25 +44,8 @@ func (s *Store) CompareReplicas(ctx context.Context, base, current ReplicaPoint,
 	}
 	a, b := visibleEntries(entries), visibleEntries(old)
 	out.Hidden = a.hidden + b.hidden
-	seen := 0
-	visitEntries(a, b, true, func(e, previous Entry, change string) bool {
-		path := string(e.Path)
-		if !strings.Contains(path, query) {
-			return true
-		}
-		out.Counts[change]++
-		if filter != "" && change != filter {
-			return true
-		}
-		seen++
-		if seen <= offset {
-			return true
-		}
-		if len(out.Items) == 100 {
-			out.Next = offset + 100
-			return true
-		}
-		x := ReplicaChange{Path: path, Change: change}
+	out.Counts, out.Next = changePage(a, b, query, filter, offset, func(e, previous Entry, change string) {
+		x := ReplicaChange{Path: string(e.Path), Change: change}
 		if change == "deleted" {
 			previous = e
 		}
@@ -76,7 +58,6 @@ func (s *Store) CompareReplicas(ctx context.Context, base, current ReplicaPoint,
 			x.After = &v
 		}
 		out.Items = append(out.Items, x)
-		return true
 	})
 	return out, nil
 }
@@ -102,7 +83,7 @@ func (s *Store) PreviewPrevious(ctx context.Context, base, current ReplicaPoint,
 		}
 		wanted[p] = ""
 	}
-	visitEntries(indexedManifest{entries: entries}, indexedManifest{entries: old}, true, func(e, previous Entry, change string) bool {
+	visitEntries(indexedManifest{entries: entries}, indexedManifest{entries: old}, func(e, previous Entry, change string) bool {
 		p := string(e.Path)
 		if _, ok := wanted[p]; !ok {
 			return true

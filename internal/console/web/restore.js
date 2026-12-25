@@ -17,6 +17,11 @@ function reportHTML(r){
  ${r.Error?"<p class=alert>"+esc(r.Error)+"</p>":""}`;
 }
 const changes={added:"新增",deleted:"已删除",content:"内容变化",metadata:"属性变化",type:"类型变化"};
+function changeOptions(counts){
+ const total=Object.keys(changes).reduce((sum,key)=>sum+counts[key],0);
+ return '<option value="">全部变化 · '+total+' 项</option>'+Object.entries(changes).map(([key,title])=>
+  '<option value="'+key+'">'+title+' · '+esc(counts[key])+' 项</option>').join("");
+}
 function attributeChanges(before,after){
  if(!before||!after)return "";
  const fields=[["Permissions","权限"],["UID","属主 UID"],["GID","属组 GID"],["ModifiedUTC","修改时间（UTC）"]];
@@ -53,6 +58,7 @@ function restoreEditor(id){
   <div class="file-tools"><input id="fileSearch" type="search" aria-label="搜索相对路径" placeholder="在整个版本搜索路径" autocomplete="off">
    <button type="button" id="findEntry">搜索</button><button type="button" id="fileHome">根目录</button></div>
   <label>比较基准 · 从基准到当前版本<select id="fileBase"><option value="">浏览当前版本</option></select></label>
+  <label hidden id="changeGroup">变化类型 · 数量按搜索路径统计<select id="fileChange"></select></label>
   <div id="fileLocation"></div><div id="fileResults"></div>
   <div id="filePager" class="pager"></div>
   <p class="hint" id="fileStatus" role="status"></p>
@@ -63,7 +69,7 @@ function restoreEditor(id){
   <button type="submit" class="primary">预览恢复</button>`:"<p class=hint>暂无可写目标，可下载普通文件。</p>"}
  </form>`);
  const form=$("#restoreForm"),search=$("#fileSearch"),base=$("#fileBase"),scope=$("#fileScope");
- const results=$("#fileResults"),status=$("#fileStatus"),pager=$("#filePager"),location=$("#fileLocation");
+ const filter=$("#fileChange"),results=$("#fileResults"),status=$("#fileStatus"),pager=$("#filePager"),location=$("#fileLocation");
  const chosen=new Set();
  let busy=false,items=[],query={Dir:"",Path:"",Compare:"",Offset:0};
  const run=async(fn,message)=>{
@@ -87,6 +93,9 @@ function restoreEditor(id){
    query=next;items=result.Items;
    if(result.Versions)base.innerHTML='<option value="">浏览当前版本</option>'+result.Versions.map(v=>'<option value="'+esc(v.id)+'">'+esc(when(v.time))+' · '+esc(v.id)+'</option>').join("");
    base.value=query.Compare;search.value=query.Path;
+   $("#changeGroup").hidden=!query.Compare;
+   filter.innerHTML=query.Compare?changeOptions(result.Counts):"";
+   filter.value=query.Filter||"";
    const flat=Boolean(query.Compare||query.Path);
    const parts=query.Dir?query.Dir.split("/"):[];
    location.innerHTML=flat?'<p class="hint">'+(query.Compare?"仅显示差异。已删除项只能从基准版本恢复。":"搜索结果")+(query.Path?" · "+esc(query.Path):"")+'</p>':
@@ -99,11 +108,11 @@ function restoreEditor(id){
     "<span>第 "+(query.Offset/100+1)+" 页 · "+items.length+" 项</span>"+
     (result.Next?'<button type="button" data-offset="'+result.Next+'">下一页</button>':"");
    displayChosen();
-  },"正在核对签名清单…").finally(()=>{base.value=query.Compare});
+  },"正在核对签名清单…").finally(()=>{base.value=query.Compare;filter.value=query.Filter||"";search.value=query.Path});
  }
  const browse=Dir=>load({Dir,Path:"",Compare:"",Offset:0});
- const find=()=>load({Dir:"",Path:search.value,Compare:base.value,Offset:0});
- base.onchange=find;$("#findEntry").onclick=find;$("#fileHome").onclick=()=>browse("");
+ const find=()=>load({Dir:"",Path:search.value,Compare:base.value,Filter:base.value&&base.value===query.Compare?filter.value:"",Offset:0});
+ base.onchange=filter.onchange=find;$("#findEntry").onclick=find;$("#fileHome").onclick=()=>browse("");
  search.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();find()}};
  results.onchange=e=>{
   const index=e.target.dataset.pick;
