@@ -10,12 +10,13 @@ import (
 )
 
 type accountInput struct {
+	Additional                  []roleGrant
 	Name, Role, Scope, Revision string
 	Current, Password, Ref      string
 }
 
 type accountSession struct {
-	Name, Ref        string
+	Name, Ref, Role  string
 	Started, Expires int64
 	Current          bool
 }
@@ -37,13 +38,17 @@ func (c *Console) accountView(actor session, out map[string]any) error {
 	}
 	if actor.Role == "admin" {
 		out["accounts"] = rows
+		out["accountGrants"], err = c.records("name role scope", "SELECT name,role,scope FROM account_grants ORDER BY name,role")
+		if err != nil {
+			return err
+		}
 	}
 	sessions := []accountSession{}
 	for _, s := range c.sessions {
 		if s.revision == "" || live[s.Name] != s.revision || !time.Now().Before(s.expiry) {
 			continue
 		}
-		sessions = append(sessions, accountSession{s.Name, s.ref, s.expiry.Add(-sessionLife).Unix(), s.expiry.Unix(), actor.ref == s.ref})
+		sessions = append(sessions, accountSession{s.Name, s.ref, s.Role, s.expiry.Add(-sessionLife).Unix(), s.expiry.Unix(), actor.ref == s.ref})
 	}
 	sort.Slice(sessions, func(i, j int) bool {
 		a, b := sessions[i], sessions[j]
@@ -224,36 +229,34 @@ func (c *Console) applyAccount(s session, op string, in accountInput, salt, dige
 		if (old[0] == "disabled") != (op == "enable") || op != "password" && old[2] != in.Revision {
 			return errAccountChanged
 		}
-		if op == "access" && old[0] == in.Role && old[1] == in.Scope {
-			return problem("权限未改变")
-		}
 	}
 	action := ""
 	switch op {
 	case "create", "enable", "access":
-		switch in.Role {
-		case "admin", "auditor":
-			if in.Scope != "*" {
-				return problem("管理员和审计员须使用全部来源")
+		extra, e := c.validateGrants(in)
+		if e != nil {
+			return e
+		}
+		if op == "access" {
+			current, e := c.db.Query("SELECT role||':'||scope FROM account_grants WHERE name=? ORDER BY role", in.Name)
+			if e != nil {
+				return e
 			}
-		case "operator", "restorer":
-			if in.Scope != "*" {
-				src, ok := c.sources[in.Scope]
-				if !ok {
-					return problem("请选择已登记的来源")
-				}
-				known, e := c.db.Query("SELECT 1 FROM hosts WHERE id=? AND fingerprint=?", in.Scope, fingerprint(src))
-				if e != nil {
-					return e
-				}
-				if len(known) != 1 {
-					return problem("来源未登记或配置已变更")
-				}
+			if len(current) > 0 && in.Additional == nil {
+				return problem("请核对附加角色后提交完整授权")
 			}
-		default:
-			return problem("角色无效")
+			var grants []string
+			for _, r := range current {
+				grants = append(grants, r[0])
+			}
+			if rows[0][0] == in.Role && rows[0][1] == in.Scope && strings.Join(grants, ",") == extra {
+				return problem("权限未改变")
+			}
 		}
 		action = map[string]string{"create": "创建账号", "enable": "启用账号", "access": "调整权限"}[op] + " " + in.Role + " " + in.Scope
+		if extra != "" {
+			action += " 附加角色 " + extra
+		}
 		switch op {
 		case "create":
 			err = c.db.Exec("INSERT INTO accounts VALUES(?,?,?,?,?,?)", in.Name, in.Role, in.Scope, salt, digest, token())
@@ -276,6 +279,18 @@ func (c *Console) applyAccount(s session, op string, in accountInput, salt, dige
 	}
 	if err != nil {
 		return err
+	}
+	if op == "access" || op == "disable" || op == "enable" || op == "create" {
+		if err = c.db.Exec("DELETE FROM account_grants WHERE name=?", in.Name); err != nil {
+			return err
+		}
+		if op != "disable" {
+			for _, g := range in.Additional {
+				if err = c.db.Exec("INSERT INTO account_grants(name,role,scope) VALUES(?,?,?)", in.Name, g.Role, g.Scope); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	return audit(c.db, s.Name, action, in.Name)
 }

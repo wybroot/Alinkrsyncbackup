@@ -14,14 +14,11 @@ var errArchiveChanged = errors.New("恢复授权、目标或副本已变化")
 // Check the persisted account revision at dispatch and again just before
 // publication. A queued restore can outlive the browser session.
 func (c *Console) authorizeArchive(row []string) (archivePreview, error) {
-	roles, err := c.db.Query("SELECT role,scope FROM accounts WHERE name=? AND revision=?", row[2], row[3])
+	active, err := c.workSession(row[2], row[3])
 	if err != nil {
 		return archivePreview{}, err
 	}
-	if len(roles) != 1 {
-		return archivePreview{}, errArchiveChanged
-	}
-	p, err := c.archivePlan(session{Name: row[2], Role: roles[0][0], Scope: roles[0][1]}, row[1], row[4])
+	p, err := c.archivePlan(active, row[1], row[4])
 	if err != nil {
 		return archivePreview{}, errArchiveChanged
 	}

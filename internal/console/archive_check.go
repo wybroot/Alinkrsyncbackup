@@ -116,7 +116,7 @@ func (c *Console) enqueueCheck(s session, copyID, key string) (record, error) {
 	}
 	id := token()
 	if err = c.db.Exec(`INSERT INTO archive_checks(id,copy,actor,revision,destination,binding,created,state,phase,items,total)
- VALUES(?,?,?,?,?,?,unixepoch(),'queued','等待副本队列及维护窗口',?,?)`, id, copyID, s.Name, s.revision, p.Destination, scopeBinding(p.binding, string(raw)), string(raw), strconv.Itoa(len(p.Items))); err != nil {
+ VALUES(?,?,?,?,?,?,unixepoch(),'queued','等待副本队列及维护窗口',?,?)`, id, copyID, s.Name, s.workRevision(), p.Destination, scopeBinding(p.binding, string(raw)), string(raw), strconv.Itoa(len(p.Items))); err != nil {
 		return nil, err
 	}
 	if err = c.db.Exec("INSERT INTO archive_check_stats(run,logical,parts,planned,dirs,links) VALUES(?,?,?,?,?,?)", id, stamp(p.Bytes), stamp(p.Parts), stamp(p.ReadBytes), strconv.Itoa(p.Directories), strconv.Itoa(p.SkippedLinks)); err != nil {

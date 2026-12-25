@@ -56,7 +56,7 @@ func (c *Console) startReview(s session, id string) (record, error) {
 		return nil, problem("该恢复目录已有复查任务")
 	}
 	key := token()
-	if err = c.db.Exec(`INSERT INTO restore_reviews(id,run,revision,state,created,phase) VALUES(?,?,?,'queued',unixepoch(),'等待副本队列及维护窗口')`, key, id, s.revision); err != nil {
+	if err = c.db.Exec(`INSERT INTO restore_reviews(id,run,revision,state,created,phase) VALUES(?,?,?,'queued',unixepoch(),'等待副本队列及维护窗口')`, key, id, s.workRevision()); err != nil {
 		return nil, err
 	}
 	return record{"id": key}, audit(c.db, s.Name, "提交隔离目录复查 "+key+" · "+id, p.Origin)
@@ -148,14 +148,11 @@ func (c *Console) reviewOne(parent context.Context) (bool, error) {
 	row := rows[0]
 	key, id, actor := row[0], row[1], row[2]
 	authorize := func() (archivePreview, error) {
-		roles, e := c.db.Query("SELECT role,scope FROM accounts WHERE name=? AND revision=?", actor, row[3])
+		active, e := c.workSession(actor, row[3])
 		if e != nil {
 			return archivePreview{}, e
 		}
-		if len(roles) != 1 {
-			return archivePreview{}, errArchiveChanged
-		}
-		return c.reviewSource(session{Name: actor, Role: roles[0][0], Scope: roles[0][1]}, id)
+		return c.reviewSource(active, id)
 	}
 	finish := func(state, phase, body string) error {
 		return c.db.Transaction(func() error {

@@ -174,7 +174,7 @@ func (c *Console) enqueueArchive(s session, copyID, key string) (record, error) 
 		return nil, err
 	}
 	if err = c.db.Exec(`INSERT INTO replica_restores(id,copy,actor,revision,destination,binding,created,state,phase)
- VALUES(?,?,?,?,?,?,unixepoch(),'queued','等待副本队列及维护窗口')`, p.ID, p.Copy, s.Name, s.revision, p.Destination, scopeBinding(p.binding, string(scope))); err != nil {
+ VALUES(?,?,?,?,?,?,unixepoch(),'queued','等待副本队列及维护窗口')`, p.ID, p.Copy, s.Name, s.workRevision(), p.Destination, scopeBinding(p.binding, string(scope))); err != nil {
 		return nil, err
 	}
 	if err = c.db.Exec("INSERT INTO replica_restore_details(run,scope) VALUES(?,?)", p.ID, string(scope)); err != nil {

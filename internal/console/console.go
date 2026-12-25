@@ -72,6 +72,7 @@ func openDB(state string) (*catalog.DB, error) {
 	err = db.Transaction(func() error {
 		for _, q := range []string{
 			"CREATE TABLE IF NOT EXISTS accounts(name TEXT PRIMARY KEY,role TEXT,scope TEXT,salt TEXT,hash TEXT,revision TEXT)",
+			"CREATE TABLE IF NOT EXISTS account_grants(name TEXT NOT NULL REFERENCES accounts(name) ON DELETE CASCADE,role TEXT NOT NULL,scope TEXT NOT NULL,PRIMARY KEY(name,role))",
 			`CREATE TABLE IF NOT EXISTS archive_checks(id TEXT PRIMARY KEY,copy INTEGER NOT NULL REFERENCES copies(id),actor TEXT NOT NULL,revision TEXT NOT NULL,destination TEXT NOT NULL,binding TEXT NOT NULL,created INTEGER NOT NULL,state TEXT NOT NULL,phase TEXT NOT NULL,ended INTEGER,items TEXT NOT NULL,total INTEGER NOT NULL,passed INTEGER DEFAULT 0,failed INTEGER DEFAULT 0)`,
 			"CREATE UNIQUE INDEX IF NOT EXISTS archive_check_active ON archive_checks(copy) WHERE state IN ('queued','running','canceling')",
 			"CREATE INDEX IF NOT EXISTS archive_check_actor ON archive_checks(actor,created)",

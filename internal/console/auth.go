@@ -13,6 +13,7 @@ import (
 
 type session struct {
 	Name, Role, Scope, CSRF string
+	secondary               bool
 	revision                string
 	ref                     string
 	expiry                  time.Time
@@ -71,7 +72,7 @@ func cookie(r *http.Request, value string, age int) *http.Cookie {
 }
 
 func (c *Console) login(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Name, Password string }
+	var in struct{ Name, Password, Role string }
 	if !decode(w, r, &in) {
 		return
 	}
@@ -132,19 +133,19 @@ func (c *Console) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A password or role may have changed while the password was being checked.
-	current, err := c.db.Query("SELECT 1 FROM accounts WHERE name=? AND revision=? AND role!='disabled'", in.Name, row[4])
-	if err != nil || len(current) == 0 {
+	current, err := c.accountGrant(in.Name, row[4], in.Role)
+	if err != nil || len(current) != 1 {
 		c.mu.Unlock()
 		if err != nil {
 			internal(w, err)
 		} else {
-			fail(w, 401, "账号已变更，请重新登录")
+			fail(w, 401, "账号已变更或未授权此角色，请重新登录")
 		}
 		return
 	}
 	sid := token()
-	s := session{Name: in.Name, Role: row[0], Scope: row[1], CSRF: token(), revision: row[4], ref: token(), expiry: t.Add(sessionLife)}
-	err = auditResult(c.db, s.Name, "登录", "", "succeeded")
+	s := session{Name: in.Name, Role: current[0][0], Scope: current[0][1], secondary: current[0][2] == "1", CSRF: token(), revision: row[4], ref: token(), expiry: t.Add(sessionLife)}
+	err = auditResult(c.db, s.Name, "登录", s.Role, "succeeded")
 	if err == nil {
 		delete(c.attempts, ip)
 		if old, e := r.Cookie(cookieName); e == nil {
@@ -171,8 +172,8 @@ func (c *Console) current(r *http.Request) (session, bool) {
 	if !ok {
 		return session{}, false
 	}
-	rows, err := c.db.Query("SELECT 1 FROM accounts WHERE name=? AND revision=?", s.Name, s.revision)
-	if err != nil || len(rows) == 0 || !time.Now().Before(s.expiry) {
+	rows, err := c.accountGrant(s.Name, s.revision, s.Role)
+	if err != nil || len(rows) != 1 || rows[0][1] != s.Scope || (rows[0][2] == "1") != s.secondary || !time.Now().Before(s.expiry) {
 		delete(c.sessions, ck.Value)
 		return session{}, false
 	}

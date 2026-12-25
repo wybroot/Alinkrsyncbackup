@@ -10,6 +10,7 @@
 <h1>登录备份控制台</h1>
 <label>账号<input name="Name" required autocomplete="username"></label>
 <label>密码<input type="password" name="Password" required autocomplete="current-password"></label>
+<label>本次登录角色<select name="Role"><option value="">账号默认角色</option><option value="operator">备份运维</option><option value="restorer">恢复员</option><option value="auditor">审计员</option><option value="admin">管理员</option></select></label>
 <button class="primary">登录</button><p role="alert" id="error"></p>
 </form></section>
 <div id="app" hidden>

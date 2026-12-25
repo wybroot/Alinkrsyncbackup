@@ -7,13 +7,14 @@ function accountPage(d){
  const summary=table("我的账号",["账号","角色","来源范围","操作"],[[
   esc(d.me.Name),roles[d.me.Role],scope(d.me.Scope),button("account-password","修改密码",d.me.Name)
  ]]);
+ const extra=name=>(d.accountGrants||[]).filter(g=>g.name===name).map(g=>"<small>附加 · "+esc(roles[g.role])+" · "+scope(g.scope)+"</small>").join("");
  const users=d.me.Role==="admin"?table("账号管理",["账号","角色","来源范围","操作"],d.accounts.map(u=>[
-  esc(u.name),u.role==="disabled"?"已停用":roles[u.role],scope(u.scope),
+  esc(u.name),u.role==="disabled"?"已停用":roles[u.role]+extra(u.name),scope(u.scope),
   u.name===d.me.Name?"当前账号":u.role==="disabled"?button("account-enable","重新启用",u.name):
    button("account-access","调整权限",u.name)+button("account-reset","重置密码",u.name)+button("account-disable","停用",u.name)
  ])):"";
  return summary+users+table("有效会话",["账号 / 会话标识","登录时间","到期时间","操作"],d.sessions.map(s=>[
-  esc(s.Name)+"<small>"+esc(s.Ref.slice(0,8))+"</small>",when(s.Started),when(s.Expires),
+  esc(s.Name)+"<small>"+esc(roles[s.Role]||"")+" · "+esc(s.Ref.slice(0,8))+"</small>",when(s.Started),when(s.Expires),
   s.Current?"当前会话":button("account-revoke","结束会话",s.Ref)
  ]))+'<p class="hint">会话最长有效 8 小时。结束会话后，下一次请求需要重新登录。已提交的备份和恢复会继续执行。</p>';
 }
@@ -34,9 +35,15 @@ async function accountCommand(op,id){
  const roleOptions=["operator","restorer","auditor","admin"].map(r=>'<option value="'+r+'">'+roles[r]+'</option>').join("");
  const sources=(data.hosts||[]).filter(h=>h.probe!=="来源配置变更").map(h=>'<option value="'+esc(h.id)+'">'+esc(h.name)+" · "+esc(h.id)+'</option>').join("");
  const input=(name,title,autocomplete)=>'<label>'+title+'<input type="password" required name="'+name+'" autocomplete="'+autocomplete+'"></label>';
- const access='<label>角色<select name="Role">'+roleOptions+'</select></label>'+
+ const extra=(data.accountGrants||[]).filter(g=>op==="access"&&g.name===id);
+ const grants=Object.keys(roles).map(r=>{
+  const saved=extra.find(g=>g.role===r);
+  const options=["admin","auditor"].includes(r)?"":sources;
+  return `<label data-grant="${r}">${esc(roles[r])}<select name="Grant_${r}"><option value="">不授权</option>${options}<option value="*">全部来源（含未来新增）</option>${saved&&saved.scope!=="*"&&!(data.hosts||[]).some(h=>h.id===saved.scope&&h.probe!=="来源配置变更")?'<option value="'+esc(saved.scope)+'">已失效 · '+esc(saved.scope)+'</option>':""}</select></label>`;
+ }).join("");
+ const access='<label>默认角色<select name="Role">'+roleOptions+'</select></label>'+
   '<label>来源范围<select name="Scope" required><option value="">请选择来源</option>'+sources+'<option value="*">全部来源（含未来新增）</option></select></label>'+
-  '<p id="permissionHint" class="hint"></p>';
+  '<p id="permissionHint" class="hint"></p><fieldset><legend>附加角色及来源范围</legend>'+grants+'<p class="hint">每次登录仅启用一个角色。选择全部来源会包括将来登记的来源。</p></fieldset>';
  const warning=op==="disable"?"停用将清除登录密码并结束全部会话。重新启用时需要重新授权并设置新密码。":
   create?"请核对账号名和授权范围。":op==="enable"?"请核对该账号原有的恢复目标授权。":"保存后该账号的全部会话将失效，需要重新登录。";
  show(accountLabels[op]+(create?"":" · "+id),'<form id="accountForm">'+
@@ -47,7 +54,13 @@ async function accountCommand(op,id){
  const form=$("#accountForm"),fields=form.elements;
  if(choose){
   const role=fields.namedItem("Role"),scope=fields.namedItem("Scope");
+  for(const g of extra)fields.namedItem("Grant_"+g.role).value=g.scope;
   const update=()=>{
+   for(const r of Object.keys(roles)){
+    const grant=fields.namedItem("Grant_"+r);
+    grant.disabled=r===role.value;
+    grant.closest("label").hidden=grant.disabled;
+   }
    const global=["admin","auditor"].includes(role.value);
    scope.disabled=global;scope.value=global?"*":"";
    $("#permissionHint").textContent={
@@ -66,7 +79,15 @@ async function accountCommand(op,id){
   const body=Object.fromEntries(new FormData(form));
   if(!create)body.Name=id;
   if(!self&&!create)body.Revision=target.revision;
-  if(choose)body.Scope=fields.namedItem("Scope").value;
+  if(choose){
+   body.Scope=fields.namedItem("Scope").value;
+   body.Additional=[];
+   for(const r of Object.keys(roles)){
+    const name="Grant_"+r;
+    if(body[name]&&r!==body.Role)body.Additional.push({Role:r,Scope:body[name]});
+    delete body[name];
+   }
+  }
   if(password&&body.Password!==body.Repeat){$("#dialogError").textContent="两次新密码不一致";return}
   delete body.Repeat;
   const submit=form.querySelector("button");
