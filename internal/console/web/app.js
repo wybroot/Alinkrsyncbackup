@@ -57,6 +57,28 @@ const table=(title,heads,rows,empty="暂无记录")=>`<article class="panel"><di
  `<div class="empty">${empty}</div>`}</article>`;
 let data,page="home",timer,notice,logID="",generation=0,runWatch=null;
 let historyQuery="",historyCursors=[""],focusList="";
+let copyState="",copyCursors=[""];
+const copyRanges={"":"优先关注",all:"全部历史",failed:"复制或复核失败",warning:"读回告警",pending:"待完成",verified:"已核验"};
+function resetCopyHistory(state=""){
+ copyState=state;copyCursors=[""];
+}
+function copyFocus(){
+ return (focusList.startsWith("one:")?focusList.slice(4):"").split(":");
+}
+function copyRangeButtons(){
+ const items=Object.entries(copyRanges).map(([key,label])=>key===copyState?"<b>"+label+"</b>":button("copy-range",label,key));
+ return '<div class="pager">'+items.join(" ")+"</div>";
+}
+function copyPager(count){
+ if(!copyState)return '<p class="hint">运行中、读回告警和失败记录优先显示，最多 200 条。选择「全部历史」可翻页。</p>';
+ return '<div class="pager">'+(copyCursors.length>1?button("copy-prev","上一页"):"")+" 第 "+copyCursors.length+" 页 · 本页 "+count+" 条 "+(data.nextCopy?button("copy-next","下一页"):"")+"</div>";
+}
+async function copyHistoryCommand(op,id){
+ if(op==="copy-range")resetCopyHistory(id);
+ if(op==="copy-prev"&&copyCursors.length>1)copyCursors.pop();
+ if(op==="copy-next"&&data.nextCopy)copyCursors.push(data.nextCopy);
+ await refreshHistory();
+}
 let eventQuery="",eventCursors=[""];
 let runQuery="",runCursors=[""];
 let auditQuery="",auditCursors=[""];
@@ -149,7 +171,14 @@ function historyPath(){
   const params=new URLSearchParams(incidentQuery);params.set("incidents","1");params.set("before",incidentCursors.at(-1));return "dashboard?"+params;
  }
  if(page==="home"||page==="risks")return "dashboard?health=1";
- if(page==="copies"&&focusList.startsWith("one:"))return "dashboard?copyJob="+encodeURIComponent(focusList.slice(4));
+ if(page==="copies"){
+  const [job,target]=copyFocus(),q=new URLSearchParams();
+  if(job)q.set("copyJob",job);
+  if(target)q.set("copyTarget",target);
+  if(copyState)q.set("copyState",copyState);
+  if(copyCursors.at(-1))q.set("copyBefore",copyCursors.at(-1));
+  return q.toString()?"dashboard?"+q:"dashboard";
+ }
  if(page==="reports")return "dashboard?reports=1"+(reportQuery?"&"+reportQuery:"");
  if(page==="inspections")return "dashboard?inspections=1"+(inspectionJob?"&job="+encodeURIComponent(inspectionJob):"");
  if(page==="drills")return "dashboard?drills=1";
@@ -216,7 +245,7 @@ function signedOut(){
  taskCalendarView=null;taskCalendarRequest++;
  diagnosticFilter="";diagnosticCursors=[];
  incidentQuery="";incidentCursors=[""];
- riskFilter=riskLevel="";riskPage=0;
+ riskFilter=riskLevel="";riskPage=0;resetCopyHistory();
  runQuery="";runCursors=[""];
  eventQuery="";eventCursors=[""];
  hostGroupFilter="";auditQuery="";auditCursors=[""];
@@ -260,9 +289,9 @@ function render(){
  const {me,hosts=[],jobs,runs=[],versions,available=[]}=data;
  const admin=me.Role==="admin",write=admin||me.Role==="operator";
  const restore=me.Role==="restorer"||(admin&&data.destinations?.length>0);
- const single=focusList.startsWith("one:")?focusList.slice(4):"";
+ const [single,copyTarget]=copyFocus();
  const {targets=[]}=data;
- const selected=r=>!single||r.job===single;
+ const selected=r=>!single||(r.job===single&&(!copyTarget||r.target===copyTarget));
  const copies=(data.copies||[]).filter(selected),replicas=(data.replicas||[]).filter(selected);
  const nav=Object.keys(pages).filter(k=>(!data.poolOnly||k!=="pool")&&(admin||!["notices","incidents","settings","connections","templates"].includes(k))&&(write||!["hosts","operations","diagnostics","events"].includes(k))&&(me.Role!=="restorer"||!["risks","runs","copies","drills","inspections","reports"].includes(k)));
  if(!nav.includes(page))page="home";
@@ -334,17 +363,17 @@ function render(){
    esc(r.name)+" → "+esc(r.target),(r.enabled==="0"?"已暂停":r.cron?esc(r.cron)+"<small>"+esc(r.zone)+"</small>":"主版本发布后")+(r.recheck==="1"?"<small>每 "+esc(r.days||30)+" 天复核</small>":""),
    when(jobs.find(j=>j.id===r.job)?.latest),when(r.latest)+replicaHealth(r),replicaPending(r),replicaUsage(r),
    ...(admin?[(r.enabled==="1"?button("pause","暂停",r.id):button("resume","恢复",r.id))+button("backfill-open","历史覆盖与补复制",r.id)+button("replica-freshness","副本时效",r.id)+(r.gap?button("replica-catch-up","补复制最新版本",r.id):"")+button("replica-retention","保留与预警",r.id)+button("cleanup-list","安全清理",r.id)]:[])
-  ]),focusList==="replica-alert"?"当前没有时效与一致性异常":"先在「存储池」测试目标，再从「备份任务」创建副本。")+
-  table("同一版本的复制记录",["任务 / 目标","数据时间 / 源版本","状态","阶段 / 尝试次数","上次读回通过",...(write?["操作"]:[])],copies.map(c=>[
+  ]),focusList==="replica-alert"?"当前没有时效与一致性异常":single?"未找到对应的复制任务":"先在「存储池」测试目标，再从「备份任务」创建副本。")+
+  copyRangeButtons()+table("复制记录 · "+copyRanges[copyState],["任务 / 目标","数据时间 / 源版本","状态","阶段 / 尝试次数","上次读回通过",...(write?["操作"]:[])],copies.map(c=>[
    esc(c.name)+"<small>"+esc(c.target)+"</small>",when(c.dataTime)+"<small>"+esc(c.origin)+"</small><small>副本 #"+esc(c.id)+"</small>",(c.warningSince&&c.state==="succeeded"?"":badge(c.state))+readbackWarning(c.warningSince),
    progress(c)+"<small>"+esc(c.attempts)+" 次</small>"+button("copy-detail","复制详情",c.id),when(c.checked),
    ...(write?[(c.state==="succeeded"?button("recheck","复核副本",c.id):["waiting","failed"].includes(c.state)?button("retry",c.state==="failed"?(Number(c.checked)?"重试复核":"重试原版本"):"立即复制",c.id):"")+(admin&&["waiting","queued","failed"].includes(c.state)?button("abandon","放弃",c.id):"")]:[])
-  ]));break;
+  ]),"没有符合条件的复制记录")+copyPager(copies.length);break;
  case "pool":html=table("本机存储池",["仓库标识","可用空间","发布检查"],[[esc(data.repo),size(data.free),"签名清单 · 全量读回校验"]])+capacityTable(data.capacity,data.primaryCapacity)+
   (admin?primaryTable(data)+targetTable(targets):"");break;
  case "audit":html=auditTable();break;
  }
- if(single&&["jobs","copies","drills"].includes(page))html='<div class="title"><b>当前任务 · '+esc(jobs.find(j=>j.id===single)?.name||"无权查看")+'</b><div>'+button("page","显示全部",page)+" "+button("page","返回风险中心","risks")+"</div></div>"+html;
+ if(single&&["jobs","copies","drills"].includes(page))html='<div class="title"><b>当前任务 · '+esc(jobs.find(j=>j.id===single)?.name||"无权查看")+(copyTarget?" → "+esc(copyTarget):"")+'</b><div>'+(copyTarget?button("risk-copy","查看同任务全部目标",single)+" ":"")+button("page","显示全部",page)+" "+button("page","返回风险中心","risks")+"</div></div>"+html;
  if($("#body").innerHTML!==html)$("#body").innerHTML=html;
  if(page==="hosts"&&$("#hostFilter"))$("#hostFilter").onchange=e=>{hostGroupFilter=e.target.value;render()};
  if(page==="reports"&&data.report)bindReportForm();
@@ -562,7 +591,7 @@ function replicaEditor(id){
   const submit=e.target.querySelector("button");submit.disabled=true;
   const body=Object.fromEntries(new FormData(e.target));body.Recheck=body.Recheck==="yes";
   body.Token=targets.find(t=>t.id===body.Target).pool;
-  try{await api("jobs/"+id+"/replicas","POST",body);dialog.close();page="copies";await refresh()}
+  try{await api("jobs/"+id+"/replicas","POST",body);dialog.close();page="copies";focusList="";resetCopyHistory();await refresh()}
   catch(err){$("#dialogError").textContent=err.message}finally{submit.disabled=false}
  };
 }
@@ -660,6 +689,7 @@ document.addEventListener("click",async e=>{
   if(op==="page"||op==="focus"||op==="history"||op==="eventJob"){
    focusList=op==="focus"&&["active","unprotected"].includes(id)?id:"";
    page=op==="history"?"versions":focusList==="active"?"runs":focusList==="unprotected"?"jobs":id;
+   if(page==="copies")resetCopyHistory();
    if(op==="history"){historyQuery=new URLSearchParams({job:id}).toString();historyCursors=[""];$("#filters").replaceChildren()}
    if(op==="eventJob"){page="events";eventQuery=new URLSearchParams({job:id}).toString();eventCursors=[""];$("#filters").replaceChildren()}
    if(page==="runs"&&focusList==="active"){runQuery="status=active";runCursors=[""];$("#filters").replaceChildren()}
@@ -667,6 +697,7 @@ document.addEventListener("click",async e=>{
    else{render();await refresh()}
    return;
   }
+  if(page==="copies"&&["copy-range","copy-prev","copy-next"].includes(op)){await copyHistoryCommand(op,id);return}
   if(page==="audit"&&op.startsWith("audit-")){await auditCommand(op);return}
   if(page==="runs"&&["clearFilters","nextRuns","prevRuns"].includes(op)){
    if(op==="clearFilters"){runQuery="";runCursors=[""];focusList="";$("#filters").replaceChildren();versionFilters()}

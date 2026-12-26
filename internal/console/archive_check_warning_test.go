@@ -3,6 +3,7 @@ package console
 import (
 	"alinkbackup/internal/backup"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,9 +74,16 @@ func TestArchiveCheckWarningLifecycle(t *testing.T) {
 		}
 		out := map[string]any{}
 		admin := session{Name: "boss", Role: "admin", Scope: "*"}
-		must(t, c.copyView(admin, out, job))
+		must(t, c.copyView(admin, out, url.Values{"copyJob": {job}}))
 		if (out["copies"].([]record)[0]["warningSince"] != "") != warn {
 			t.Fatal(out)
+		}
+		for _, state := range []string{"verified", "warning"} {
+			page := map[string]any{}
+			must(t, c.copyView(admin, page, url.Values{"copyJob": {job}, "copyState": {state}}))
+			if (len(page["copies"].([]record)) == 1) != (warn == (state == "warning")) {
+				t.Fatal(state, warn, page["copies"])
+			}
 		}
 		raw, e := c.replicaRetention(admin, replica, action{})
 		must(t, e)

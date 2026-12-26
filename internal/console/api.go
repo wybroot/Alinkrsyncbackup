@@ -446,7 +446,7 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, err.Error())
 	case errors.As(err, &bad):
 		fail(w, 403, bad.Error())
-	case errors.Is(err, errAuditFilter), errors.Is(err, errDiagnosticID), errors.Is(err, errIncidentFilter), errors.Is(err, errReportFilter), errors.Is(err, errPlan), errors.Is(err, errFilter), errors.Is(err, errLogFilter), errors.Is(err, errDrillPlan):
+	case errors.Is(err, errCopyFilter), errors.Is(err, errAuditFilter), errors.Is(err, errDiagnosticID), errors.Is(err, errIncidentFilter), errors.Is(err, errReportFilter), errors.Is(err, errPlan), errors.Is(err, errFilter), errors.Is(err, errLogFilter), errors.Is(err, errDrillPlan):
 		fail(w, 400, err.Error())
 	case errors.Is(err, backup.ErrPolicy):
 		fail(w, 409, err.Error())
@@ -821,7 +821,7 @@ func (c *Console) dashboard(r *http.Request, s session, q url.Values) (map[strin
 		result["audit"], _, err = c.auditPage(s, nil, 100)
 	}
 	if err == nil && s.Role != "restorer" {
-		err = c.copyView(s, result, q.Get("copyJob"))
+		err = c.copyView(s, result, q)
 	}
 	if err == nil {
 		err = c.deliveryView(s, result)

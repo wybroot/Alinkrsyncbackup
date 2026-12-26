@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -296,7 +297,9 @@ func (c *Console) copyAction(s session, id, op string, in action) error {
 	return audit(c.db, s.Name, msg, rows[0][2])
 }
 
-func (c *Console) copyView(s session, out map[string]any, job string) error {
+var errCopyFilter = errors.New("复制记录范围或分页参数无效")
+
+func (c *Console) copyView(s session, out map[string]any, q url.Values) error {
 	if s.Role == "admin" {
 		targets := []record{}
 		for id, t := range c.targets {
@@ -340,11 +343,63 @@ func (c *Console) copyView(s session, out map[string]any, job string) error {
 		return err
 	}
 	out["replicas"] = plans
-	out["copies"], err = c.records("id job name target origin dataTime digest bytes state phase attempts checked warningSince",
-		`SELECT c.id,p.id,p.name,r.target,c.origin,c.data_time,c.digest,c.bytes,c.state,c.phase,c.attempts,c.checked,(SELECT opened FROM readback_warnings WHERE copy=c.id) AS warning_since
+	job, target := q.Get("copyJob"), q.Get("copyTarget")
+	query := `SELECT c.id,p.id,p.name,r.target,c.origin,c.data_time,c.digest,c.bytes,c.state,c.phase,c.attempts,c.checked,w.opened AS warning_since
  FROM copies c JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
- WHERE `+jobScopeSQL+` AND (?='' OR p.id=?) ORDER BY c.state='running' DESC,warning_since IS NOT NULL DESC,c.state='failed' DESC,c.id DESC LIMIT 200`, s.Scope, job, job)
-	return err
+ LEFT JOIN readback_warnings w ON w.copy=c.id
+ WHERE ` + jobScopeSQL
+	args := []string{s.Scope}
+	if job != "" {
+		query += " AND p.id=?"
+		args = append(args, job)
+	}
+	if target != "" {
+		query += " AND r.target=?"
+		args = append(args, target)
+	}
+	// The live summary prioritizes active and unhealthy copies. History uses
+	// immutable copy IDs so retries cannot move rows across the cursor.
+	before := q.Get("copyBefore")
+	state := q.Get("copyState")
+	switch state {
+	case "":
+		if before != "" {
+			return errCopyFilter
+		}
+		query += " ORDER BY c.state='running' DESC,warning_since IS NOT NULL DESC,c.state='failed' DESC,c.id DESC LIMIT 200"
+	case "all":
+	case "failed":
+		query += " AND c.state='failed'"
+	case "warning":
+		query += " AND w.copy IS NOT NULL"
+	case "pending":
+		query += " AND c.state IN ('waiting','queued','running')"
+	case "verified":
+		query += " AND c.state='succeeded' AND c.checked>0 AND w.copy IS NULL"
+	default:
+		return errCopyFilter
+	}
+	if state != "" {
+		if before != "" {
+			cursor, e := backfillCursor(before)
+			if e != nil {
+				return errCopyFilter
+			}
+			query += " AND c.id<?"
+			args = append(args, cursor)
+		}
+		query += " ORDER BY c.id DESC LIMIT 101"
+	}
+	rows, err := c.records("id job name target origin dataTime digest bytes state phase attempts checked warningSince", query, args...)
+	if err != nil {
+		return err
+	}
+	if state != "" && len(rows) > 100 {
+		rows = rows[:100]
+		out["nextCopy"] = rows[99]["id"]
+	}
+	out["copies"] = rows
+	return nil
 }
 
 func (c *Console) releaseCopies(at time.Time) error {

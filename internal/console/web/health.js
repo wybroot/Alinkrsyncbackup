@@ -9,7 +9,7 @@ function riskAction(r){
  if(r.area==="delivery")return button("page","查看通知","notices");
  if(r.area==="storage"&&!r.location)return button("page","查看容量","pool");
  if(r.area==="drill")return button("risk-drill","查看演练",r.job);
- if(r.area==="replica"||r.area==="storage")return button("risk-copy","查看副本",r.job);
+ if(r.area==="replica"||r.area==="storage")return button("risk-copy","查看副本",r.location?r.job+":"+r.location:r.job);
  if(!data.jobs.some(j=>j.id===r.job))return data.me.Role==="admin"?button("page","查看告警","notices"):"联系管理员";
  return button("risk-job","查看任务",r.job);
 }
@@ -59,6 +59,7 @@ async function riskCommand(op,id){
   riskFilter=id;riskLevel="";riskPage=0;focusList="";page="risks";
   render();await refresh();return;
  }
+ if(op==="risk-copy")resetCopyHistory();
  focusList="one:"+id;
  page={"risk-job":"jobs","risk-copy":"copies","risk-drill":"drills"}[op];
  render();await refresh();

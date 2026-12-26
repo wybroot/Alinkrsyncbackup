@@ -707,6 +707,29 @@ test("risk center filters, paginates and keeps task drill-down scoped",async()=>
  assert.doesNotMatch(html(),/elsewhere/);
  assert.match(html(),/立即演练/);
 });
+test("copy risk links scope the plan and history to one target, including pagination",async()=>{
+ const {run,html}=consoleUI();
+ run(`refresh=async()=>{render()};data.replicas=["vault","mirror"].map(target=>({job:"first",target,enabled:"1"}));
+ data.copies=data.replicas.map((r,i)=>({...r,id:String(i+1),state:"failed"}));data.nextCopy="123"`);
+ for(const area of ["replica","storage"])assert.match(run(`riskAction({area:"${area}",job:"first",location:"vault"})`),/data-id="first:vault"/);
+ await run('riskCommand("risk-copy","first:vault")');
+ assert.equal(run("historyPath()"),"dashboard?copyJob=first&copyTarget=vault");
+ assert.match(html(),/查看同任务全部目标/);
+ assert.doesNotMatch(html(),/mirror/);
+ await run('copyHistoryCommand("copy-range","failed")');
+ assert.match(html(),/第 1 页/);
+ await run('copyHistoryCommand("copy-next")');
+ assert.equal(run("historyPath()"),"dashboard?copyJob=first&copyTarget=vault&copyState=failed&copyBefore=123");
+ assert.match(html(),/上一页/);
+ await run('copyHistoryCommand("copy-prev")');
+ assert.doesNotMatch(run("historyPath()"),/copyBefore/);
+ await run('copyHistoryCommand("copy-next");copyHistoryCommand("copy-range","all")');
+ assert.equal(run("historyPath()"),"dashboard?copyJob=first&copyTarget=vault&copyState=all");
+ await run('riskCommand("risk-copy","first")');
+ assert.equal(run("historyPath()"),"dashboard?copyJob=first");
+ assert.match(html(),/mirror/);
+ assert.doesNotMatch(html(),/查看同任务全部目标/);
+});
 test("risk center visibility respects roles and unavailable data",()=>{
  const {run,html,nav}=consoleUI();
  run('data.me.Role="operator";page="home";render()');

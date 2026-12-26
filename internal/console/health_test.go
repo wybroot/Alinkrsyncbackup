@@ -83,6 +83,63 @@ func TestHealthScopeAndCounts(t *testing.T) {
 	}
 }
 
+func TestCopyTargetAndHistory(t *testing.T) {
+	f, a, job, _ := replicaSetup(t)
+	db := f.c.db
+	rep := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	must(t, db.Exec(`INSERT INTO replicas(id,job,target,pool,config) VALUES('r2',?,'mirror','second-pool','config')`, job))
+	insert := func(rep, origin string) error {
+		return db.Exec(`INSERT INTO copies(replica,origin,state,bytes,digest,data_time) VALUES(?,?,'failed',1,'digest','2026-01-01T00:00:00Z')`, rep, origin)
+	}
+	must(t, insert("r2", "oldest"))
+	must(t, db.Transaction(func() error {
+		for i := range 205 {
+			if err := insert(rep, stamp(int64(i))); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	read := func(who *client, query string, n int) string {
+		t.Helper()
+		var page struct {
+			Copies   []record
+			NextCopy string
+		}
+		must(t, json.Unmarshal([]byte(who.call(t, "GET", "dashboard?copyJob="+job+"&"+query, "", 200)), &page))
+		if len(page.Copies) != n {
+			t.Fatalf("%s got %d copies, want %d", query, len(page.Copies), n)
+		}
+		for _, r := range page.Copies {
+			if !strings.Contains(query, "copyTarget="+r["target"]) || r["job"] != job {
+				t.Fatal(r)
+			}
+		}
+		return page.NextCopy
+	}
+	read(a, "copyTarget=mirror", 1)
+	read(a, "copyTarget=unknown", 0)
+	read(f.login(t, "outsider", "operator", "db"), "copyTarget=mirror&copyState=all", 0)
+	op := f.login(t, "reader", "operator", "job:"+job)
+	const filter = "copyTarget=vault&copyState=failed"
+	before := read(op, filter, 100)
+	if before != "107" {
+		t.Fatal(before)
+	}
+	must(t, insert(rep, "new"))
+	must(t, db.Exec("UPDATE copies SET state='queued' WHERE id=?", before))
+	before = read(op, filter+"&copyBefore="+before, 100)
+	if before != "7" || read(op, filter+"&copyBefore="+before, 5) != "" {
+		t.Fatal(before)
+	}
+	read(op, "copyTarget=vault&copyState=pending", 1)
+	read(op, "copyTarget=vault&copyState=verified", 0)
+	read(op, "copyTarget=vault&copyState=all&copyBefore=102", 100)
+	for _, bad := range []string{"copyState=other", "copyBefore=1", "copyState=failed&copyBefore=-1", "copyState=all&copyBefore=02"} {
+		a.call(t, "GET", "dashboard?"+bad, "", 400)
+	}
+}
+
 func TestHealthDrillsAndStorage(t *testing.T) {
 	f, a, job, _ := replicaSetup(t)
 	c := f.c
