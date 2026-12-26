@@ -135,6 +135,7 @@ func readCopy(file, keyPath string) (controlCopy, error) {
 }
 
 type RecoveryImpact struct {
+	DrillSchedules, DrillRuns, Inspections                         int
 	BackupSchedules, BackupRuns, ReplicaSchedules, ReplicaCleanups int
 	ArchiveChecks, ReplicaRestores, RestoreReviews, Deliveries     int
 	Notices, ConnectionSchedules, Accounts, AdditionalGrants       int
@@ -301,6 +302,11 @@ func (s *Store) interruptRecoveredWork(impact *RecoveryImpact) error {
 		table, condition string
 		count            *int
 	}{
+		{"drill_plans", "days>0", &impact.DrillSchedules},
+		{"replica_drill_plans", "days>0", &impact.DrillSchedules},
+		{"drills", "state IN ('queued','running')", &impact.DrillRuns},
+		{"replica_drills", "state IN ('queued','running')", &impact.DrillRuns},
+		{"inspections", "state IN ('queued','running','canceling')", &impact.Inspections},
 		{"plans", "due>0", &impact.BackupSchedules},
 		{"queue", "state IN ('queued','running','canceling')", &impact.BackupRuns},
 		{"replicas", "enabled=1", &impact.ReplicaSchedules},

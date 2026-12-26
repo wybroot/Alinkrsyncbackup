@@ -78,6 +78,11 @@ func TestDailyRestoreSuspendsWebOperations(t *testing.T) {
 		must(t, f.c.db.Exec("INSERT INTO replica_cleanup(copy,ticket,state,due,manifest) SELECT id,origin,origin,unixepoch()-1,'old' FROM copies WHERE origin=?", state))
 	}
 	for _, q := range []string{
+		`INSERT INTO drill_plans SELECT id,30,10,100,1 FROM plans`,
+		`INSERT INTO replica_drill_plans VALUES('rep',30,10,100,1)`,
+		`INSERT INTO drills(id,job,actor,created,samples,mib,state,phase) SELECT 'primary',id,'boss',1,10,100,'running','' FROM plans`,
+		`INSERT INTO replica_drills(id,replica,actor,created,samples,mib,state,phase) VALUES('replica','rep','boss',1,10,100,'queued','')`,
+		`INSERT INTO inspections(id,job,origin,replica,target,digest,bytes,reason,started) SELECT 'pending',id,'old','','','digest',1,'test',1 FROM plans`,
 		`INSERT INTO account_grants VALUES('boss','restorer','web')`,
 		`INSERT INTO diagnostic_policy VALUES(1,'old','{"LocalMinutes":35,"ConnectionMinutes":20,"Failures":2,"KeepDays":7}',1)`,
 		`INSERT INTO diagnostic_groups VALUES('week','old','工作日',30,1,0,0)`,
@@ -113,7 +118,7 @@ func TestDailyRestoreSuspendsWebOperations(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "new")
 	preview, err := backup.RecoverNode(t.Context(), dest, "", archive, key, "", true)
 	must(t, err)
-	want := backup.RecoveryImpact{BackupSchedules: 1, BackupRuns: 1, ReplicaSchedules: 1, ReplicaCleanups: 2, ArchiveChecks: 1, ReplicaRestores: 1, RestoreReviews: 1, Deliveries: 1, Notices: 1, ConnectionSchedules: 2, Accounts: 1, AdditionalGrants: 1}
+	want := backup.RecoveryImpact{DrillSchedules: 2, DrillRuns: 2, Inspections: 1, BackupSchedules: 1, BackupRuns: 1, ReplicaSchedules: 1, ReplicaCleanups: 2, ArchiveChecks: 1, ReplicaRestores: 1, RestoreReviews: 1, Deliveries: 1, Notices: 1, ConnectionSchedules: 2, Accounts: 1, AdditionalGrants: 1}
 	if preview.Impact != want {
 		t.Fatalf("preview %+v want %+v", preview.Impact, want)
 	}
@@ -128,14 +133,14 @@ func TestDailyRestoreSuspendsWebOperations(t *testing.T) {
 	db, err := catalog.Open(filepath.Join(dest, "catalog.db"), false)
 	must(t, err)
 	defer db.Close()
-	for _, q := range []string{"SELECT 1 FROM replica_cleanup WHERE state IN ('waiting','deleting')", "SELECT 1 FROM copies WHERE state='retiring'", "SELECT 1 FROM plans WHERE due>0", "SELECT 1 FROM queue WHERE state='queued'", "SELECT 1 FROM accounts WHERE role!='disabled' OR scope!='' OR salt!='' OR hash!='' OR revision=''", "SELECT 1 FROM account_grants", "SELECT 1 FROM protection WHERE locked=0 OR expires!=0"} {
+	for _, q := range []string{"SELECT 1 FROM drill_plans WHERE days>0 OR due>0", "SELECT 1 FROM replica_drill_plans WHERE days>0 OR due>0", "SELECT 1 FROM replica_cleanup WHERE state IN ('waiting','deleting')", "SELECT 1 FROM copies WHERE state='retiring'", "SELECT 1 FROM plans WHERE due>0", "SELECT 1 FROM queue WHERE state='queued'", "SELECT 1 FROM accounts WHERE role!='disabled' OR scope!='' OR salt!='' OR hash!='' OR revision=''", "SELECT 1 FROM account_grants", "SELECT 1 FROM protection WHERE locked=0 OR expires!=0"} {
 		rows, err := db.Query(q)
 		must(t, err)
 		if len(rows) > 0 {
 			t.Fatal(q)
 		}
 	}
-	for _, table := range []string{"archive_checks", "replica_restores", "restore_reviews", "copy_attempts", "notice_attempts", "deliveries"} {
+	for _, table := range []string{"drills", "replica_drills", "inspections", "archive_checks", "replica_restores", "restore_reviews", "copy_attempts", "notice_attempts", "deliveries"} {
 		rows, e := db.Query("SELECT state FROM " + table)
 		must(t, e)
 		if len(rows) != 1 || rows[0][0] != "interrupted" {
