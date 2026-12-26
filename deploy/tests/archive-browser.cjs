@@ -510,6 +510,27 @@ async function main() {
     assert.ok((await page.locator("#applyRestore").textContent()).includes(versions[0]));
     assert.equal(await page.locator("#applyRestore li").textContent(),"不选");
     await page.keyboard.press("Escape");
+    // Fail a run without changing the two published versions.
+    fs.renameSync(src,file("source-held"));
+    fs.mkdirSync(src,{mode:0o700});
+    const failedRun=await request(base+"/runs",{});
+    await waitUntil(async()=>(await request("runs/"+failedRun.id)).run.state==="failed","failed run");
+    fs.rmdirSync(src);
+    fs.renameSync(file("source-held"),src);
+    await page.locator('nav [data-id="runs"]').click();
+    await page.locator('[data-do="clearFilters"]').click();
+    const failedDetail=page.locator('[data-do="run-detail"][data-id="'+failedRun.id+'"]');
+    await failedDetail.click();
+    await page.locator('[data-do="run-version"][data-id="'+current+'"]').click();
+    await page.locator('[data-do="restore"][data-id="'+current+'"]').waitFor();
+    assert.equal(await page.locator('#historyForm [name="q"]').inputValue(),current);
+    await page.locator('nav [data-id="runs"]').click();
+    await failedDetail.click();
+    await page.locator('[data-do="run-again"]').click();
+    await page.waitForFunction(previous=>runWatch?.id&&runWatch.id!==previous,failedRun.id);
+    const rerun=await page.evaluate(()=>runWatch.id);
+    await waitUntil(async()=>(await request("runs/"+rerun)).run.state==="succeeded","manual rerun");
+    await page.keyboard.press("Escape");
     await page.locator('nav [data-id="accounts"]').click();
     await action("account-create").click();
     const account = page.locator("#accountForm");
@@ -592,7 +613,7 @@ async function main() {
     assert.equal(await team.evaluate(()=>data.me.Scope),opGrant);
     await team.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, stageTimeline:true, copyDetail:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json","zip"], auditCanceled:true, hostGrouping: true, grantRevoked: true, lostGrantResponse:true, operatorJob:true, restrictedPrimary:true, staleLoginResponse:true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
+    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, failedVersionLink:true, manualRerun:true, stageTimeline:true, copyDetail:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json","zip"], auditCanceled:true, hostGrouping: true, grantRevoked: true, lostGrantResponse:true, operatorJob:true, restrictedPrimary:true, staleLoginResponse:true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
       exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", directoryReviews: dirs.Counts, fileLocations: trace.Items.length, fileCheck: trace.Items[0].check, nextBatchFiles: 3, pending: complete.Pending,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,

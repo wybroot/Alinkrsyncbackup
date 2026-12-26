@@ -1309,3 +1309,15 @@ test("run timeline lists recorded stages and the available version after failure
  assert.match(run('runDetailHTML(report)'),/当前未找到可用/);
  assert.doesNotMatch(run('runDetailHTML(report)'),/执行阶段|run-version/);
 });
+
+test("manual rerun is scoped to writable active plans without pending retries",()=>{
+ const {run}=consoleUI();
+ run(`globalThis.report={run:{id:"failure",job:"first",state:"failed"},attempts:[]}`);
+ const has=()=>run('runDetailHTML(report).includes("run-again")');
+ assert.ok(has());
+ run('data.me.Role="auditor"');assert.ok(!has());
+ run('data.me.Role="operator";report.attempts=[{state:"queued"}]');assert.ok(!has());
+ run('report.attempts=[];data.flows=[{job:"first",before:"restricted"}]');assert.ok(!has());
+ run('data.flows=[];data.jobs[0].archived="1"');assert.ok(!has());
+ run('data.jobs[0].archived="0"');assert.ok(has());
+});

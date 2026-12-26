@@ -403,11 +403,15 @@ function show(title,html){
 function runDetailHTML({run:r,attempts,stages=[],latest}){
  const elapsed=(a,b)=>a&&b?Math.max(0,Number(b)-Number(a))+" 秒":"—";
  const until=String(Math.floor(Date.now()/1000));
+ const canRetry=["failed","canceled"].includes(r.state)&&["admin","operator"].includes(data.me.Role)&&
+  data.jobs.some(j=>j.id===r.job&&j.archived!=="1")&&!attempts.some(active)&&
+  !data.runs?.some(other=>other.job===r.job&&active(other))&&!data.flows?.some(f=>f.job===r.job&&f.before==="restricted");
  return "<h3>"+esc(r.name)+" · "+badge(r.state)+"</h3><p>"+esc(r.id)+" · "+esc(r.actor)+"</p>"+
  table("本次运行",["入队","开始","结束","排队耗时","执行耗时"],[[when(r.created),when(r.started),when(r.ended),
  elapsed(r.created,r.started||r.ended||until),elapsed(r.started,r.ended||until)]])+
  "<p>"+progress(r)+runMetrics(r)+"</p>"+
  (["failed","canceled"].includes(r.state)?'<p class="hint">'+(latest?"当前最近可用版本 · "+when(latest.dataTime)+" "+button("run-version","查看版本 "+esc(latest.id),latest.id):"当前未找到可用的主池版本")+"</p>":"")+
+ (canRetry?button("run-again","按当前计划重新备份",r.job):"")+
  (stages.length?table("执行阶段",["阶段","开始","耗时","最近进度"],stages.map((s,i)=>[
   esc(s.stage),when(s.started),elapsed(s.started,stages[i+1]?.started||r.ended||until),esc(s.detail)
  ])):"")+
@@ -436,6 +440,7 @@ async function updateRunDetail(watch){
   if(runWatch!==watch||!dialog.open||data?.me.CSRF!==watch.session)return;
   if(!watch.copy)watch.job=result.run.job;
   const html=watch.copy?copyDetailHTML(result):runDetailHTML(result);
+  if(watch.submitting)return;
   if(watch.html!==html)$("#detail").innerHTML=html;
   watch.html=html;
   watch.active=result.attempts.some(active)||active(result.copy||result.run);
@@ -731,6 +736,24 @@ document.addEventListener("click",async e=>{
    await api("versions/"+id+"/"+op,"POST",{});
    await refresh();toast(op==="verify"?"已申请读回校验":"已更新保护状态");return;
   }
+  if(op==="run-again"){
+   const watch=runWatch;
+   if(!watch||watch.job!==id||watch.submitting||!confirmFlow(id))return;
+   watch.submitting=true;
+   try{
+    const result=await api("jobs/"+id+"/runs","POST",{});
+    if(runWatch!==watch||!dialog.open||data?.me.CSRF!==watch.session)return;
+    $("#detail").textContent="读取中…";
+    runWatch={id:result.id,session:watch.session,active:true};
+    await updateRunDetail(runWatch);
+   }catch(error){
+    if(runWatch===watch&&dialog.open){
+     if(error.status&&error.status<500&&error.status!==408)watch.submitting=false;
+     $("#dialogError").textContent=watch.submitting?"未确认提交结果，请关闭窗口并核对运行记录。":error.message;
+    }
+   }
+   return;
+  }
   if(op==="run-version"){
    const job=runWatch?.job;
    if(!job)return;
@@ -758,7 +781,7 @@ document.addEventListener("click",async e=>{
  }catch(err){
   if(dialog.open&&(op.startsWith("archive-")||op.startsWith("incident-")||op.startsWith("task-")||op.startsWith("backfill-")))$("#dialogError").textContent=err.message;
   else toast(err.message);
- }finally{btn.disabled=false}
+ }finally{btn.disabled=op==="run-again"&&Boolean(runWatch?.submitting)}
 });
 $("#login").onsubmit=async e=>{
  e.preventDefault();
