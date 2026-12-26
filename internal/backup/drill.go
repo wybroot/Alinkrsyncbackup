@@ -28,7 +28,9 @@ var (
 )
 
 func (s *Store) CleanupDrill(run string) error {
-	if !idPattern.MatchString(run) || s.checkPool() != nil {
+	// All primary drill samples live on the default pool, even when
+	// the source version is on a named primary.
+	if !idPattern.MatchString(run) || s.checkPrimary("") != nil {
 		return ErrDrillCleanup
 	}
 	if os.RemoveAll(filepath.Join(s.Pool, "work", "drill-"+run)) != nil {
@@ -97,6 +99,13 @@ func (s *Store) Drill(ctx context.Context, run, version string, count int, limit
 	}
 	if phase != nil {
 		phase("隔离恢复并读回校验")
+	}
+	// Recheck after reporting progress, before creating the sample.
+	if s.checkPrimary(s.location(version)) != nil {
+		return r, ErrDrillVerify
+	}
+	if s.checkPrimary("") != nil {
+		return r, ErrDrillRestore
 	}
 	started = time.Now()
 	dir := filepath.Join(s.Pool, "work", "drill-"+run)

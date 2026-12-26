@@ -46,3 +46,63 @@ func TestDrillSampleAndDamage(t *testing.T) {
 		t.Fatal(rows)
 	}
 }
+
+func TestDrillPoolIsolation(t *testing.T) {
+	root := t.TempDir()
+	path := func(v string) string { return filepath.Join(root, v) }
+	must(t, Init(path("state"), path("main")))
+	must(t, AddPrimary(path("state"), "cold", path("cold")))
+	s, e := Open(path("state"))
+	must(t, e)
+	defer s.Close()
+	must(t, os.Mkdir(path("src"), 0700))
+	must(t, os.WriteFile(path("src/a"), []byte("data"), 0600))
+	v := save(t, s, path("src"))
+	b, e := s.BackupOptions(t.Context(), "documents", Source{Local: path("src")}, PlanOptions{Primary: "cold"})
+	must(t, e)
+	run := newID()
+	sample := path("main/work/drill-" + run)
+	must(t, os.Rename(path("cold"), path("offline")))
+	result, e := s.Drill(t.Context(), run, v.ID, 1, 4096, nil)
+	must(t, e)
+	if result.Restored != 1 {
+		t.Fatal(result)
+	}
+	if _, e = os.Stat(sample); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("sample left behind", e)
+	}
+	if _, e = s.Drill(t.Context(), run, b.ID, 1, 4096, nil); !errors.Is(e, ErrDrillVerify) {
+		t.Fatal(e)
+	}
+	must(t, os.Rename(path("offline"), path("cold")))
+	_, e = s.Drill(t.Context(), run, b.ID, 1, 4096, func(string) {
+		must(t, os.Rename(path("cold"), path("offline")))
+	})
+	if !errors.Is(e, ErrDrillVerify) {
+		t.Fatal("source disappeared after verification", e)
+	}
+	if _, e = os.Stat(sample); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("sample left behind", e)
+	}
+	must(t, os.Rename(path("offline"), path("cold")))
+	// A replacement directory must be rejected even with a matching marker.
+	_, e = s.Drill(t.Context(), run, v.ID, 1, 4096, func(string) {
+		must(t, os.Rename(path("main"), path("saved")))
+		must(t, os.MkdirAll(path("main/work"), 0700))
+		must(t, os.Mkdir(path("main/snapshots"), 0700))
+		must(t, os.WriteFile(path("main/repository.id"), []byte(s.Repo), 0600))
+	})
+	if e == nil {
+		t.Fatal("replaced pool accepted")
+	}
+	if _, e = os.Stat(sample); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("wrote to replaced pool", e)
+	}
+	must(t, os.Mkdir(sample, 0700))
+	if !errors.Is(s.CleanupDrill(run), ErrDrillCleanup) {
+		t.Fatal("cleaned replacement pool")
+	}
+	if _, e = os.Stat(sample); e != nil {
+		t.Fatal("removed unrelated sample", e)
+	}
+}
