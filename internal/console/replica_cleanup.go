@@ -23,7 +23,7 @@ func (c *Console) cleanupAction(s session, id, op string, in action) error {
 	r := rows[0]
 	label := "撤销副本清理 · " + r[1]
 	if op == "cancel-cleanup" {
-		if r[2] != "waiting" || r[3] != in.Token {
+		if (r[2] != "waiting" && r[2] != "blocked") || r[3] != in.Token {
 			return problem("申请已变化或已进入执行阶段")
 		}
 		e = c.db.Exec("UPDATE replica_cleanup SET state='canceled',detail='管理员已撤销' WHERE copy=?", r[0])

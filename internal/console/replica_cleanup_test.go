@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -76,6 +77,44 @@ func TestReplicaCleanup(t *testing.T) {
 	}
 	must(t, os.Rename(keep+".offline", keep))
 	request()
+	must(t, os.Rename(target.Root, target.Root+".offline"))
+	due()
+	blocked := preview(action{}).Versions[1]
+	if blocked.Cleanup != "blocked" || blocked.Ticket == point.Ticket {
+		t.Fatal(blocked)
+	}
+	must(t, os.Rename(target.Root+".offline", target.Root))
+	if more, e := f.c.cleanupOne(t.Context()); more || e != nil {
+		t.Fatal("unexpected automatic retry", e)
+	}
+	if _, e := os.Stat(filepath.Join(target.Root, old+".commit")); e != nil {
+		t.Fatal(e)
+	}
+	risk := func(who *client) bool {
+		var view struct{ Health healthView }
+		must(t, json.Unmarshal([]byte(who.call(t, "GET", "dashboard?health=1", "", 200)), &view))
+		for _, r := range view.Health.Risks {
+			if r["area"] == "replica" && r["job"] == job && r["location"] == "vault" && strings.Contains(r["message"], "清理已停止") {
+				return true
+			}
+		}
+		return false
+	}
+	if !risk(a) || risk(op) {
+		t.Fatal("unexpected cleanup risk visibility")
+	}
+	cancelBlocked, _ := json.Marshal(action{Origin: old, Token: blocked.Ticket})
+	op.call(t, "POST", path+"cancel-cleanup", string(cancelBlocked), 403)
+	a.call(t, "POST", path+"cancel-cleanup", string(cancel), 403)
+	a.call(t, "POST", path+"cancel-cleanup", string(cancelBlocked), 200)
+	if risk(a) || preview(action{}).Versions[1].Cleanup != "canceled" {
+		t.Fatal("blocked cleanup did not clear")
+	}
+	request()
+	if renewed := preview(action{}).Versions[1]; renewed.Due < now()+86380 || renewed.Ticket == blocked.Ticket {
+		t.Fatal(renewed)
+	}
+	a.call(t, "POST", path+"cancel-cleanup", string(cancelBlocked), 403)
 	// Fail the final accounting transaction after the files have gone.
 	must(t, f.c.db.Exec("CREATE TRIGGER stop_cleanup BEFORE UPDATE OF state ON copies WHEN NEW.state='expired' BEGIN SELECT RAISE(ABORT,'interrupt'); END"))
 	must(t, f.c.db.Exec("UPDATE replica_cleanup SET due=unixepoch()-1"))

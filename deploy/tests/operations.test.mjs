@@ -828,6 +828,10 @@ test("cleanup works on saved local policies with explicit per-version withdrawal
  assert.doesNotMatch(run('cleanupTable({...cleanupView,Driver:"sftp"},true)'),/申请清理/);
  run('cleanupView.Versions[0].Cleanup="waiting"');
  assert.match(run('cleanupTable(cleanupView,false)'),/撤销申请/);
+ run('cleanupView.Versions[0].Cleanup="blocked"');
+ assert.match(run('cleanupTable(cleanupView,true)'),/清理已停止/);
+ assert.match(run('cleanupTable(cleanupView,false)'),/撤销已停止的申请/);
+ assert.doesNotMatch(run('cleanupTable(cleanupView,false)'),/>申请清理</);
  run('cleanupView.Versions[0].Cleanup="deleting"');
  assert.doesNotMatch(run('cleanupTable(cleanupView,true)'),/data-cleanup/);
 });

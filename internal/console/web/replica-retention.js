@@ -61,12 +61,13 @@ function cleanupTable(view,enabled){
  return '<p class="hint">只清理单份副本。申请后至少等待 24 小时，进入删除阶段前可撤销。到期时将读回待清理副本和较新的保留副本。</p>'+
  (!enabled?'<p class="alert">复制任务已暂停，不能申请清理。</p>':"")+
  table("已保存规则下的副本",["版本 / 数据时间","逻辑大小","判定与状态","操作"],view.Versions.map((d,i)=>{
-  const waiting=d.Cleanup==="waiting",running=d.Cleanup==="deleting";
-  const status=waiting?"最早执行 · "+when(d.Due):running?"清理中":"";
+  const waiting=d.Cleanup==="waiting",running=d.Cleanup==="deleting",blocked=d.Cleanup==="blocked";
+  const status=waiting?"最早执行 · "+when(d.Due):running?"清理中":blocked?"清理已停止":"";
   const control=waiting?"撤销申请":enabled&&d.Candidate&&!running?"申请清理":"";
   return [esc(d.Origin)+"<small>"+when(d.DataTime)+"</small>",size(d.Bytes),
    esc(d.Reason)+"<small>"+esc(status)+"</small><small>"+esc(d.Detail)+"</small>",
-   control?'<button type="button" data-cleanup="'+i+'">'+control+'</button>':"—"];
+   (control?'<button type="button" data-cleanup="'+i+'">'+control+'</button>':blocked?"":"—")+
+    (blocked?'<button type="button" data-cleanup="'+i+'" data-cancel="1">撤销已停止的申请</button>':"")];
  }),"尚无副本");
 }
 async function cleanupList(id){
@@ -78,7 +79,7 @@ async function cleanupList(id){
  list.onclick=e=>{
   const button=e.target.closest("[data-cleanup]");
   if(!button)return;
-  const d=view.Versions[Number(button.dataset.cleanup)],cancel=d.Cleanup==="waiting";
+  const d=view.Versions[Number(button.dataset.cleanup)],cancel=d.Cleanup==="waiting"||button.dataset.cancel==="1";
   list.innerHTML='<form id="cleanupConfirm"><p>'+esc(r.name)+" → "+esc(view.Target)+" · "+when(d.DataTime)+"</p><code>"+esc(d.Origin)+"</code>"+
    (cancel?'<p>撤销后保留这份副本。</p>':'<p class="alert">等待期结束且检查通过后，将永久删除上述副本。主池版本不受影响。</p><label>输入完整版本 ID 确认<input name="Name" autocomplete="off" required></label><label>申请原因（写入审计）<input name="Reason" maxlength="75" required></label>')+
    '<button class="primary">'+(cancel?"确认撤销":"确认申请 · 至少等待 24 小时")+'</button></form>';

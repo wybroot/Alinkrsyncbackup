@@ -109,6 +109,17 @@ func (c *Console) health(s session, dashboard map[string]any, at int64) (healthV
 	for _, row := range failed {
 		counts[row["replica"]] = row["count"]
 	}
+	if s.Role == "admin" {
+		stopped, e := c.records("job name target count", `SELECT p.id,p.name,r.target,count(*) FROM replica_cleanup x
+ JOIN copies c ON c.id=x.copy JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
+ WHERE x.state='blocked' AND `+jobScopeSQL+` GROUP BY p.id,r.target`, s.Scope)
+		if e != nil {
+			return h, e
+		}
+		for _, row := range stopped {
+			add("replica", "warning", row["job"], row["name"], row["target"], row["count"]+" 份副本清理已停止，请在安全清理中核对后撤销或重新申请")
+		}
+	}
 	for _, r := range replicas {
 		id, name, target := r["job"], r["name"], r["target"]
 		if n := counts[r["id"]]; n != "" {
