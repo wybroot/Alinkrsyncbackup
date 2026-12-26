@@ -232,5 +232,84 @@ func TestControlReadbackAndRepair(t *testing.T) {
 	check(at.Add(2*time.Hour+time.Minute), 0)
 	must(t, os.Rename(path, path+".old"))
 	check(at.Add(3*time.Hour), 0)
-	must(t, c.store.VerifyControl(path, key))
+	must(t, c.store.VerifyControl(path, key, ""))
+}
+
+func TestControlPublicationIdentity(t *testing.T) {
+	f := setup(t)
+	c := f.c
+	dir := t.TempDir()
+	key := filepath.Join(t.TempDir(), "key")
+	secret := make([]byte, 32)
+	rand.Read(secret)
+	must(t, os.WriteFile(key, secret, 0600))
+	must(t, c.ConfigureControl(dir, key, f.path))
+	at := time.Date(2026, 12, 1, 23, 55, 0, 0, time.UTC)
+	name := func(at time.Time) string {
+		return filepath.Join(dir, "control-"+c.store.Repo+"-"+at.UTC().Format(time.DateOnly)+".alink")
+	}
+	read := func(path string) []byte { t.Helper(); b, e := os.ReadFile(path); must(t, e); return b }
+	check := func(failed bool) {
+		t.Helper()
+		must(t, c.daily(at))
+		rows, e := c.db.Query("SELECT message FROM alarms WHERE job='@system' AND kind='control'")
+		must(t, e)
+		if (len(rows) > 0) != failed {
+			t.Fatalf("at %s expected alarm %v got %v", at, failed, rows)
+		}
+		at = at.Add(time.Minute)
+	}
+	check(false)
+	yesterday := read(name(at))
+	at = at.Add(10 * time.Minute)
+	path := name(at)
+	check(false)
+	initial := read(path)
+	// A valid file with the same key and repository must match this publication.
+	must(t, os.WriteFile(path, yesterday, 0600))
+	must(t, c.store.VerifyControl(path, key, ""))
+	check(true)
+	must(t, os.WriteFile(path, initial, 0600))
+	check(false)
+	must(t, os.Rename(path, path+".old"))
+	check(false)
+	current := read(path)
+	must(t, os.WriteFile(path, initial, 0600))
+	check(true)
+	must(t, os.WriteFile(path, current, 0600))
+	check(false)
+	// Simulate restarting with a different key, then fixing the key file.
+	must(t, c.ConfigureControl(dir, key, f.path))
+	must(t, os.WriteFile(key, make([]byte, 32), 0600))
+	check(true)
+	must(t, os.WriteFile(key, secret, 0600))
+	check(false)
+	must(t, os.Truncate(path, 0))
+	check(true)
+	if b := read(path); len(b) != 0 {
+		t.Fatal("empty file overwritten")
+	}
+	must(t, os.Remove(path))
+	must(t, os.Symlink(path+".old", path))
+	check(true)
+	if _, e := os.Readlink(path); e != nil {
+		t.Fatal(e)
+	}
+	must(t, os.Remove(path))
+	must(t, os.WriteFile(path, current, 0600))
+	check(false)
+
+	// Before publication fingerprints were introduced, only the worker's
+	// completion record was available. Never learn a digest from disk.
+	must(t, c.db.Exec("DELETE FROM control_publications"))
+	must(t, c.ConfigureControl(dir, key, f.path))
+	check(false)
+	rows, e := c.db.Query("SELECT name FROM control_publications")
+	must(t, e)
+	if len(rows) != 0 {
+		t.Fatal(rows)
+	}
+	at = at.Add(24 * time.Hour)
+	must(t, os.WriteFile(name(at), current, 0600))
+	check(true)
 }

@@ -39,17 +39,18 @@ func (c *Console) daily(at time.Time) error {
 	name := "control-" + c.store.Repo + "-" + date + ".alink"
 	path := filepath.Join(c.control.dir, name)
 	c.mu.Lock()
-	rows, err := c.db.Query("SELECT 1 FROM activity WHERE actor='@worker' AND action='控制备份完成' AND target=? LIMIT 1", name)
+	rows, err := c.db.Query("SELECT d.digest FROM activity a LEFT JOIN control_publications d ON d.name=a.target WHERE a.actor='@worker' AND a.action='控制备份完成' AND a.target=? LIMIT 1", name)
 	c.mu.Unlock()
 	if err != nil {
 		return err
 	}
+	var published string
 	info, statErr := os.Lstat(path)
 	action, message := "控制备份完成", ""
 	switch {
 	case os.IsNotExist(statErr):
 		c.control.checked = ""
-		if err = c.store.SaveControl(path, c.control.key, c.control.sources); err != nil {
+		if published, err = c.store.PublishControl(path, c.control.key, c.control.sources); err != nil {
 			log.Print("控制备份失败 ", err)
 			action, message = "控制备份失败", "控制备份失败，请检查目录、剩余空间和密钥"
 		}
@@ -61,9 +62,9 @@ func (c *Console) daily(at time.Time) error {
 			return nil
 		}
 		action = "控制备份复核通过"
-		if err = c.store.VerifyControl(path, c.control.key); err != nil {
+		if err = c.store.VerifyControl(path, c.control.key, rows[0][0]); err != nil {
 			c.control.checked = ""
-			action, message = "控制备份复核失败", "当日控制备份校验未通过，请核对密钥并保留原文件"
+			action, message = "控制备份复核失败", "当日控制备份校验未通过，请核对文件版本和密钥并保留原文件"
 		}
 	}
 
@@ -81,6 +82,11 @@ func (c *Console) daily(at time.Time) error {
 		}
 		if err := backup.Alarm(c.db, "@system", "control", message); err != nil {
 			return err
+		}
+		if state == "succeeded" && published != "" {
+			if err := c.db.Exec("INSERT INTO control_publications(name,digest) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET digest=excluded.digest", name, published); err != nil {
+				return err
+			}
 		}
 		return auditResult(c.db, "@worker", action, name, state)
 	})

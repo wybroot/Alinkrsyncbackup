@@ -252,3 +252,38 @@ func TestControlRecoveryAndTombstones(t *testing.T) {
 		t.Fatal("invalid output published")
 	}
 }
+
+func TestControlReadbackValidation(t *testing.T) {
+	s, _ := setup(t)
+	dir := t.TempDir()
+	key, path := filepath.Join(dir, "key"), filepath.Join(dir, "control")
+	secret := make([]byte, 32)
+	rand.Read(secret)
+	must(t, os.WriteFile(key, secret, 0600))
+	sum, err := s.PublishControl(path, key, "")
+	must(t, err)
+	body, err := os.ReadFile(path)
+	must(t, err)
+	if digest(body) != sum {
+		t.Fatal("published digest mismatch")
+	}
+	must(t, s.VerifyControl(path, key, sum))
+	if s.VerifyControl(path, "", sum) == nil {
+		t.Fatal("missing key accepted")
+	}
+	other, _ := setup(t)
+	if other.VerifyControl(path, key, sum) == nil {
+		t.Fatal("different repository accepted")
+	}
+	if err := verifyControlBytes(path, body[:len(body)-1]); err == nil {
+		t.Fatal("extra data ignored")
+	}
+	body[len(body)-1] ^= 1
+	if err := verifyControlBytes(path, body); err == nil {
+		t.Fatal("content mismatch ignored")
+	}
+	must(t, os.WriteFile(path, body, 0600))
+	if s.VerifyControl(path, key, digest(body)) == nil {
+		t.Fatal("digest bypassed authentication")
+	}
+}

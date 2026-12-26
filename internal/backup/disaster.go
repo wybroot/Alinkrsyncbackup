@@ -48,50 +48,56 @@ func controlCipher(path string) (cipher.AEAD, error) {
 
 // SaveControl includes the public verification key, never the signing seed.
 func (s *Store) SaveControl(dest, keyPath, sources string) error {
+	_, err := s.PublishControl(dest, keyPath, sources)
+	return err
+}
+
+// PublishControl returns the SHA-256 of the exact ciphertext read back before publication.
+func (s *Store) PublishControl(dest, keyPath, sources string) (string, error) {
 	if err := s.checkPool(); err != nil {
-		return err
+		return "", err
 	}
 	if !filepath.IsAbs(dest) || filepath.Clean(dest) != dest {
-		return errors.New("控制备份需要规范的绝对路径")
+		return "", errors.New("控制备份需要规范的绝对路径")
 	}
 	dir, err := canonical(filepath.Dir(dest))
 	if err != nil {
-		return err
+		return "", err
 	}
 	if dir != filepath.Dir(dest) || overlap(dest, s.state) || s.overlapsPrimary(dest) {
-		return errors.New("请选择独立于控制目录和池的备份位置")
+		return "", errors.New("请选择独立于控制目录和池的备份位置")
 	}
 	aead, err := controlCipher(keyPath)
 	if err != nil {
-		return err
+		return "", err
 	}
 	tmp, err := os.MkdirTemp(s.state, ".control-")
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer os.RemoveAll(tmp)
 	dbFile := filepath.Join(tmp, "catalog.db")
 	if err = s.db.Snapshot(dbFile); err != nil {
-		return err
+		return "", err
 	}
 	data, err := readRegular(dbFile)
 	if err != nil {
-		return err
+		return "", err
 	}
 	copy := controlCopy{Config: s.Config, Catalog: data}
 	if sources != "" {
 		copy.Sources, err = readRegular(sources)
 		if err != nil {
-			return err
+			return "", err
 		}
 		var src map[string]Source
 		if json.Unmarshal(copy.Sources, &src) != nil || len(src) == 0 {
-			return errors.New("无效来源配置")
+			return "", errors.New("无效来源配置")
 		}
 	}
 	raw, err := json.Marshal(copy)
 	if err != nil {
-		return err
+		return "", err
 	}
 	nonce := make([]byte, aead.NonceSize())
 	rand.Read(nonce)
@@ -99,15 +105,15 @@ func (s *Store) SaveControl(dest, keyPath, sources string) error {
 	temp := filepath.Join(dir, ".pending-"+newID())
 	defer os.Remove(temp)
 	if err = writeNew(temp, encrypted); err != nil {
-		return err
+		return "", err
 	}
 	if err = verifyControlBytes(temp, encrypted); err != nil {
-		return err
+		return "", err
 	}
 	if err = renameNew(temp, dest); err != nil {
-		return err
+		return "", err
 	}
-	return s.db.Exec("INSERT INTO audit(action,version,result) VALUES('save-control',?,'succeeded')", s.Repo)
+	return digest(encrypted), s.db.Exec("INSERT INTO audit(action,version,result) VALUES('save-control',?,'succeeded')", s.Repo)
 }
 
 func verifyControlBytes(path string, expected []byte) error {
@@ -136,11 +142,18 @@ func verifyControlBytes(path string, expected []byte) error {
 
 // VerifyControl authenticates an existing checkpoint and checks repository
 // identity. It does not install the checkpoint or access primary data.
-func (s *Store) VerifyControl(path, key string) error {
+func (s *Store) VerifyControl(path, key, expected string) error {
 	if key == "" {
 		return errors.New("控制备份需要独立密钥")
 	}
-	saved, err := readCopy(path, key)
+	data, err := readRegular(path)
+	if err != nil {
+		return err
+	}
+	if expected != "" && digest(data) != expected {
+		return errors.New("与控制备份发布摘要不符")
+	}
+	saved, err := decodeControl(data, key)
 	if err != nil {
 		return err
 	}
@@ -151,14 +164,18 @@ func (s *Store) VerifyControl(path, key string) error {
 }
 
 func readCopy(file, keyPath string) (controlCopy, error) {
-	var c controlCopy
 	data, err := readRegular(file)
 	if err != nil {
-		return c, err
+		return controlCopy{}, err
 	}
+	return decodeControl(data, keyPath)
+}
+
+func decodeControl(data []byte, keyPath string) (controlCopy, error) {
+	var c controlCopy
 	if keyPath == "" {
 		// Explicitly trusted offline config, supplied separately from the pool.
-		err = json.Unmarshal(data, &c.Config)
+		err := json.Unmarshal(data, &c.Config)
 		return c, err
 	}
 	aead, err := controlCipher(keyPath)

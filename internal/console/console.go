@@ -172,7 +172,9 @@ func openDB(state string) (*catalog.DB, error) {
 			"CREATE INDEX IF NOT EXISTS diagnostic_subject ON diagnostic_results(category,subject,run)",
 			"CREATE TABLE IF NOT EXISTS primary_volume_history(name TEXT NOT NULL,pool TEXT NOT NULL,hour INTEGER NOT NULL,at INTEGER NOT NULL,total TEXT,free TEXT,filesystem TEXT NOT NULL,PRIMARY KEY(name,pool,hour)) WITHOUT ROWID",
 			"CREATE TABLE IF NOT EXISTS volume_history(hour INTEGER PRIMARY KEY,at INTEGER NOT NULL,pool_total TEXT,pool_free TEXT,control_total TEXT,control_free TEXT)",
+			"CREATE TABLE IF NOT EXISTS control_publications(name TEXT PRIMARY KEY,digest TEXT NOT NULL CHECK(length(digest)=64)) WITHOUT ROWID",
 			"CREATE TABLE IF NOT EXISTS activity(seq INTEGER PRIMARY KEY,at INTEGER,actor TEXT,action TEXT,target TEXT)",
+			"CREATE INDEX IF NOT EXISTS control_activity ON activity(action,seq DESC,target) WHERE actor='@worker'",
 			"CREATE TABLE IF NOT EXISTS runtime_settings(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,actor TEXT NOT NULL,body TEXT NOT NULL,origin INTEGER NOT NULL)",
 		} {
 			if err := db.Exec(q); err != nil {
