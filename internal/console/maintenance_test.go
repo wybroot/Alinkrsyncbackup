@@ -77,6 +77,17 @@ func TestDailyRestoreSuspendsWebOperations(t *testing.T) {
 		must(t, f.c.db.Exec("INSERT INTO copies(replica,origin,data_time,digest,bytes,state,checked) VALUES('rep',?,'2026-01-01T00:00:00Z','sample',100,?,unixepoch())", state, copyState))
 		must(t, f.c.db.Exec("INSERT INTO replica_cleanup(copy,ticket,state,due,manifest) SELECT id,origin,origin,unixepoch()-1,'old' FROM copies WHERE origin=?", state))
 	}
+	for _, q := range []string{
+		`INSERT INTO archive_checks(id,copy,actor,revision,destination,binding,created,state,phase,items,total) SELECT 'pending',id,'boss','old','dest','binding',1,'queued','','[]',1 FROM copies WHERE origin='waiting'`,
+		`INSERT INTO replica_restores(id,copy,actor,revision,destination,binding,created,state,phase) SELECT 'restore',id,'boss','old','dest','binding',1,'queued','' FROM copies WHERE origin='waiting'`,
+		`INSERT INTO restore_reviews(id,run,revision,state,created,phase) VALUES('review','restore','old','canceling',1,'')`,
+		`INSERT INTO copy_attempts(copy,attempt,kind,started,rate,hours,state,phase) SELECT id,1,'copy',1,0,1,'running','test' FROM copies WHERE origin='waiting'`,
+		`INSERT INTO outbox(id,route,event,fingerprint,created,state) VALUES('test','hook','test','fp',1,'sending')`,
+		`INSERT INTO notice_attempts(notice,attempt,started,state) VALUES('test',1,1,'sending')`,
+		`INSERT INTO deliveries(id,origin,actor,host,target,config,request,state) VALUES('preview','old','boss','web','safe','','{}','preview')`,
+	} {
+		must(t, f.c.db.Exec(q))
+	}
 	dir := t.TempDir()
 	key := filepath.Join(t.TempDir(), "key")
 	seed := make([]byte, 32)
@@ -109,6 +120,13 @@ func TestDailyRestoreSuspendsWebOperations(t *testing.T) {
 		must(t, err)
 		if len(rows) > 0 {
 			t.Fatal(q)
+		}
+	}
+	for _, table := range []string{"archive_checks", "replica_restores", "restore_reviews", "copy_attempts", "notice_attempts", "deliveries"} {
+		rows, e := db.Query("SELECT state FROM " + table)
+		must(t, e)
+		if len(rows) != 1 || rows[0][0] != "interrupted" {
+			t.Fatal(table, rows)
 		}
 	}
 	_, err = loadSources(filepath.Join(dest, "sources.json"))

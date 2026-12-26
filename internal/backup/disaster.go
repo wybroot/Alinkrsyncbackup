@@ -275,6 +275,39 @@ func RecoverWithPrimaries(ctx context.Context, dest, pool, file, keyPath, signin
 	return report, nil
 }
 
+// A recovered control backup may predate a cancellation on the old node.
+// Invalidate outstanding work before the new console can start workers.
+// Older control backups may not contain some of these tables.
+func (s *Store) interruptRecoveredWork() error {
+	rows, err := s.db.Query("SELECT name FROM sqlite_master WHERE type='table'")
+	if err != nil {
+		return err
+	}
+	tables := map[string]bool{}
+	for _, row := range rows {
+		tables[row[0]] = true
+	}
+	for _, table := range []string{"archive_checks", "replica_restores", "restore_reviews", "inspections"} {
+		if tables[table] {
+			if err := s.db.Exec("UPDATE " + table + " SET state='interrupted',ended=unixepoch(),phase='控制库重建，请核对原执行结果' WHERE state IN ('queued','running','canceling')"); err != nil {
+				return err
+			}
+		}
+	}
+	for _, item := range []struct{ table, sql string }{
+		{"deliveries", `UPDATE deliveries SET state='interrupted',phase='控制库重建，请核对恢复目标' WHERE state IN ('previewing','preview','running','downloading','reverting')`},
+		{"copy_attempts", `UPDATE copy_attempts SET state='interrupted',result='控制库重建，原执行结果未知' WHERE state='running'`},
+		{"notice_attempts", `UPDATE notice_attempts SET state='interrupted',detail='控制库重建，渠道接收结果未知' WHERE state='sending'`},
+	} {
+		if tables[item.table] {
+			if err := s.db.Exec(item.sql); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 	var entries []os.DirEntry
 	found := map[string]bool{}
@@ -365,6 +398,9 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 	}
 	sort.Slice(versions, func(i, j int) bool { return versions[i].Started < versions[j].Started })
 	return s.db.Transaction(func() error {
+		if err := s.interruptRecoveredWork(); err != nil {
+			return err
+		}
 		outbox, err := s.db.Query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notice_routes'")
 		if err != nil {
 			return err
