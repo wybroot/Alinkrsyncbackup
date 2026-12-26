@@ -106,6 +106,11 @@ func openDB(state string) (*catalog.DB, error) {
 			"CREATE TABLE IF NOT EXISTS replica_freshness(replica TEXT PRIMARY KEY REFERENCES replicas(id) ON DELETE CASCADE,lag_hours INTEGER NOT NULL,max_hours INTEGER NOT NULL,revision TEXT NOT NULL)",
 			replicaDifferences,
 			"CREATE TABLE IF NOT EXISTS replica_retention(replica TEXT PRIMARY KEY REFERENCES replicas(id),enabled INTEGER NOT NULL,recent INTEGER NOT NULL,days INTEGER NOT NULL,warn_mib INTEGER NOT NULL,revision TEXT NOT NULL)",
+			`CREATE TABLE IF NOT EXISTS copy_attempts(
+ copy INTEGER NOT NULL REFERENCES copies(id) ON DELETE CASCADE,
+ attempt INTEGER NOT NULL,kind TEXT NOT NULL,started INTEGER NOT NULL,ended INTEGER,
+ rate INTEGER NOT NULL,hours INTEGER NOT NULL,state TEXT NOT NULL,phase TEXT NOT NULL,result TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(copy,attempt))`,
 			"CREATE TABLE IF NOT EXISTS replica_copy_facts(copy INTEGER PRIMARY KEY REFERENCES copies(id) ON DELETE CASCADE,published INTEGER NOT NULL,locked_through INTEGER NOT NULL)",
 			"INSERT OR IGNORE INTO replica_copy_facts SELECT id,checked,0 FROM copies WHERE checked>0",
 			"CREATE TABLE IF NOT EXISTS policy_templates(id TEXT PRIMARY KEY,name TEXT UNIQUE NOT NULL,revision TEXT NOT NULL,body TEXT NOT NULL,actor TEXT NOT NULL,updated INTEGER NOT NULL)",
@@ -340,6 +345,13 @@ func Open(ctx context.Context, state, path string, store *backup.Store) (*Consol
 			return e
 		}
 		if err := db.Exec("UPDATE deliveries SET state='interrupted',phase='服务中断，核对目标后处理' WHERE state IN ('running','previewing','downloading','reverting','preview')"); err != nil {
+			return err
+		}
+		// Close orphan attempts before requeueing. A restored control
+		// database may already have marked the copy itself failed.
+		if err := db.Exec(`UPDATE copy_attempts SET state='interrupted',result='服务中断，未确认结果',
+ phase=coalesce((SELECT phase FROM copies WHERE id=copy_attempts.copy AND state='running'), phase)
+ WHERE state='running'`); err != nil {
 			return err
 		}
 		if err := db.Exec("UPDATE copies SET state='queued',phase='重启后重新核对' WHERE state='running'"); err != nil {

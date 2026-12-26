@@ -137,6 +137,14 @@ async function main() {
     await page.waitForFunction(()=>!document.querySelector("#dialogError").textContent);
     assert.ok((await page.locator("#detail").textContent()).includes("传输退出码 0"));
     await page.keyboard.press("Escape");
+    await page.locator('nav [data-id="copies"]').click();
+    await page.locator('[data-do="copy-detail"]').first().click();
+    await page.locator("#detail").getByText("复制与复核记录",{exact:true}).waitFor();
+    const copyDetail=await page.locator("#detail").textContent();
+    assert.match(copyDetail,/第 1 次 · 复制/);
+    assert.match(copyDetail,/目标逐文件读回通过/);
+    assert.match(copyDetail,/不限速/);
+    await page.keyboard.press("Escape");
     const versions = fs.readdirSync(file("cold/snapshots"));
     assert.equal(versions.length, 1);
     const tree = path.join(file("cold/snapshots"), versions[0], "tree");
@@ -582,7 +590,7 @@ async function main() {
     assert.equal(await team.evaluate(()=>data.me.Scope),opGrant);
     await team.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json","zip"], auditCanceled:true, hostGrouping: true, grantRevoked: true, lostGrantResponse:true, operatorJob:true, restrictedPrimary:true, staleLoginResponse:true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
+    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, copyDetail:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json","zip"], auditCanceled:true, hostGrouping: true, grantRevoked: true, lostGrantResponse:true, operatorJob:true, restrictedPrimary:true, staleLoginResponse:true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
       exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", directoryReviews: dirs.Counts, fileLocations: trace.Items.length, fileCheck: trace.Items[0].check, nextBatchFiles: 3, pending: complete.Pending,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,

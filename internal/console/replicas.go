@@ -446,7 +446,12 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 				return e
 			}
 		}
-		return c.db.Exec("UPDATE copies SET state='running',phase='预检',attempts=attempts+1 WHERE id=?", id)
+		if e := c.db.Exec("UPDATE copies SET state='running',phase='预检',attempts=attempts+1 WHERE id=?", id); e != nil {
+			return e
+		}
+		return c.db.Exec(`INSERT INTO copy_attempts(copy,attempt,kind,started,rate,hours,state,phase)
+ SELECT id,attempts,CASE WHEN checked>0 THEN 'verify' ELSE 'copy' END,unixepoch(),?,?,state,phase
+ FROM copies WHERE id=?`, stamp(int64(settings.CopyKiB)), stamp(int64(settings.CopyHours)), id)
 	})
 	c.mu.Unlock()
 	if err != nil {
@@ -518,15 +523,20 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 		}
 	}
 	return true, c.db.Transaction(func() error {
+		attemptState := state
+		if state == "queued" {
+			attemptState = "interrupted"
+		}
+		if e := c.db.Exec(`UPDATE copy_attempts SET ended=unixepoch(),state=?,result=?,
+ phase=(SELECT phase FROM copies WHERE id=?) WHERE copy=? AND attempt=(SELECT attempts FROM copies WHERE id=?)`,
+			attemptState, msg, id, id, id); e != nil {
+			return e
+		}
 		if err := c.db.Exec("UPDATE copies SET state=?,phase=?,checked=? WHERE id=?", state, msg, checked, id); err != nil {
 			return err
 		}
 		if inspection != "" {
-			final := state
-			if final == "queued" {
-				final = "interrupted"
-			}
-			if e := c.finishInspection(inspection, final, msg); e != nil {
+			if e := c.finishInspection(inspection, attemptState, msg); e != nil {
 				return e
 			}
 		}

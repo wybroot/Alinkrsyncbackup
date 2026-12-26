@@ -1278,3 +1278,20 @@ test("account changes distinguish uncertain delivery from validation errors",()=
  for(const status of [408,500,503,undefined])assert.match(run(`accountFailure({status:${status}},false)`),/避免重复提交/);
  assert.match(run('accountFailure(new Error("timeout"),true)'),/重新登录/);
 });
+
+test("replication detail keeps progress, readback warnings and past failures separate",()=>{
+ const {run}=consoleUI();
+ run(`globalThis.detail={copy:{id:"7",name:"<first>",target:"mirror",origin:"source",state:"running",phase:"上传 100%",attempts:"2",bytes:"4096"},attempts:[
+ {attempt:"2",kind:"verify",state:"running",phase:"目标读回",rate:"64",hours:"4",result:""},
+ {attempt:"1",kind:"copy",state:"failed",phase:"上传 100%",rate:"0",hours:"2",result:"<读回失败>"}]}`);
+ const body=run('copyDetailHTML(detail)');
+ assert.match(body,/第 2 次 · 复核/);
+ assert.match(body,/64 KiB\/s/);
+ assert.match(body,/&lt;读回失败&gt;/);
+ assert.doesNotMatch(body,/<first>|<读回失败>|成功/);
+ run('detail.copy.state="succeeded";detail.copy.warningSince="120";detail.attempts=[]');
+ const legacy=run('copyDetailHTML(detail)');
+ assert.match(legacy,/待整版复核/);
+ assert.match(legacy,/早期记录/);
+ assert.doesNotMatch(legacy,/成功/);
+});

@@ -118,7 +118,7 @@ func (c *Console) Handler() http.Handler {
 		"PUT /api/v1/jobs/{id}/freshness", "PUT /api/v1/jobs/{id}/flow", "PUT /api/v1/jobs/{id}/options", "POST /api/v1/jobs/preview", "POST /api/v1/jobs/sample", "PUT /api/v1/jobs/{id}/notifications",
 		"POST /api/v1/targets/{id}/probe", "POST /api/v1/jobs/{id}/replicas", "POST /api/v1/copies/{id}/{op}", "POST /api/v1/replicas/{id}/{op}",
 		"POST /api/v1/jobs/{id}/retention", "POST /api/v1/versions/{id}/{op}",
-		"POST /api/v1/audit/export", "GET /api/v1/me", "GET /api/v1/dashboard", "GET /api/v1/runs/{id}/events", "GET /api/v1/runs/{id}",
+		"POST /api/v1/audit/export", "GET /api/v1/me", "GET /api/v1/dashboard", "GET /api/v1/runs/{id}/events", "GET /api/v1/runs/{id}", "GET /api/v1/copies/{id}",
 		"DELETE /api/v1/sessions/current", "POST /api/v1/hosts", "PUT /api/v1/hosts/{id}/group", "POST /api/v1/hosts/{id}/probe", "POST /api/v1/primaries/{id}/probe",
 		"POST /api/v1/jobs", "PUT /api/v1/jobs/{id}", "POST /api/v1/jobs/{id}/runs", "POST /api/v1/runs/{id}/cancel",
 	} {
@@ -309,6 +309,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		out, err = c.samplePlan(r, s, in)
 	case "POST /api/v1/jobs/preview":
 		out, err = c.previewPlan(s, in, time.Now())
+	case "GET /api/v1/copies/{id}":
+		out, err = c.copyDetail(s, id)
 	case "GET /api/v1/runs/{id}":
 		out, err = c.runDetail(s, id)
 	case "GET /api/v1/runs/{id}/events":

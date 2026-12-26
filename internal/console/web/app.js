@@ -337,7 +337,7 @@ function render(){
   ]),focusList==="replica-alert"?"当前没有时效与一致性异常":"先在「存储池」测试目标，再从「备份任务」创建副本。")+
   table("同一版本的复制记录",["任务 / 目标","数据时间 / 源版本","状态","阶段 / 尝试次数","上次读回通过",...(write?["操作"]:[])],copies.map(c=>[
    esc(c.name)+"<small>"+esc(c.target)+"</small>",when(c.dataTime)+"<small>"+esc(c.origin)+"</small><small>副本 #"+esc(c.id)+"</small>",(c.warningSince&&c.state==="succeeded"?"":badge(c.state))+readbackWarning(c.warningSince),
-   progress(c)+"<small>"+esc(c.attempts)+" 次</small>",when(c.checked),
+   progress(c)+"<small>"+esc(c.attempts)+" 次</small>"+button("copy-detail","复制详情",c.id),when(c.checked),
    ...(write?[(c.state==="succeeded"?button("recheck","复核副本",c.id):["waiting","failed"].includes(c.state)?button("retry",c.state==="failed"?(Number(c.checked)?"重试复核":"重试原版本"):"立即复制",c.id):"")+(admin&&["waiting","queued","failed"].includes(c.state)?button("abandon","放弃",c.id):"")]:[])
   ]));break;
  case "pool":html=table("本机存储池",["仓库标识","可用空间","发布检查"],[[esc(data.repo),size(data.free),"签名清单 · 全量读回校验"]])+capacityTable(data.capacity,data.primaryCapacity)+
@@ -411,25 +411,38 @@ function runDetailHTML({run:r,attempts}){
  table("首次运行与自动重试",["次数","运行 ID","状态","入队时间"],attempts.map(a=>[
  Number(a.attempt)?"重试 "+esc(a.attempt):"首次运行",a.id===r.id?esc(a.id):button("run-detail",esc(a.id),a.id),badge(a.state),when(a.created)]));
 }
+function copyDetailHTML({copy:c,attempts}){
+ const state=c.warningSince&&c.state==="succeeded"?"":badge(c.state);
+ return "<h3>"+esc(c.name)+" → "+esc(c.target)+" "+state+readbackWarning(c.warningSince)+"</h3>"+
+ "<p>源版本 "+esc(c.origin)+" · 逻辑大小 "+size(c.bytes)+"</p>"+
+ "<p>"+progress(c)+"</p><p>创建于 "+when(c.created)+" · 上次读回通过 "+when(c.checked)+"</p>"+
+ table("复制与复核记录",["次数 / 操作","开始 / 结束","限速 / 超时","状态","最后阶段 / 结果"],attempts.map(a=>[
+  "第 "+esc(a.attempt)+" 次 · "+(a.kind==="verify"?"复核":"复制"),
+  when(a.started)+"<small>"+when(a.ended)+"</small>",
+  (a.rate==="0"?"不限速":esc(a.rate)+" KiB/s")+"<small>"+esc(a.hours)+" 小时</small>",
+  badge(a.state),esc(a.phase)+"<small>"+esc(a.result)+"</small>"
+ ]),Number(c.attempts)?"早期记录未保存每次执行的详情":"尚未开始复制")+
+ '<p class="hint">累计 '+esc(c.attempts)+' 次，最多显示最近 50 条已记录的尝试。传输完成后仍需读回校验，请以最终状态为准。</p>';
+}
 async function updateRunDetail(watch){
  if(!watch||watch.pending||runWatch!==watch||!dialog.open)return;
  watch.pending=true;
  try{
-  const result=await api("runs/"+encodeURIComponent(watch.id));
+  const result=await api((watch.copy?"copies/":"runs/")+encodeURIComponent(watch.id));
   if(runWatch!==watch||!dialog.open||data?.me.CSRF!==watch.session)return;
-  const html=runDetailHTML(result);
+  const html=watch.copy?copyDetailHTML(result):runDetailHTML(result);
   if(watch.html!==html)$("#detail").innerHTML=html;
   watch.html=html;
-  watch.active=result.attempts.some(active)||active(result.run);
+  watch.active=result.attempts.some(active)||active(result.copy||result.run);
   $("#dialogError").textContent="";
  }catch(e){
   if(runWatch!==watch||!dialog.open)return;
   if(e.status===403||e.status===404){
    runWatch=null;
    $("#detail").replaceChildren();
-   $("#dialogError").textContent="运行不存在或权限已变更。";
+   $("#dialogError").textContent="记录不存在或权限已变更。";
   }else{
-   $("#dialogError").textContent="运行详情暂时不可用，正在重连。";
+   $("#dialogError").textContent="详情暂时不可用，正在重连。";
   }
  }finally{watch.pending=false}
 }
@@ -713,11 +726,12 @@ document.addEventListener("click",async e=>{
    await api("versions/"+id+"/"+op,"POST",{});
    await refresh();toast(op==="verify"?"已申请读回校验":"已更新保护状态");return;
   }
-  if(op==="run-detail"){
+  if(op==="run-detail"||op==="copy-detail"){
+   const copy=op==="copy-detail";
    logID="";
-   if(!dialog.open)show("运行详情","读取中…");
+   if(!dialog.open)show(copy?"复制详情":"运行详情","读取中…");
    else{$("#detail").textContent="读取中…";$("#dialogError").textContent=""}
-   runWatch={id,session:data.me.CSRF,active:true};
+   runWatch={id,copy,session:data.me.CSRF,active:true};
    await updateRunDetail(runWatch);
    return;
   }
