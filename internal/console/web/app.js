@@ -508,7 +508,7 @@ async function retention(id){
  const fields=retainFields;
  const inputs=Object.entries(fields).map(([key,title])=>`<label>${title}<input type="number" name="${key}" min="0" max="9999" required value="${initial.Policy[key]}"></label>`).join("");
  show("版本保留 · "+data.jobs.find(j=>j.id===id).name,`<form id="policy">
- <p class="hint">按 ${esc(initial.Policy.Zone)} 取各规则的并集。候选版本至少保留 24 小时，可在版本页撤回并锁定。恢复预览有效期间暂停清理。下载或恢复预览开始后，原清理时间撤销，重新成为候选时再等至少 24 小时。</p>
+ <p class="hint">按 ${esc(initial.Policy.Zone)} 取各规则的并集。候选版本至少保留 24 小时，可在版本页撤回并锁定。清理检查发现主池离线时，涉及该池的任务在恢复后重新计算 24 小时撤回期。恢复预览有效期间暂停清理。下载或恢复预览开始后，原清理时间撤销，重新成为候选时再等至少 24 小时。</p>
  <div class="rules">${inputs}</div><label>自动清理<select name="mode"><option value="off">停用</option><option value="on" ${initial.Policy.Enabled?"selected":""}>启用</option></select></label>
  <button>预览变更</button></form><div id="preview"></div>`);
  const form=$("#policy");

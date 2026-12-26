@@ -238,10 +238,45 @@ func stage(db *catalog.DB, preview Preview, now time.Time) error {
 	return nil
 }
 
+// A pool outage can hide the newest healthy version of a job. Clear the
+// deadlines for all of that job's candidates, including those on other pools.
+// Already committed tombstones still follow the normal recovery protocol.
+func (s *Store) checkRetentionPools() error {
+	if _, ok := s.Primaries[""]; ok {
+		return errors.New("无效主池名称")
+	}
+	if _, ok := s.Primaries["default"]; ok {
+		return errors.New("无效主池名称")
+	}
+	var failures []error
+	var offline []string
+	for _, name := range append([]string{""}, s.PrimaryNames()...) {
+		if err := s.checkPrimary(name); err != nil {
+			failures = append(failures, err)
+			offline = append(offline, name)
+		}
+	}
+	if len(offline) == 0 {
+		return nil
+	}
+	resetErr := s.db.Transaction(func() error {
+		for _, name := range offline {
+			if err := s.db.Exec(`UPDATE protection SET expires=0 WHERE expires>0 AND id IN (
+ SELECT id FROM runs WHERE job IN (
+  SELECT r.job FROM runs r JOIN snapshots b ON b.id=r.id
+  LEFT JOIN primary_locations l ON l.id=r.id WHERE coalesce(l.name,'')=?))`, name); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return errors.Join(append(failures, resetErr)...)
+}
+
 // Maintain runs only on the serial pool worker. Verify a whole job before
 // expiring anything; namespace mutations and references use the same writer.
 func (s *Store) Maintain(ctx context.Context, now time.Time) error {
-	if err := s.checkPool(); err != nil {
+	if err := s.checkRetentionPools(); err != nil {
 		return err
 	}
 	if err := s.resumeRemovals(); err != nil {
@@ -290,13 +325,16 @@ func (s *Store) Maintain(ctx context.Context, now time.Time) error {
 			}
 		}
 		if !clean {
+			if err := s.checkRetentionPools(); err != nil {
+				return err
+			}
 			continue
 		}
 		for {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if err := s.checkPool(); err != nil {
+			if err := s.checkRetentionPools(); err != nil {
 				return err
 			}
 			var id string

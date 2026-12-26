@@ -107,3 +107,62 @@ func TestRetentionAcrossPrimaryOutage(t *testing.T) {
 	_, _, err = s.Verify(t.Context(), latest.ID)
 	must(t, err)
 }
+
+func TestRetentionRestartsGraceAfterOutage(t *testing.T) {
+	for _, off := range []string{"main", "cold"} {
+		t.Run(off, func(t *testing.T) {
+			ctx := t.Context()
+			root := t.TempDir()
+			path := func(name string) string { return filepath.Join(root, name) }
+			must(t, Init(path("state"), path("main")))
+			must(t, AddPrimary(path("state"), "cold", path("cold")))
+			must(t, os.Mkdir(path("src"), 0700))
+			must(t, os.WriteFile(path("src/keep"), []byte("x"), 0600))
+			s, err := Open(path("state"))
+			must(t, err)
+			defer s.Close()
+			old := save(t, s, path("src"))
+			latest, err := s.BackupOptions(ctx, "documents", Source{Local: path("src")}, PlanOptions{Primary: "cold"})
+			must(t, err)
+			at := time.Now()
+			enable(t, s, at)
+			healthy := PlanOptions{}
+			if off == "main" {
+				healthy.Primary = "cold"
+			}
+			unrelated, err := s.BackupOptions(ctx, "other", Source{Local: path("src")}, healthy)
+			must(t, err)
+			_, err = s.BackupOptions(ctx, "other", Source{Local: path("src")}, healthy)
+			must(t, err)
+			must(t, s.db.Exec("UPDATE protection SET expires=123 WHERE id=?", unrelated.ID))
+			must(t, os.Rename(path(off), path("away")))
+			due := at.Add(26 * time.Hour)
+			if s.Maintain(ctx, due) == nil {
+				t.Fatal("offline pool accepted")
+			}
+			rows, err := s.db.Query("SELECT expires FROM protection WHERE id=?", old.ID)
+			must(t, err)
+			if rows[0][0] != "0" {
+				t.Fatal("deadline survived outage", rows)
+			}
+			rows, err = s.db.Query("SELECT expires FROM protection WHERE id=?", unrelated.ID)
+			must(t, err)
+			if rows[0][0] != "123" {
+				t.Fatal("unrelated deadline changed")
+			}
+			must(t, os.Rename(path("away"), path(off)))
+			must(t, s.Maintain(ctx, due))
+			must(t, s.Maintain(ctx, due.Add(24*time.Hour-time.Second)))
+			_, _, err = s.Verify(ctx, old.ID)
+			must(t, err)
+			must(t, s.Maintain(ctx, due.Add(24*time.Hour)))
+			removed, err := s.removed(old.ID)
+			must(t, err)
+			if !removed {
+				t.Fatal("grace did not expire")
+			}
+			_, _, err = s.Verify(ctx, latest.ID)
+			must(t, err)
+		})
+	}
+}
