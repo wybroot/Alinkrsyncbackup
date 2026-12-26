@@ -213,6 +213,20 @@ func (s *Store) BackupWithID(ctx context.Context, job string, src Source, id str
 	return s.BackupPlan(ctx, job, src, id, PlanOptions{})
 }
 
+// A pending publication or removal may affect the baseline. Resolve it with
+// all pools online before writing. Otherwise only the target and the latest
+// baseline (verified separately) are needed by this backup.
+func (s *Store) prepareBackup(ctx context.Context, primary string) error {
+	if err := s.checkPrimary(primary); err != nil {
+		return err
+	}
+	rows, err := s.db.Query("SELECT 1 FROM runs WHERE state='running' UNION ALL SELECT 1 FROM removals WHERE deleted=0 LIMIT 1")
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	return s.Reconcile(ctx)
+}
+
 func (s *Store) BackupPlan(ctx context.Context, job string, src Source, id string, opts PlanOptions) (v Version, err error) {
 	if !idPattern.MatchString(id) {
 		return v, errors.New("无效的运行标识")
@@ -228,7 +242,7 @@ func (s *Store) BackupPlan(ctx context.Context, job string, src Source, id strin
 			err = errors.Join(err, Alarm(s.db, job, "backup", Failure(err)))
 		}
 	}()
-	if err = s.Reconcile(ctx); err != nil {
+	if err = s.prepareBackup(ctx, opts.Primary); err != nil {
 		return v, err
 	}
 	if err = s.ValidatePlan(src, opts); err != nil {
@@ -361,7 +375,7 @@ func (s *Store) BackupPlan(ctx context.Context, job string, src Source, id strin
 	if _, _, err = s.verifyTreeProgress(ctx, work, v.ID, report); err != nil {
 		return v, err
 	}
-	if err = s.checkPool(); err != nil {
+	if err = s.checkPrimary(v.Primary); err != nil {
 		return v, err
 	}
 	if err = ctx.Err(); err != nil {

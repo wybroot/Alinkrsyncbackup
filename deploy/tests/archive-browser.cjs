@@ -135,7 +135,17 @@ async function main() {
     for (const target of ["vault", "mirror"]) {
       await request("targets/" + target + "/probe", {});
       await request(base + "/replicas", { Target: target });
-      if (target === "vault") await request(base + "/runs", {});
+      if (target === "vault") {
+        fs.renameSync(file("primary"),file("primary.offline"));
+        try{
+          const run=await request(base+"/runs",{});
+          await waitUntil(async()=>["failed","succeeded"].includes((await request("runs/"+run.id)).run.state),"isolated backup");
+          assert.equal((await request("runs/"+run.id)).run.state,"succeeded");
+          assert.equal(fs.existsSync(file("primary")),false);
+        }finally{
+          fs.renameSync(file("primary.offline"),file("primary"));
+        }
+      }
       await waitUntil(async () => (await request("archive-points")).Items.some(r => r.pool === target), target);
     }
 
@@ -689,7 +699,7 @@ async function main() {
     assert.equal(await team.evaluate(()=>data.me.Scope),opGrant);
     await team.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, failedVersionLink:true, copyAlternatives:true, noticeRanges:true, noticeAttempts:true, incidentNotifications:true, targetRisk:true, replicaQuarantine:true, replicaRecheck:true, manualRerun:true, stageTimeline:true, copyDetail:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json","zip"], auditCanceled:true, hostGrouping: true, grantRevoked: true, lostGrantResponse:true, operatorJob:true, restrictedPrimary:true, staleLoginResponse:true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
+    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryWriteIsolation:true, primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, failedVersionLink:true, copyAlternatives:true, noticeRanges:true, noticeAttempts:true, incidentNotifications:true, targetRisk:true, replicaQuarantine:true, replicaRecheck:true, manualRerun:true, stageTimeline:true, copyDetail:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json","zip"], auditCanceled:true, hostGrouping: true, grantRevoked: true, lostGrantResponse:true, operatorJob:true, restrictedPrimary:true, staleLoginResponse:true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
       exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", directoryReviews: dirs.Counts, fileLocations: trace.Items.length, fileCheck: trace.Items[0].check, nextBatchFiles: 3, pending: complete.Pending,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,

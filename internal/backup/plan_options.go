@@ -91,7 +91,7 @@ func (s *Store) SampleRules(ctx context.Context, src Source, o PlanOptions) (Rul
 	if err != nil {
 		return out, err
 	}
-	if err = s.checkPool(); err != nil {
+	if err = s.checkPrimary(o.Primary); err != nil {
 		return out, err
 	}
 	args := []string{"-rln", "--one-file-system", "--debug=FILTER", "--out-format=ENTRY:%n"}

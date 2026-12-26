@@ -147,8 +147,13 @@ func TestPrimaryReadIsolation(t *testing.T) {
 		if _, _, err = s.Verify(ctx, bad.ID); err == nil {
 			t.Fatal("offline accepted")
 		}
-		if _, err = s.BackupOptions(ctx, "documents", src, PlanOptions{Primary: good.Primary}); err == nil {
-			t.Fatal("unhealthy repository accepted writes")
+		if _, err = s.BackupOptions(ctx, "blocked", src, PlanOptions{Primary: bad.Primary}); err == nil {
+			t.Fatal("offline target accepted writes")
+		}
+		if bad.ID == b.ID {
+			if _, err = s.BackupOptions(ctx, "documents", src, PlanOptions{Primary: good.Primary}); err == nil {
+				t.Fatal("skipped offline baseline")
+			}
 		}
 		rows, err := s.db.Query("SELECT status FROM snapshots WHERE id=?", bad.ID)
 		must(t, err)
@@ -184,5 +189,64 @@ func TestPrimaryBatchSourceOverlap(t *testing.T) {
 		if localJobRoot(remote) != "" {
 			t.Fatal(remote)
 		}
+	}
+}
+
+func TestPrimaryWriteIsolation(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	path := func(name string) string { return filepath.Join(root, name) }
+	must(t, Init(path("state"), path("main")))
+	must(t, AddPrimary(path("state"), "cold", path("cold")))
+	s, e := Open(path("state"))
+	must(t, e)
+	defer s.Close()
+	must(t, os.Mkdir(path("src"), 0700))
+	must(t, os.WriteFile(path("src/file"), []byte("ok"), 0600))
+	src := Source{Local: path("src")}
+	for _, name := range []string{"", "cold"} {
+		opts := PlanOptions{Primary: name}
+		job := "write" + name
+		off := path("cold")
+		if name == "cold" {
+			off = path("main")
+		}
+		prior, e := s.BackupOptions(ctx, job, src, opts)
+		must(t, e)
+		must(t, os.Rename(off, off+".offline"))
+		if s.Reconcile(ctx) == nil {
+			t.Fatal("full reconcile accepted missing pool")
+		}
+		pending := newID()
+		must(t, s.db.Exec("INSERT INTO runs(id,job,started,state) VALUES(?,?,?,'running')", pending, job, prior.Started))
+		if _, err := s.BackupOptions(ctx, job, src, opts); err == nil {
+			t.Fatal("skipped pending publication")
+		}
+		runs, err := s.db.Query("SELECT state FROM runs WHERE id=?", pending)
+		must(t, err)
+		if runs[0][0] != "running" {
+			t.Fatal("changed pending publication with pool offline")
+		}
+		must(t, s.db.Exec("UPDATE runs SET state='failed' WHERE id=?", pending))
+		must(t, s.db.Exec("INSERT INTO removals VALUES(?,0)", prior.ID))
+		if _, err := s.BackupOptions(ctx, job, src, opts); err == nil {
+			t.Fatal("skipped unresolved removal")
+		}
+		must(t, os.Rename(off+".offline", off))
+		must(t, s.Reconcile(ctx))
+		must(t, os.Rename(off, off+".offline"))
+		_, e = s.SampleRules(ctx, src, opts)
+		must(t, e)
+		next, e := s.BackupOptions(ctx, job, src, opts)
+		must(t, e)
+		if next.Primary != name {
+			t.Fatal("wrong primary")
+		}
+		_, _, e = s.Verify(ctx, next.ID)
+		must(t, e)
+		if _, e = os.Stat(off); !os.IsNotExist(e) {
+			t.Fatal("recreated missing pool")
+		}
+		must(t, os.Rename(off+".offline", off))
 	}
 }
