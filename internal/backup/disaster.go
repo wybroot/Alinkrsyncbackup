@@ -141,7 +141,12 @@ type RecoveryImpact struct {
 	Notices, ConnectionSchedules, Accounts, AdditionalGrants       int
 }
 
+type RecoveryIssue struct {
+	ID, Primary, Reason string
+}
+
 type Recovery struct {
+	Issues                    []RecoveryIssue `json:",omitempty"`
 	Impact                    RecoveryImpact
 	Verified, Added, Excluded int
 	Quarantined               []string
@@ -421,6 +426,7 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 		gone[row[0]] = true
 	}
 	report.Excluded = len(gone)
+	reasons := map[string]string{}
 	var versions []Version
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
@@ -431,14 +437,12 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 			continue
 		}
 		if !idPattern.MatchString(id) || !entry.IsDir() {
-			report.Quarantined = append(report.Quarantined, id)
+			reasons[id] = "invalid-entry"
 			continue
 		}
 		v, _, err := s.verifyTree(ctx, s.version(id), id)
 		if err != nil {
-			if !existing[id] {
-				report.Quarantined = append(report.Quarantined, id)
-			}
+			reasons[id] = "verification-failed"
 			continue
 		}
 		versions = append(versions, v)
@@ -576,9 +580,21 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 			report.Verified++
 		}
 		for id := range existing {
+			if reasons[id] == "" {
+				reasons[id] = "missing"
+			}
+		}
+		for id := range reasons {
 			report.Quarantined = append(report.Quarantined, id)
 		}
 		sort.Strings(report.Quarantined)
+		for _, id := range report.Quarantined {
+			primary := s.location(id)
+			if primary == "" {
+				primary = "default"
+			}
+			report.Issues = append(report.Issues, RecoveryIssue{ID: id, Primary: primary, Reason: reasons[id]})
+		}
 		return s.db.Exec("INSERT INTO audit(action,version,result) VALUES('rebuild',?,'verified')", s.Repo)
 	})
 }

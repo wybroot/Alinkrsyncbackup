@@ -1,5 +1,6 @@
 """Exercise recovery against two disposable local stores and a new node."""
 import json
+import os
 from pathlib import Path
 import secrets
 import shutil
@@ -65,6 +66,23 @@ with tempfile.TemporaryDirectory(prefix="alink-recovery-") as tmp:
         require(not new.exists(), "invalid pool mapping published a control directory")
     recover.extend(mapping)
     run(*recover, "-signing-key", key, reject=True)
+    old = pool / "snapshots" / ids[0]
+    old.rename(root / "away")
+    item = cold / "snapshots" / ids[1] / "tree" / "合同"
+    previous_stat = item.stat()
+    original = item.read_bytes()
+    item.write_bytes(b"broken")
+    stray = cold / "snapshots" / "unexpected"
+    stray.write_text("invalid")
+    damaged = run(*recover, "-check")
+    issues = {issue["ID"]: (issue["Primary"], issue["Reason"]) for issue in damaged["Issues"]}
+    require(issues == {ids[0]: ("default", "missing"), ids[1]: ("cold", "verification-failed"),
+                       "unexpected": ("cold", "invalid-entry")}
+            and sorted(issues) == damaged["Quarantined"] and not new.exists(), "wrong pool issue report")
+    (root / "away").rename(old)
+    item.write_bytes(original)
+    os.utime(item, ns=(previous_stat.st_atime_ns, previous_stat.st_mtime_ns))
+    stray.unlink()
     report = run(*recover, "-check", "-signing-key", signing)
     require(report["State"] == "checked" and report["Verified"] == 2 and report["Added"] == 1
             and report["SigningKeyMatched"] and not new.exists(), "unexpected preview")

@@ -121,8 +121,6 @@ S3 副本需在服务端为 `/usr/bin/python3` 安装 boto3。复制时会从目
 
 ## 换机后定位多个主池
 
-从控制备份重建后，旧节点排队中或尚未完成的副本恢复、批量读回和目录复查会标记为已中断。请先检查原恢复目录和渠道接收记录，再决定是否重新发起。旧副本清理申请会停止。重建时还会关闭全局自动连接巡检，把设有独立巡检间隔的分组改为仅手动检查。本机巡检设置和分组成员保留。核对来源和目标后，可在 **系统诊断** 中重新设置连接巡检间隔。
-
 使用独立保管的可信配置文件恢复时，`-pool` 指向默认主池。附加主池的挂载位置有变化时，可重复传入 `-primary-root 池名=绝对路径`。示例使用尚不存在的控制目录进行预检。
 
 ```bash
@@ -131,7 +129,37 @@ S3 副本需在服务端为 `/usr/bin/python3` 安装 boto3。复制时会从目
   -primary-root cold=/mnt/cold
 ```
 
-预检和正式重建都返回 `Impact`。其中 `BackupSchedules` 和 `BackupRuns` 分别统计将暂停的计划与取消的运行，`ReplicaCleanups` 统计待停止的副本清理申请，`ConnectionSchedules` 合计全局和独立分组的自动连接巡检计划，`Accounts` 统计将停用的账号，`AdditionalGrants` 统计将清除的附加角色授权。重建后如需启用账号，请重新选择角色和范围，并检查恢复目标配置文件中的授权。`DrillSchedules` 和 `DrillRuns` 分别合计主池与副本的演练计划和未完成演练，`Inspections` 统计未完成的完整性巡检。各项按控制备份保存时的状态计数。请同时核对 `Verified` 中的已验证版本数和 `Quarantined` 中的隔离记录。确认无误后移除 `-check` 再运行，创建只读恢复实例。映射只改变路径，所有主池仍须通过原仓库和池标识检查。使用加密控制备份时，将 `-trust` 及其参数替换为 `-from /media/offline/control.alink -control-key /media/keys/control.key`。
+使用加密控制备份时，将 `-trust` 及其参数替换为 `-from /media/offline/control.alink -control-key /media/keys/control.key`。映射只改变路径，所有主池仍须通过仓库和池标识检查。
+
+### 检查预检结果
+
+`-check` 在临时目录中重建索引，成功时返回 `State=checked`，不创建目标控制目录。先核对 `Repo` 是否为预期仓库，再检查版本。
+
+| 字段 | 含义 |
+| --- | --- |
+| `Verified` | 已通过校验的版本数 |
+| `Added` | 通过校验并补录进索引的版本数，已包含在 `Verified` 中 |
+| `Excluded` | 按删除记录排除的版本数 |
+| `Quarantined` | 未能确认的版本或异常目录项。逐项核对缺失、损坏和挂载情况 |
+| `Issues` | 有隔离项时列出版本或条目名、主池和原因。`missing` 表示目录缺失，`verification-failed` 表示校验未通过，`invalid-entry` 表示条目类型或名称异常。`default` 表示默认主池 |
+| `SigningKeyMatched` | 提供 `-signing-key` 且与仓库匹配时为 `true`。未提供时为 `false` |
+
+### 核对换机影响
+
+`Impact` 按控制备份保存时的状态统计。仅用 `-trust` 从主池重建时，没有旧控制库中的账号和排队任务，这些计数为零。
+
+| `Impact` 字段 | 正式重建时的处理 | 恢复后要核对的事项 |
+| --- | --- | --- |
+| `BackupSchedules`、`BackupRuns` | 暂停计划，取消未完成的备份运行 | 核对来源和最近版本，再启用计划 |
+| `ReplicaSchedules`、`ReplicaCleanups` | 暂停复制任务，停止旧清理申请 | 检查目标池及分卷，重新评估清理条件 |
+| `ArchiveChecks`、`ReplicaRestores`、`RestoreReviews` | 中断批量读回、副本恢复和目录复查 | 检查隔离目录已有文件，再决定是否重试 |
+| `Deliveries` | 中断恢复预览、下载、恢复和回退 | 核对原恢复目标，避免重复覆盖 |
+| `DrillSchedules`、`DrillRuns`、`Inspections` | 暂停主池与副本演练计划，中断未完成的演练和完整性巡检 | 重新安排演练，核对巡检结果 |
+| `ConnectionSchedules` | 关闭全局连接巡检，将独立定时分组改为手动 | 本机巡检设置和分组成员保留，可在 **系统诊断** 中重新设置间隔 |
+| `Notices` | 停用排队中、投递中和失败的旧通知 | 先查接收端记录，避免重复发送 |
+| `Accounts`、`AdditionalGrants` | 停用账号并清除附加角色 | 重新指定角色和范围，另查恢复目标配置文件中的授权 |
+
+核对完成后移除 `-check` 再运行。正式重建成功时返回 `State=recovered`。示例未提供签名密钥，适合只读恢复。需要接管后续备份时，预检和正式重建都应传入 `-signing-key`，指向独立保管的原仓库签名密钥文件。
 
 ## 管理来源主机
 
