@@ -65,9 +65,11 @@ python3 -B deploy/setup.py --home "$demo/instance" --source "$demo/source" --adm
 沿用上面的示例，停止服务后，可用安装账号登记第二个本地主池。父目录须存在，目标目录由程序创建，不能与数据源、控制目录或其他池重叠。
 
 ```bash
-"$demo/instance/alinkbackup" primary-add -state "$demo/instance/state" -name cold -pool "$demo/cold"
+"$demo/instance/console" primary-add -name cold -pool "$demo/cold"
 "$demo/instance/console" serve
 ```
+
+登记时会检查已有备份任务记录的本地来源，包括导出批次、虚拟机及 Windows 采集目录。新安装的 `console` 会自动传入配置，检查尚未运行的来源、业务连接、恢复目标及工作目录。使用旧启动脚本或自行部署时，直接执行 `alinkbackup primary-add`，另传 `-state`、`-sources`、`-profiles` 和 `-destinations` 指向服务实际使用的目录及配置。如有独立配置的副本池，再传入 `-targets /实际路径/targets.json`。
 
 管理员可在 **存储池 → 检测主池** 核对标识、试写、读回、硬链接和清理结果。检测只在所选池的工作目录写入 4 KiB 临时文件。停服后也可运行 `"$demo/instance/alinkbackup" primary-probe -state "$demo/instance/state" -name cold`。
 

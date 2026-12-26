@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 
 	"golang.org/x/sys/unix"
@@ -149,9 +150,42 @@ func (s *Store) loadPrimaries() error {
 	return nil
 }
 
+// Local batch jobs store a typed identity. Only strip the fixed prefix,
+// since colons are legal in the local path itself.
+func localJobRoot(identity string) string {
+	switch {
+	case strings.HasPrefix(identity, "export:"):
+		identity = strings.TrimPrefix(identity, "export:")
+	case strings.HasPrefix(identity, "vm:"):
+		_, identity, _ = strings.Cut(strings.TrimPrefix(identity, "vm:"), ":")
+	case strings.HasPrefix(identity, "windows:"):
+		_, rest, _ := strings.Cut(strings.TrimPrefix(identity, "windows:"), ":")
+		// The share component may contain a colon. Its last slash is
+		// the share separator, followed by the local path delimiter.
+		if strings.HasPrefix(rest, "//") {
+			_, rest, _ = strings.Cut(rest[2:], "/")
+		}
+		_, path, ok := strings.Cut(rest, ":/")
+		if !ok {
+			return ""
+		}
+		identity = "/" + path
+	}
+	if filepath.IsAbs(identity) {
+		return filepath.Clean(identity)
+	}
+	return ""
+}
+
 // AddPrimary is an offline operation. The existing pool lock serializes
 // configuration changes. A partially initialized root is never reused.
 func AddPrimary(state, name, root string) error {
+	return AddPrimaryChecked(state, name, root, nil)
+}
+
+// AddPrimaryChecked also checks service configuration under the pool lock,
+// before writing anything into the proposed pool.
+func AddPrimaryChecked(state, name, root string, check func(*Store) error) error {
 	s, err := Open(state)
 	if err != nil {
 		return err
@@ -172,8 +206,13 @@ func AddPrimary(state, name, root string) error {
 		return err
 	}
 	for _, row := range rows {
-		if filepath.IsAbs(row[0]) && overlap(root, filepath.Clean(row[0])) {
+		if source := localJobRoot(row[0]); source != "" && overlap(root, source) {
 			return errors.New("主池不能与已登记的备份源重叠")
+		}
+	}
+	if check != nil {
+		if err = check(s); err != nil {
+			return err
 		}
 	}
 	if err = os.Mkdir(root, 0700); err != nil {

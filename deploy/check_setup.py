@@ -63,6 +63,13 @@ with tempfile.TemporaryDirectory(prefix="alink-install-") as temp:
             raise RuntimeError("unexpected plan")
     db.close()
     installed, state = home / "alinkbackup", home / "state"
+    registration = [launch, "primary-add", "-name", "cold"]
+    for bad in (source / "nested", home / "recovered" / "nested"):
+        run(*registration, "-pool", bad, reject=True)
+        if bad.exists():
+            raise RuntimeError("failed pool registration left a directory")
+    run(*registration, "-pool", root / "cold")
+    run(launch, "check")
     saved = json.loads(run(installed, "backup", "-state", state, "-job", report["Plan"], "-source", source))
     sample.write_text("B")
     output = home / "recovered" / "test"

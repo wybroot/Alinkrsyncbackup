@@ -134,6 +134,10 @@ func run(ctx context.Context, args []string) error {
 	case "primary-probe":
 		f.StringVar(&name, "name", "default", "主池名称")
 	case "primary-add":
+		f.StringVar(&sources, "sources", "", "本机及远端来源配置")
+		f.StringVar(&targets, "targets", "", "复制目标配置")
+		f.StringVar(&profiles, "profiles", "", "业务连接模板")
+		f.StringVar(&destinations, "destinations", "", "恢复目标配置")
 		f.StringVar(&pool, "pool", "", "新的独立主池目录")
 		f.StringVar(&name, "name", "", "主池名称")
 	case "init":
@@ -178,7 +182,13 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	if op == "primary-add" {
-		return backup.AddPrimary(*state, name, pool)
+		if f.NArg() != 0 {
+			return errors.New("请检查主池登记参数")
+		}
+		if sources == "" && targets == "" && profiles == "" && destinations == "" {
+			return backup.AddPrimary(*state, name, pool)
+		}
+		return console.RegisterPrimary(*state, name, pool, sources, targets, profiles, destinations)
 	}
 	if op == "setup" {
 		if f.NArg() != 0 || *state != "" || check == passwordStdin {

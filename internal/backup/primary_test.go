@@ -160,3 +160,29 @@ func TestPrimaryReadIsolation(t *testing.T) {
 		must(t, e)
 	}
 }
+
+func TestPrimaryBatchSourceOverlap(t *testing.T) {
+	for _, prefix := range []string{"", "export:", "vm:088b62dd-cf4d-4270-8ff0-770021e3d63d:", "windows:desk::", "windows:desk://desk/data:", "windows:desk://desk/data:stamp:"} {
+		dir := t.TempDir()
+		state, src := filepath.Join(dir, "state"), filepath.Join(dir, "input:one")
+		must(t, Init(state, filepath.Join(dir, "pool")))
+		must(t, os.Mkdir(src, 0700))
+		s, err := Open(state)
+		must(t, err)
+		must(t, s.db.Exec("INSERT INTO jobs VALUES('batch',?)", prefix+src+"/"))
+		s.Close()
+		nested := filepath.Join(src, "pool")
+		if err = AddPrimary(state, "cold", nested); err == nil {
+			t.Fatal("accepted", prefix)
+		}
+		if _, err = os.Stat(nested); !os.IsNotExist(err) {
+			t.Fatal("created path", prefix)
+		}
+		must(t, AddPrimary(state, "cold", src+"-other"))
+	}
+	for _, remote := range []string{"database:postgresql:db:5432/db", "export:user@host:22//key", "user@host:22//key"} {
+		if localJobRoot(remote) != "" {
+			t.Fatal(remote)
+		}
+	}
+}

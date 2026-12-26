@@ -168,8 +168,9 @@ base=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
 case "${1:-serve}" in
     health) exec "$base/alinkbackup" health -state "$base/state" ;;
     check) shift; set -- -check "$@" ;;
+    primary-add) shift; exec "$base/alinkbackup" primary-add -state "$base/state" -sources "$base/sources.json" -profiles "$base/profiles.json" -destinations "$base/destinations.json" "$@" ;;
     serve) if [ "$#" -gt 0 ]; then shift; fi ;;
-    *) echo '用法 console [serve|check|health]' >&2; exit 2 ;;
+    *) echo '用法 console [serve|check|health|primary-add]' >&2; exit 2 ;;
 esac
 exec "$base/alinkbackup" serve -state "$base/state" -sources "$base/sources.json" -profiles "$base/profiles.json" -destinations "$base/destinations.json" -listen @ADDRESS@ "$@"
 `
