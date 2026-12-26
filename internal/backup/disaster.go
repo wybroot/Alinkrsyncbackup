@@ -137,7 +137,7 @@ func readCopy(file, keyPath string) (controlCopy, error) {
 type RecoveryImpact struct {
 	BackupSchedules, BackupRuns, ReplicaSchedules, ReplicaCleanups int
 	ArchiveChecks, ReplicaRestores, RestoreReviews, Deliveries     int
-	Notices, ConnectionSchedules, Accounts                         int
+	Notices, ConnectionSchedules, Accounts, AdditionalGrants       int
 }
 
 type Recovery struct {
@@ -313,6 +313,7 @@ func (s *Store) interruptRecoveredWork(impact *RecoveryImpact) error {
 		{"diagnostic_policy", "json_extract(body,'$.ConnectionMinutes')>0", &impact.ConnectionSchedules},
 		{"diagnostic_groups", "minutes>0", &impact.ConnectionSchedules},
 		{"accounts", "role!='disabled'", &impact.Accounts},
+		{"account_grants", "1=1", &impact.AdditionalGrants},
 	} {
 		if !tables[item.table] {
 			continue
@@ -335,6 +336,7 @@ func (s *Store) interruptRecoveredWork(impact *RecoveryImpact) error {
 		}
 	}
 	for _, item := range []struct{ table, sql string }{
+		{"account_grants", `DELETE FROM account_grants`},
 		{"diagnostic_policy", `UPDATE diagnostic_policy SET due=0,revision=lower(hex(randomblob(16))),body=json_set(body,'$.ConnectionMinutes',0)`},
 		{"diagnostic_groups", `UPDATE diagnostic_groups SET minutes=0,due=0,revision=lower(hex(randomblob(16))) WHERE minutes>0`},
 		{"deliveries", `UPDATE deliveries SET state='interrupted',phase='控制库重建，请核对恢复目标' WHERE state IN ('previewing','preview','running','downloading','reverting')`},
@@ -513,7 +515,7 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 			for _, q := range []string{
 				"UPDATE plans SET due=0",
 				"UPDATE queue SET state='canceled',ended=unixepoch(),phase='控制库重建' WHERE state IN ('running','queued','canceling')",
-				"UPDATE accounts SET role='disabled',hash='',revision=''",
+				"UPDATE accounts SET role='disabled',scope='',salt='',hash='',revision=lower(hex(randomblob(16)))",
 			} {
 				if err := s.db.Exec(q); err != nil {
 					return err

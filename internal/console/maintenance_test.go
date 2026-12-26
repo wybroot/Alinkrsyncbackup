@@ -78,6 +78,7 @@ func TestDailyRestoreSuspendsWebOperations(t *testing.T) {
 		must(t, f.c.db.Exec("INSERT INTO replica_cleanup(copy,ticket,state,due,manifest) SELECT id,origin,origin,unixepoch()-1,'old' FROM copies WHERE origin=?", state))
 	}
 	for _, q := range []string{
+		`INSERT INTO account_grants VALUES('boss','restorer','web')`,
 		`INSERT INTO diagnostic_policy VALUES(1,'old','{"LocalMinutes":35,"ConnectionMinutes":20,"Failures":2,"KeepDays":7}',1)`,
 		`INSERT INTO diagnostic_groups VALUES('week','old','工作日',30,1,0,0)`,
 		`INSERT INTO diagnostic_members VALUES('host-web','week')`,
@@ -112,7 +113,7 @@ func TestDailyRestoreSuspendsWebOperations(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "new")
 	preview, err := backup.RecoverNode(t.Context(), dest, "", archive, key, "", true)
 	must(t, err)
-	want := backup.RecoveryImpact{BackupSchedules: 1, BackupRuns: 1, ReplicaSchedules: 1, ReplicaCleanups: 2, ArchiveChecks: 1, ReplicaRestores: 1, RestoreReviews: 1, Deliveries: 1, Notices: 1, ConnectionSchedules: 2, Accounts: 1}
+	want := backup.RecoveryImpact{BackupSchedules: 1, BackupRuns: 1, ReplicaSchedules: 1, ReplicaCleanups: 2, ArchiveChecks: 1, ReplicaRestores: 1, RestoreReviews: 1, Deliveries: 1, Notices: 1, ConnectionSchedules: 2, Accounts: 1, AdditionalGrants: 1}
 	if preview.Impact != want {
 		t.Fatalf("preview %+v want %+v", preview.Impact, want)
 	}
@@ -127,7 +128,7 @@ func TestDailyRestoreSuspendsWebOperations(t *testing.T) {
 	db, err := catalog.Open(filepath.Join(dest, "catalog.db"), false)
 	must(t, err)
 	defer db.Close()
-	for _, q := range []string{"SELECT 1 FROM replica_cleanup WHERE state IN ('waiting','deleting')", "SELECT 1 FROM copies WHERE state='retiring'", "SELECT 1 FROM plans WHERE due>0", "SELECT 1 FROM queue WHERE state='queued'", "SELECT 1 FROM accounts WHERE role!='disabled'", "SELECT 1 FROM protection WHERE locked=0 OR expires!=0"} {
+	for _, q := range []string{"SELECT 1 FROM replica_cleanup WHERE state IN ('waiting','deleting')", "SELECT 1 FROM copies WHERE state='retiring'", "SELECT 1 FROM plans WHERE due>0", "SELECT 1 FROM queue WHERE state='queued'", "SELECT 1 FROM accounts WHERE role!='disabled' OR scope!='' OR salt!='' OR hash!='' OR revision=''", "SELECT 1 FROM account_grants", "SELECT 1 FROM protection WHERE locked=0 OR expires!=0"} {
 		rows, err := db.Query(q)
 		must(t, err)
 		if len(rows) > 0 {
