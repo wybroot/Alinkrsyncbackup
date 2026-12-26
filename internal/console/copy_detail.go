@@ -6,8 +6,8 @@ func (c *Console) copyDetail(s session, id string) (any, error) {
 	if !s.canRun() && s.Role != "auditor" {
 		return nil, problem("无复制详情权限")
 	}
-	rows, err := c.records("id job name origin target dataTime bytes created attempts state phase checked warningSince",
-		`SELECT c.id,r.job,p.name,c.origin,r.target,c.data_time,c.bytes,c.created,c.attempts,c.state,c.phase,c.checked,w.opened
+	rows, err := c.records("id job name origin target dataTime bytes created attempts state phase checked warningSince enabled",
+		`SELECT c.id,r.job,p.name,c.origin,r.target,c.data_time,c.bytes,c.created,c.attempts,c.state,c.phase,c.checked,w.opened,r.enabled
  FROM copies c JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
  LEFT JOIN readback_warnings w ON w.copy=c.id WHERE c.id=? AND `+jobScopeSQL, id, s.Scope)
 	if err != nil {

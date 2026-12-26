@@ -1321,3 +1321,18 @@ test("manual rerun is scoped to writable active plans without pending retries",(
  run('data.flows=[];data.jobs[0].archived="1"');assert.ok(!has());
  run('data.jobs[0].archived="0"');assert.ok(has());
 });
+
+test("copy retry distinguishes a failed upload from a failed recheck",()=>{
+ const {run}=consoleUI();
+ run('globalThis.item={id:"3",state:"failed",checked:"0",enabled:"1"}');
+ assert.match(run("copyDetailActions(item)"),/重试原版本/);
+ run('item.checked="123";data.me.Role="operator"');
+ assert.match(run("copyDetailActions(item)"),/重试复核/);
+ run('data.me.Role="auditor"');
+ assert.doesNotMatch(run("copyDetailActions(item)"),/copy-retry/);
+ run('data.me.Role="admin";item.enabled="0"');
+ assert.match(run("copyDetailActions(item)"),/任务已暂停/);
+ assert.doesNotMatch(run("copyDetailActions(item)"),/copy-retry/);
+ run('item.state="succeeded"');
+ assert.equal(run("copyDetailActions(item)"),"");
+});

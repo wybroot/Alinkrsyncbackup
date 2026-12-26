@@ -419,11 +419,20 @@ function runDetailHTML({run:r,attempts,stages=[],latest}){
  table("首次运行与自动重试",["次数","运行 ID","状态","入队时间"],attempts.map(a=>[
  Number(a.attempt)?"重试 "+esc(a.attempt):"首次运行",a.id===r.id?esc(a.id):button("run-detail",esc(a.id),a.id),badge(a.state),when(a.created)]));
 }
+function copyDetailActions(c){
+ if(c.state!=="failed")return "";
+ const verify=Number(c.checked)>0;
+ const message=verify?"复核失败。该副本已暂停用于恢复，请核对存储连接及已发布分卷的完整性。":"此副本尚未通过读回校验。请检查目标连接和可用空间，重试将继续使用同一主版本。";
+ const action=c.enabled==="0"?"复制任务已暂停，请先恢复任务。":
+  ["admin","operator"].includes(data.me.Role)?button("copy-retry",verify?"重试复核":"重试原版本",c.id):"";
+ return '<p class="hint">'+message+action+'</p>';
+}
 function copyDetailHTML({copy:c,attempts}){
  const state=c.warningSince&&c.state==="succeeded"?"":badge(c.state);
  return "<h3>"+esc(c.name)+" → "+esc(c.target)+" "+state+readbackWarning(c.warningSince)+"</h3>"+
  "<p>源版本 "+esc(c.origin)+" · 逻辑大小 "+size(c.bytes)+"</p>"+
  "<p>"+progress(c)+"</p><p>创建于 "+when(c.created)+" · 上次读回通过 "+when(c.checked)+"</p>"+
+ copyDetailActions(c)+
  table("复制与复核记录",["次数 / 操作","开始 / 结束","限速 / 超时","状态","最后阶段 / 结果"],attempts.map(a=>[
   "第 "+esc(a.attempt)+" 次 · "+(a.kind==="verify"?"复核":"复制"),
   when(a.started)+"<small>"+when(a.ended)+"</small>",
@@ -433,7 +442,7 @@ function copyDetailHTML({copy:c,attempts}){
  '<p class="hint">累计 '+esc(c.attempts)+' 次，最多显示最近 50 条已记录的尝试。传输完成后仍需读回校验，请以最终状态为准。</p>';
 }
 async function updateRunDetail(watch){
- if(!watch||watch.pending||runWatch!==watch||!dialog.open)return;
+ if(!watch||watch.pending||watch.submitting||runWatch!==watch||!dialog.open)return;
  watch.pending=true;
  try{
   const result=await api((watch.copy?"copies/":"runs/")+encodeURIComponent(watch.id));
@@ -736,15 +745,16 @@ document.addEventListener("click",async e=>{
    await api("versions/"+id+"/"+op,"POST",{});
    await refresh();toast(op==="verify"?"已申请读回校验":"已更新保护状态");return;
   }
-  if(op==="run-again"){
-   const watch=runWatch;
-   if(!watch||watch.job!==id||watch.submitting||!confirmFlow(id))return;
+  if(op==="run-again"||op==="copy-retry"){
+   const watch=runWatch,copy=op==="copy-retry";
+   if(!watch||watch.submitting)return;
+   if(copy?(!watch.copy||watch.id!==id):(watch.copy||watch.job!==id||!confirmFlow(id)))return;
    watch.submitting=true;
    try{
-    const result=await api("jobs/"+id+"/runs","POST",{});
+    const result=await api(copy?"copies/"+id+"/retry":"jobs/"+id+"/runs","POST",{});
     if(runWatch!==watch||!dialog.open||data?.me.CSRF!==watch.session)return;
     $("#detail").textContent="读取中…";
-    runWatch={id:result.id,session:watch.session,active:true};
+    runWatch={id:copy?id:result.id,copy,session:watch.session,active:true};
     await updateRunDetail(runWatch);
    }catch(error){
     if(runWatch===watch&&dialog.open){
@@ -781,7 +791,7 @@ document.addEventListener("click",async e=>{
  }catch(err){
   if(dialog.open&&(op.startsWith("archive-")||op.startsWith("incident-")||op.startsWith("task-")||op.startsWith("backfill-")))$("#dialogError").textContent=err.message;
   else toast(err.message);
- }finally{btn.disabled=op==="run-again"&&Boolean(runWatch?.submitting)}
+ }finally{btn.disabled=["run-again","copy-retry"].includes(op)&&Boolean(runWatch?.submitting)}
 });
 $("#login").onsubmit=async e=>{
  e.preventDefault();
