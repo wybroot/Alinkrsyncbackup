@@ -99,7 +99,7 @@ func (c *Console) Handler() http.Handler {
 		"POST /api/v1/jobs/{id}/inspections/{op}", "POST /api/v1/replicas/{id}/inspections/{op}",
 		"POST /api/v1/jobs/{id}/drills/{op}",
 		"POST /api/v1/replicas/{id}/drills/{op}",
-		"GET /api/v1/incidents/{id}", "POST /api/v1/incidents/{id}/notes", "POST /api/v1/incidents/{id}/recheck",
+		"GET /api/v1/incidents/{id}", "GET /api/v1/incidents/{id}/notices", "POST /api/v1/incidents/{id}/notes", "POST /api/v1/incidents/{id}/recheck",
 		"POST /api/v1/archive-points/{id}/previous", "POST /api/v1/archive-points/{id}/timeline", "POST /api/v1/archive-points/{id}/verify-file",
 		"GET /api/v1/archive-points/{id}/alternatives", "POST /api/v1/archive-points/{id}/alternative-preview", "POST /api/v1/archive-points/{id}/alternative-check",
 		"GET /api/v1/archive-points/{id}/bases", "POST /api/v1/archive-points/{id}/compare", "POST /api/v1/archive-points/{id}/deleted",
@@ -294,6 +294,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		out, err = c.diagnosticDetail(s, id)
 	case "GET /api/v1/notices/{id}":
 		out, err = c.noticeDetail(s, id)
+	case "GET /api/v1/incidents/{id}/notices":
+		out, err = c.incidentNotices(s, id, r.URL.Query().Get("before"))
 	case "GET /api/v1/incidents/{id}":
 		out, err = c.incidentDetail(s, id, r.URL.Query().Get("before"))
 	case "GET /api/v1/me":

@@ -16,6 +16,7 @@ func noticeSchema(db *catalog.DB) error {
 		`CREATE TABLE IF NOT EXISTS incidents(id INTEGER PRIMARY KEY,job TEXT NOT NULL,kind TEXT NOT NULL,opened INTEGER NOT NULL,closed INTEGER,ack TEXT DEFAULT '')`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS one_incident ON incidents(job,kind) WHERE closed IS NULL`,
 		`CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY,incident INTEGER,route TEXT NOT NULL,fingerprint TEXT NOT NULL,event TEXT NOT NULL,created INTEGER NOT NULL,state TEXT DEFAULT 'queued',due INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,detail TEXT DEFAULT '',UNIQUE(incident,route,fingerprint,event))`,
+		`CREATE INDEX IF NOT EXISTS outbox_incident ON outbox(incident)`,
 		`CREATE TABLE IF NOT EXISTS notice_attempts(notice TEXT NOT NULL REFERENCES outbox(id) ON DELETE CASCADE,attempt INTEGER NOT NULL,started INTEGER NOT NULL,ended INTEGER,state TEXT NOT NULL,detail TEXT DEFAULT '',due INTEGER DEFAULT 0,PRIMARY KEY(notice,attempt))`,
 		`CREATE TABLE IF NOT EXISTS maintenance_notices(id TEXT PRIMARY KEY REFERENCES outbox(id) ON DELETE CASCADE,group_id TEXT NOT NULL,revision TEXT NOT NULL,starts INTEGER NOT NULL,ends INTEGER NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS maintenance_notice_pending ON outbox(state) WHERE event='maintenance'`,
@@ -291,7 +292,8 @@ func (c *Console) notificationWorker(ctx context.Context) error {
 }
 
 const noticeColumns = "id route event job kind created state attempts due detail closed"
-const noticeSelect = `SELECT o.id,o.route,coalesce(f.stage,o.event),coalesce(p.name,i.job,'@system'),coalesce(i.kind,CASE WHEN o.event='maintenance' THEN 'maintenance-window' ELSE 'test' END),o.created,o.state,o.attempts,o.due,o.detail,i.closed
+const noticeSelect = "SELECT " + noticeFields
+const noticeFields = `o.id,o.route,coalesce(f.stage,o.event),coalesce(p.name,i.job,'@system'),coalesce(i.kind,CASE WHEN o.event='maintenance' THEN 'maintenance-window' ELSE 'test' END),o.created,o.state,o.attempts,o.due,o.detail,i.closed
 		FROM outbox o LEFT JOIN notice_followups f ON f.id=o.id LEFT JOIN incidents i ON i.id=o.incident LEFT JOIN plans p ON p.id=i.job`
 
 func (c *Console) noticeDetail(s session, id string) (any, error) {
@@ -310,4 +312,32 @@ func (c *Console) noticeDetail(s session, id string) (any, error) {
 		return nil, err
 	}
 	return map[string]any{"notice": rows[0], "attempts": attempts}, nil
+}
+
+func (c *Console) incidentNotices(s session, id, before string) (any, error) {
+	if s.Role != "admin" {
+		return nil, problem("仅管理员可查看通知投递记录")
+	}
+	if _, err := incidentNumber(id); err != nil {
+		return nil, err
+	}
+	query := "SELECT o.rowid," + noticeFields + " WHERE o.incident=?"
+	args := []string{id}
+	if before != "" {
+		if _, err := incidentNumber(before); err != nil {
+			return nil, err
+		}
+		query += " AND o.rowid<?"
+		args = append(args, before)
+	}
+	rows, err := c.records("cursor "+noticeColumns, query+" ORDER BY o.rowid DESC LIMIT 26", args...)
+	if err != nil {
+		return nil, err
+	}
+	next := ""
+	if len(rows) > 25 {
+		rows = rows[:25]
+		next = rows[24]["cursor"]
+	}
+	return map[string]any{"notices": rows, "next": next}, nil
 }

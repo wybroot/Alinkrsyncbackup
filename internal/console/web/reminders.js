@@ -68,10 +68,10 @@ function noticeDetail(o,v){
  return esc(o.detail)+(o.state==="queued"?(muted?"<small>静默中，结束后重新检查</small>":o.due!=="0"?"<small>下次尝试 "+when(o.due)+"</small>":""):"");
 }
 
-function noticeAttemptsHTML({notice:o,attempts}){
+function noticeAttemptsHTML({notice:o,attempts},op="notice-detail"){
  const more=Number(o.attempts)>attempts.length?"仅展示最近 50 次有明细的投递。升级前的尝试可能只有计数。":"";
  return "<p>"+esc(o.route)+" · "+esc(o.job)+" · "+esc(noticeEvents[o.event]||o.event)+" · "+badge(o.state)+"</p>"+
-  "<p>消息编号 "+esc(o.id)+" · 已尝试 "+esc(o.attempts)+" 次 "+button("notice-detail","刷新记录",o.id)+"</p>"+
+  "<p>消息编号 "+esc(o.id)+" · 已尝试 "+esc(o.attempts)+" 次 "+button(op,"刷新记录",o.id)+"</p>"+
   table("投递尝试",["次数","开始","结束","状态","渠道回执","计划重试"],attempts.map(a=>[
    esc(a.attempt),when(a.started),when(a.ended),badge(a.state),esc(a.detail)||"—",when(a.due)
   ]),"暂无投递明细")+'<p class="hint">'+more+"渠道接受消息后，仍需在接收端确认实际送达。服务中断时，未取得回执的尝试可能已送达。</p>";

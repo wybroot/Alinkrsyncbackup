@@ -665,6 +665,16 @@ test("reminder settings, quiet hours, delivery labels and roles",()=>{
  assert.doesNotMatch(nav(),/告警通知/);
  assert.doesNotMatch(html(),/设置提醒策略/);
 });
+test("incident-linked notifications keep paging and retry actions separate",()=>{
+ const {run}=consoleUI();
+ const html=run(`incidentNoticeHTML("42","123",{notices:[{id:"abc",route:"<hook>",event:"resolved",state:"failed",detail:"<detail>"}],next:"15"})`);
+ assert.match(html,/最新通知/);
+ assert.match(html,/data-id="42\/15"/);
+ assert.match(html,/incident-attempts/);
+ assert.match(html,/恢复/);
+ assert.doesNotMatch(html,/<hook>|<detail>|notice-retry/);
+ assert.match(run('incidentNoticeHTML("42","",{notices:[]})'),/没有外部投递记录/);
+});
 test("incident history, claim and notes preserve permissions and escaping",async()=>{
  const {run,html,nav}=consoleUI();
  run(`const item={id:"11",name:"<name>",kind:"backup",opened:"168",status:"pending",elapsed:"90061",ack:"",notes:"0"};

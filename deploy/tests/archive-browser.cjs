@@ -212,6 +212,18 @@ async function main() {
     assert.deepEqual(await failedRisk(),[]);
     assert.deepEqual((await copyState()).attempts.map(item=>item.state),["succeeded","failed","succeeded"]);
     await page.keyboard.press("Escape");
+    await page.locator('nav [data-id="incidents"]').click();
+    const closedIncident=page.locator("#body tr").filter({hasText:"副本 #"+vaultCopy.id}).filter({hasText:"已解除"});
+    await closedIncident.locator('[data-do="incident-detail"]').click();
+    const draft=page.locator("#incidentNote textarea");
+    await draft.fill("尚未提交的复盘备注");
+    await action("incident-notices").click();
+    const related=page.locator("#incidentNotices tbody tr");
+    await related.filter({hasText:"恢复"}).waitFor();
+    await related.filter({hasText:"告警"}).locator('[data-do="incident-attempts"]').click();
+    await page.locator("#incidentAttempts").getByText(/消息编号/).waitFor();
+    assert.equal(await draft.inputValue(),"尚未提交的复盘备注");
+    await page.keyboard.press("Escape");
     await page.locator('nav [data-id="versions"]').click();
     await action("archive-open").click();
     await action("archive-files", row("vault")).click();
@@ -675,7 +687,7 @@ async function main() {
     assert.equal(await team.evaluate(()=>data.me.Scope),opGrant);
     await team.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, failedVersionLink:true, copyAlternatives:true, noticeAttempts:true, targetRisk:true, replicaQuarantine:true, replicaRecheck:true, manualRerun:true, stageTimeline:true, copyDetail:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json","zip"], auditCanceled:true, hostGrouping: true, grantRevoked: true, lostGrantResponse:true, operatorJob:true, restrictedPrimary:true, staleLoginResponse:true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
+    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, failedVersionLink:true, copyAlternatives:true, noticeAttempts:true, incidentNotifications:true, targetRisk:true, replicaQuarantine:true, replicaRecheck:true, manualRerun:true, stageTimeline:true, copyDetail:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json","zip"], auditCanceled:true, hostGrouping: true, grantRevoked: true, lostGrantResponse:true, operatorJob:true, restrictedPrimary:true, staleLoginResponse:true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
       exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", directoryReviews: dirs.Counts, fileLocations: trace.Items.length, fileCheck: trace.Items[0].check, nextBatchFiles: 3, pending: complete.Pending,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,

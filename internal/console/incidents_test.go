@@ -139,3 +139,47 @@ func TestIncidentHistoryAndUpgrade(t *testing.T) {
 		t.Fatal(older)
 	}
 }
+
+func TestIncidentNoticePages(t *testing.T) {
+	f := setup(t)
+	c := f.c
+	admin := f.login(t, "boss", "admin", "")
+	must(t, c.ConfigureChannels(routeFile(t)))
+	job := admin.job(t)
+	must(t, backup.Alarm(c.db, job, "backup", "故障"))
+	must(t, backup.Alarm(c.db, job, "source", "无关事件"))
+	for i := range 25 {
+		id := "follow" + stamp(int64(i))
+		must(t, c.db.Exec("INSERT INTO outbox(id,incident,route,fingerprint,event,created) VALUES(?,1,'hook','fp',?,unixepoch())", id, "reminder:"+id))
+		must(t, c.db.Exec("INSERT INTO notice_followups(id,initial,stage) SELECT ?,id,'reminder' FROM outbox WHERE incident=1 AND event='raised'", id))
+	}
+	path := "incidents/1/notices"
+	f.login(t, "other", "operator", "web").call(t, "GET", path, "", 403)
+	admin.call(t, "GET", path+"?before=0", "", 400)
+	admin.call(t, "GET", "incidents/bad/notices", "", 400)
+	var page struct {
+		Notices []record
+		Next    string
+	}
+	read := func(query string) {
+		t.Helper()
+		raw := admin.call(t, "GET", path+query, "", 200)
+		if strings.Contains(raw, "fingerprint") || strings.Contains(raw, "source") || strings.Contains(raw, "example.invalid") {
+			t.Fatal("unrelated or private notice")
+		}
+		must(t, json.Unmarshal([]byte(raw), &page))
+	}
+	read("")
+	if len(page.Notices) != 25 || page.Next == "" || page.Notices[0]["event"] != "reminder" {
+		t.Fatal(page)
+	}
+	must(t, backup.Alarm(c.db, job, "backup", ""))
+	read("?before=" + page.Next)
+	if len(page.Notices) != 1 || page.Next != "" || page.Notices[0]["event"] != "raised" {
+		t.Fatal(page)
+	}
+	read("")
+	if page.Notices[0]["event"] != "resolved" {
+		t.Fatal(page)
+	}
+}

@@ -59,7 +59,8 @@ function incidentHTML(v,older){
   (i.ack?'<small>认领人 '+esc(i.ack)+" · 认领时间 "+(i.claimed?when(i.claimed):"未记录")+'</small>':"")+
   (i.status==="resolved"?"<small>解除时间 "+when(i.closed)+"</small>":"")+
   (i.status==="abandoned"?"<small>放弃时间 "+(i.abandoned?when(i.abandoned):"未记录")+"</small>":"")+
-  incidentReadbackHTML(i,v.Readback,older)+(older?"":form)+'<h3>处置记录 · 最新在前</h3>'+
+  incidentReadbackHTML(i,v.Readback,older)+(older?"":form)+
+  '<div id="incidentNotices">'+button("incident-notices","查看关联通知",i.id)+'</div><h3>处置记录 · 最新在前</h3>'+
   (events?'<ol>'+events+'</ol>':'<p class="hint">升级前的告警没有详细处置记录。</p>')+
   '<div class="pager">'+(older?button("incident-detail","回到最新",i.id):"")+
   (v.Next?button("incident-older","更早记录",i.id+"/"+v.Next):"")+'</div></section>';
@@ -94,7 +95,34 @@ async function openIncident(id,before=""){
  };
 }
 
+function incidentNoticeHTML(id,before,{notices,next}){
+ return table("关联通知",["渠道","事件","时间","投递状态","操作"],notices.map(o=>[
+  esc(o.route),esc(noticeEvents[o.event]||o.event),when(o.created),badge(o.state)+"<small>"+esc(o.detail)+"</small>",button("incident-attempts","投递详情",o.id)
+ ]),"本条告警没有外部投递记录")+
+ '<div class="pager">'+button("incident-notices",before?"最新通知":"刷新通知",id)+
+ (next?button("incident-notices","更早通知",id+"/"+next):"")+'</div><div id="incidentAttempts"></div>';
+}
+
+async function incidentNotices(op,key){
+ const attempts=op==="incident-attempts";
+ const target=attempts?$("#incidentAttempts"):$("#incidentNotices");
+ if(!target||!dialog.open||data?.me.Role!=="admin")return;
+ const [id,before]=key.split("/");
+ const session=data.me.CSRF;
+ const path=attempts?"notices/"+encodeURIComponent(id):"incidents/"+encodeURIComponent(id)+"/notices"+(before?"?before="+encodeURIComponent(before):"");
+ target.innerHTML='<p role="status">正在读取…</p>';
+ const pending=target.firstElementChild;
+ const current=()=>dialog.open&&target.isConnected&&pending===target.firstElementChild&&data?.me.CSRF===session;
+ try{
+  const v=await api(path);
+  if(current())target.innerHTML=attempts?noticeAttemptsHTML(v,op):incidentNoticeHTML(id,before,v);
+ }catch(e){
+  if(current())target.innerHTML='<p role="alert">'+esc(e.message)+"</p>"+button(op,"重新读取",key);
+ }
+}
+
 async function incidentCommand(op,id){
+ if(op==="incident-notices"||op==="incident-attempts")return incidentNotices(op,id);
  if(op==="incident-detail")return openIncident(id);
  if(op==="incident-alternatives"){
   if(!dialog.open||data?.me.Role!=="admin")return;
