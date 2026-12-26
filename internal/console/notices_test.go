@@ -85,10 +85,25 @@ func TestNoticeOutbox(t *testing.T) {
 		return receipt{false, false, "HTTP 400"}
 	})
 	must(t, err)
+	route := "notices/" + p.ID
+	operator.call(t, "GET", route, "", 403)
+	admin.call(t, "GET", "notices/unknown", "", 403)
 	admin.call(t, "POST", "notices/"+p.ID+"/retry", "{}", 200)
 	admin.call(t, "POST", "notices/"+p.ID+"/retry", "{}", 403)
 	_, err = c.sendOne(t.Context(), 420, send)
 	must(t, err)
+	raw := admin.call(t, "GET", route, "", 200)
+	var view struct {
+		Notice   record
+		Attempts []record
+	}
+	must(t, json.Unmarshal([]byte(raw), &view))
+	if strings.Contains(raw, "example.invalid") || strings.Contains(raw, "fingerprint") || strings.Contains(raw, strings.Repeat("z", 32)) || view.Notice["attempts"] != "3" || len(view.Attempts) != 3 {
+		t.Fatal("invalid notice detail")
+	}
+	if view.Attempts[2]["state"] != "interrupted" || view.Attempts[2]["ended"] != "" || view.Attempts[1]["detail"] != "HTTP 400" || view.Attempts[0]["state"] != "succeeded" || view.Attempts[0]["attempt"] != "3" {
+		t.Fatal(view.Attempts)
+	}
 	rows, err := c.db.Query("SELECT count(*) FROM queue")
 	must(t, err)
 	if rows[0][0] != "0" {

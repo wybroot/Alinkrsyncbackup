@@ -633,6 +633,18 @@ test("diagnostic history paging, changes, alert links and admin-only visibility"
  run('data.me.Role="operator";render()');
  assert.doesNotMatch(html(),/巡检历史|查看对比|&lt;admin&gt;/);
 });
+test("notification history distinguishes retries, interrupted attempts and legacy counts",()=>{
+ const {run}=consoleUI();
+ const html=run(`noticeAttemptsHTML({notice:{id:"<id>",route:"<hook>",job:"docs",event:"raised",state:"succeeded",attempts:"4"},attempts:[
+ {attempt:"4",started:"300",ended:"301",state:"succeeded",detail:"HTTP 202"},
+ {attempt:"3",started:"200",state:"interrupted"},
+ {attempt:"2",started:"100",ended:"101",state:"failed",detail:"<bad>",due:"160"}]})`);
+ assert.match(html,/HTTP 202/);
+ assert.match(html,/已中断/);
+ assert.match(html,/升级前/);
+ assert.match(html,/&lt;bad&gt;/);
+ assert.doesNotMatch(html,/<hook>|<id>|<bad>/);
+});
 test("reminder settings, quiet hours, delivery labels and roles",()=>{
  const {run,html,nav}=consoleUI();
  run(`page="notices";data.incidents=[];data.channels={hook:"webhook"};data.reminders={Policy:{UnclaimedMinutes:10,EscalateMinutes:60,RepeatMinutes:15,QuietStart:"22:00",QuietEnd:"07:00",Zone:"Asia/Shanghai"},Quiet:true};

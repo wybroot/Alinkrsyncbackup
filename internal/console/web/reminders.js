@@ -67,3 +67,25 @@ function noticeDetail(o,v){
  const muted=v?.Quiet&&["reminder","escalated"].includes(o.event);
  return esc(o.detail)+(o.state==="queued"?(muted?"<small>静默中，结束后重新检查</small>":o.due!=="0"?"<small>下次尝试 "+when(o.due)+"</small>":""):"");
 }
+
+function noticeAttemptsHTML({notice:o,attempts}){
+ const more=Number(o.attempts)>attempts.length?"仅展示最近 50 次有明细的投递。升级前的尝试可能只有计数。":"";
+ return "<p>"+esc(o.route)+" · "+esc(o.job)+" · "+esc(noticeEvents[o.event]||o.event)+" · "+badge(o.state)+"</p>"+
+  "<p>消息编号 "+esc(o.id)+" · 已尝试 "+esc(o.attempts)+" 次 "+button("notice-detail","刷新记录",o.id)+"</p>"+
+  table("投递尝试",["次数","开始","结束","状态","渠道回执","计划重试"],attempts.map(a=>[
+   esc(a.attempt),when(a.started),when(a.ended),badge(a.state),esc(a.detail)||"—",when(a.due)
+  ]),"暂无投递明细")+'<p class="hint">'+more+"渠道接受消息后，仍需在接收端确认实际送达。服务中断时，未取得回执的尝试可能已送达。</p>";
+}
+async function openNoticeDetail(id){
+ if(page!=="notices"||data?.me.Role!=="admin")return;
+ const session=data.me.CSRF;
+ show("通知投递详情",'<p role="status">正在读取投递记录…</p>');
+ const loading=$("#detail").firstElementChild;
+ const current=()=>dialog.open&&page==="notices"&&data?.me.CSRF===session&&$("#detail").firstElementChild===loading;
+ try{
+  const detail=await api("notices/"+encodeURIComponent(id));
+  if(current())$("#detail").innerHTML=noticeAttemptsHTML(detail);
+ }catch(e){
+  if(current())$("#detail").innerHTML='<p role="alert">'+esc(e.message)+"</p>"+button("notice-detail","重新读取",id);
+ }
+}

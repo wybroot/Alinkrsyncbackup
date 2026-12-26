@@ -113,7 +113,7 @@ func (c *Console) Handler() http.Handler {
 		"GET /api/v1/replicas/{id}/coverage", "POST /api/v1/replicas/{id}/backfills/preview", "POST /api/v1/replicas/{id}/backfills/apply",
 		"GET /api/v1/replicas/{id}/backfills", "GET /api/v1/backfills/{id}", "POST /api/v1/backfills/{id}/retry",
 		"POST /api/v1/stagger-batches/preview", "POST /api/v1/stagger-batches/apply", "POST /api/v1/stagger-batches/{id}/restore", "GET /api/v1/stagger-batches", "GET /api/v1/stagger-batches/{id}",
-		"POST /api/v1/jobs/{id}/stagger/preview", "POST /api/v1/jobs/{id}/stagger/apply", "GET /api/v1/task-calendar", "GET /api/v1/maintenance-calendar", "GET /api/v1/diagnostics/{id}", "POST /api/v1/diagnostics/{op}", "PUT /api/v1/diagnostics/policy", "POST /api/v1/diagnostic-groups/{op}", "PUT /api/v1/reminders", "POST /api/v1/notices/{id}/{op}",
+		"POST /api/v1/jobs/{id}/stagger/preview", "POST /api/v1/jobs/{id}/stagger/apply", "GET /api/v1/task-calendar", "GET /api/v1/maintenance-calendar", "GET /api/v1/diagnostics/{id}", "POST /api/v1/diagnostics/{op}", "PUT /api/v1/diagnostics/policy", "POST /api/v1/diagnostic-groups/{op}", "PUT /api/v1/reminders", "GET /api/v1/notices/{id}", "POST /api/v1/notices/{id}/{op}",
 		"POST /api/v1/targets/{id}/register",
 		"PUT /api/v1/jobs/{id}/freshness", "PUT /api/v1/jobs/{id}/flow", "PUT /api/v1/jobs/{id}/options", "POST /api/v1/jobs/preview", "POST /api/v1/jobs/sample", "PUT /api/v1/jobs/{id}/notifications",
 		"POST /api/v1/targets/{id}/probe", "POST /api/v1/jobs/{id}/replicas", "POST /api/v1/copies/{id}/{op}", "POST /api/v1/replicas/{id}/{op}",
@@ -292,6 +292,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		return
 	case "GET /api/v1/diagnostics/{id}":
 		out, err = c.diagnosticDetail(s, id)
+	case "GET /api/v1/notices/{id}":
+		out, err = c.noticeDetail(s, id)
 	case "GET /api/v1/incidents/{id}":
 		out, err = c.incidentDetail(s, id, r.URL.Query().Get("before"))
 	case "GET /api/v1/me":
@@ -813,9 +815,7 @@ func (c *Console) dashboard(r *http.Request, s session, q url.Values) (map[strin
 		}
 		get("jobRoutes", "job route", "SELECT job,route FROM job_routes ORDER BY job,route")
 		get("incidents", "id job kind opened ack", "SELECT i.id,coalesce(p.name,i.job),i.kind,i.opened,i.ack FROM incidents i LEFT JOIN plans p ON p.id=i.job WHERE i.closed IS NULL ORDER BY i.ack='' DESC,i.id DESC LIMIT 200")
-		get("outbox", "id route event job kind created state attempts due detail closed", `SELECT o.id,o.route,coalesce(f.stage,o.event),coalesce(p.name,i.job,'@system'),coalesce(i.kind,CASE WHEN o.event='maintenance' THEN 'maintenance-window' ELSE 'test' END),o.created,o.state,o.attempts,o.due,o.detail,i.closed
-		FROM outbox o LEFT JOIN notice_followups f ON f.id=o.id LEFT JOIN incidents i ON i.id=o.incident LEFT JOIN plans p ON p.id=i.job
-		ORDER BY o.state='failed' DESC,o.rowid DESC LIMIT 200`)
+		get("outbox", noticeColumns, noticeSelect+" ORDER BY o.state='failed' DESC,o.rowid DESC LIMIT 200")
 	}
 	if err == nil && q.Get("audit") != "1" {
 		result["audit"], _, err = c.auditPage(s, nil, 100)

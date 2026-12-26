@@ -37,6 +37,7 @@ async function main() {
   const password = randomBytes(24).toString("hex");
   const errors = [];
   let browser, server, page;
+  const offlineHook=net.createServer(socket=>socket.destroy());
   try {
     const src = dir("src"), dest = dir("out");
     fs.writeFileSync(path.join(src, "报告"), "only this file");
@@ -63,7 +64,11 @@ async function main() {
     await once(probe, "listening");
     const address = "127.0.0.1:" + probe.address().port;
     await new Promise(resolve => probe.close(resolve));
-    server = spawn(binary, args("serve", "-listen", address, "-sources", sources,
+    offlineHook.listen(0,"127.0.0.1");
+    await once(offlineHook,"listening");
+    fs.writeFileSync(file("hook.key"),randomBytes(32).toString("hex"),{mode:0o600});
+    const channels=config("channels.json",{offline:{Type:"webhook",URL:"https://127.0.0.1:"+offlineHook.address().port,SecretFile:file("hook.key")}});
+    server = spawn(binary, args("serve", "-notifications", channels, "-listen", address, "-sources", sources,
       "-destinations", destinations, "-targets", config("targets.json", pools)), { stdio: ["ignore", "ignore", "inherit"] });
     const url = "http://" + address;
     await waitUntil(async () => {
@@ -81,6 +86,16 @@ async function main() {
     await page.locator("#login [name=Password]").fill(password);
     await page.locator("#login button").click();
     await page.locator("#app").waitFor();
+
+    await page.locator('nav [data-id="notices"]').click();
+    await page.locator('[data-do="notice-test"][data-id="offline"]').click();
+    const testRow=page.locator("#body tr").filter({hasText:"连接或投递失败"}).filter({hasText:"渠道测试"});
+    await testRow.locator('[data-do="notice-detail"]').click();
+    await page.locator("#detail tbody tr").filter({hasText:"连接或投递失败"}).waitFor();
+    await page.locator('#detail [data-do="notice-detail"]').click();
+    await page.locator("#detail tbody tr").filter({hasText:"连接或投递失败"}).waitFor();
+    assert.doesNotMatch(await page.locator("#detail").textContent(),/127\.0\.0\.1|hook\.key/);
+    await page.keyboard.press("Escape");
 
     // Prepare two real copies via the authenticated web API.
     const request = (endpoint, body) => page.evaluate(([endpoint, body]) =>
@@ -660,7 +675,7 @@ async function main() {
     assert.equal(await team.evaluate(()=>data.me.Scope),opGrant);
     await team.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, failedVersionLink:true, copyAlternatives:true, targetRisk:true, replicaQuarantine:true, replicaRecheck:true, manualRerun:true, stageTimeline:true, copyDetail:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json","zip"], auditCanceled:true, hostGrouping: true, grantRevoked: true, lostGrantResponse:true, operatorJob:true, restrictedPrimary:true, staleLoginResponse:true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
+    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, failedVersionLink:true, copyAlternatives:true, noticeAttempts:true, targetRisk:true, replicaQuarantine:true, replicaRecheck:true, manualRerun:true, stageTimeline:true, copyDetail:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json","zip"], auditCanceled:true, hostGrouping: true, grantRevoked: true, lostGrantResponse:true, operatorJob:true, restrictedPrimary:true, staleLoginResponse:true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
       exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", directoryReviews: dirs.Counts, fileLocations: trace.Items.length, fileCheck: trace.Items[0].check, nextBatchFiles: 3, pending: complete.Pending,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,
@@ -669,6 +684,7 @@ async function main() {
     if (page && !page.isClosed()) console.error(await page.locator("#error,#dialogError,#detail").allTextContents(), errors);
     throw error;
   } finally {
+    if(offlineHook.listening)offlineHook.close();
     if (browser) await browser.close();
     if (server && server.exitCode === null && server.signalCode === null) {
       const stopped = once(server, "exit");

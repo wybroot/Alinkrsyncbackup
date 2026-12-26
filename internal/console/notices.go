@@ -16,6 +16,7 @@ func noticeSchema(db *catalog.DB) error {
 		`CREATE TABLE IF NOT EXISTS incidents(id INTEGER PRIMARY KEY,job TEXT NOT NULL,kind TEXT NOT NULL,opened INTEGER NOT NULL,closed INTEGER,ack TEXT DEFAULT '')`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS one_incident ON incidents(job,kind) WHERE closed IS NULL`,
 		`CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY,incident INTEGER,route TEXT NOT NULL,fingerprint TEXT NOT NULL,event TEXT NOT NULL,created INTEGER NOT NULL,state TEXT DEFAULT 'queued',due INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,detail TEXT DEFAULT '',UNIQUE(incident,route,fingerprint,event))`,
+		`CREATE TABLE IF NOT EXISTS notice_attempts(notice TEXT NOT NULL REFERENCES outbox(id) ON DELETE CASCADE,attempt INTEGER NOT NULL,started INTEGER NOT NULL,ended INTEGER,state TEXT NOT NULL,detail TEXT DEFAULT '',due INTEGER DEFAULT 0,PRIMARY KEY(notice,attempt))`,
 		`CREATE TABLE IF NOT EXISTS maintenance_notices(id TEXT PRIMARY KEY REFERENCES outbox(id) ON DELETE CASCADE,group_id TEXT NOT NULL,revision TEXT NOT NULL,starts INTEGER NOT NULL,ends INTEGER NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS maintenance_notice_pending ON outbox(state) WHERE event='maintenance'`,
 		`CREATE INDEX IF NOT EXISTS maintenance_notice_start ON maintenance_notices(group_id,starts)`,
@@ -96,6 +97,7 @@ func (c *Console) ConfigureChannels(path string) error {
 			}
 		}
 		for _, q := range []string{
+			`UPDATE notice_attempts SET state='interrupted',detail='服务重启，渠道接收结果未知' WHERE state='sending'`,
 			`UPDATE outbox SET state='retired',detail='渠道已移除或变更' WHERE state IN ('queued','sending','failed') AND NOT EXISTS(SELECT 1 FROM notice_routes r WHERE r.id=outbox.route AND r.fingerprint=outbox.fingerprint)`,
 			`UPDATE outbox SET state='queued',due=0,detail='重启后重试' WHERE state='sending'`,
 			`INSERT OR IGNORE INTO outbox(id,incident,route,fingerprint,event,created)
@@ -210,7 +212,10 @@ func (c *Console) claimNotice(at int64) (p pendingNotice, err error) {
 				return err
 			}
 		}
-		return c.db.Exec("UPDATE outbox SET state='sending',attempts=attempts+1 WHERE id=?", p.ID)
+		if err := c.db.Exec("UPDATE outbox SET state='sending',attempts=attempts+1 WHERE id=?", p.ID); err != nil {
+			return err
+		}
+		return c.db.Exec(`INSERT INTO notice_attempts(notice,attempt,started,state) SELECT id,attempts,?,'sending' FROM outbox WHERE id=?`, stamp(at), p.ID)
 	})
 	return p, err
 }
@@ -224,9 +229,11 @@ func (c *Console) sendOne(ctx context.Context, at int64, send func(context.Conte
 	if !ok {
 		return false, errors.New("通知渠道与队列不匹配")
 	}
+	started := time.Now()
 	request, cancel := context.WithTimeout(ctx, 12*time.Second)
 	result := send(request, r, p.notification)
 	cancel()
+	ended := at + int64(time.Since(started)/time.Second)
 	state, due := "failed", int64(0)
 	if result.ok {
 		state = "succeeded"
@@ -237,6 +244,13 @@ func (c *Console) sendOne(ctx context.Context, at int64, send func(context.Conte
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return true, c.db.Transaction(func() error {
+		attemptState := "failed"
+		if result.ok {
+			attemptState = "succeeded"
+		}
+		if err := c.db.Exec(`UPDATE notice_attempts SET ended=?,state=?,detail=?,due=? WHERE notice=? AND attempt=? AND state='sending'`, stamp(ended), attemptState, result.detail, stamp(due), p.ID, strconv.Itoa(p.attempts+1)); err != nil {
+			return err
+		}
 		if err := c.db.Exec("UPDATE outbox SET state=?,due=?,detail=? WHERE id=?", state, stamp(due), result.detail, p.ID); err != nil {
 			return err
 		}
@@ -274,4 +288,26 @@ func (c *Console) notificationWorker(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+const noticeColumns = "id route event job kind created state attempts due detail closed"
+const noticeSelect = `SELECT o.id,o.route,coalesce(f.stage,o.event),coalesce(p.name,i.job,'@system'),coalesce(i.kind,CASE WHEN o.event='maintenance' THEN 'maintenance-window' ELSE 'test' END),o.created,o.state,o.attempts,o.due,o.detail,i.closed
+		FROM outbox o LEFT JOIN notice_followups f ON f.id=o.id LEFT JOIN incidents i ON i.id=o.incident LEFT JOIN plans p ON p.id=i.job`
+
+func (c *Console) noticeDetail(s session, id string) (any, error) {
+	if s.Role != "admin" {
+		return nil, problem("仅管理员可查看通知投递记录")
+	}
+	rows, err := c.records(noticeColumns, noticeSelect+" WHERE o.id=?", id)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) != 1 {
+		return nil, problem("通知记录不存在，请刷新")
+	}
+	attempts, err := c.records("attempt started ended state detail due", `SELECT attempt,started,ended,state,detail,due FROM notice_attempts WHERE notice=? ORDER BY attempt DESC LIMIT 50`, id)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"notice": rows[0], "attempts": attempts}, nil
 }
