@@ -110,6 +110,8 @@ type objects interface {
 
 const marker = "alink-archive.id"
 
+func readMountInfo() ([]byte, error) { return os.ReadFile("/proc/self/mountinfo") }
+
 func (t Target) open(ctx context.Context) (objects, error) {
 	if e := t.validateLock(); e != nil {
 		return nil, e
@@ -121,7 +123,7 @@ func (t Target) open(ctx context.Context) (objects, error) {
 		return nil, errors.New("未知驱动")
 	}
 	if t.Driver == "nas" {
-		data, err := os.ReadFile("/proc/self/mountinfo")
+		data, err := readMountInfo()
 		if err != nil {
 			return nil, err
 		}
@@ -137,22 +139,27 @@ func (t Target) open(ctx context.Context) (objects, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &fileObjects{dir: dir, ctx: ctx, target: t}
+	f := &fileObjects{dir: dir, ctx: ctx, target: t, mountInfo: readMountInfo}
 	if err = f.check(); err != nil {
 		dir.Close()
 		return nil, err
 	}
 	return f, nil
 }
+
+// Linux mountinfo quotes these characters as octal escapes. Decode in one
+// pass so a literal backslash followed by digits stays literal.
+var mountEscapes = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+
 func matchesMount(data, mount, share, mountID string) bool {
 	found := false
 	for _, line := range strings.Split(data, "\n") {
 		a, b, ok := strings.Cut(line, " - ")
 		pre, post := strings.Fields(a), strings.Fields(b)
-		if !ok || len(pre) < 5 || len(post) < 2 || pre[4] != mount {
+		if !ok || len(pre) < 6 || len(post) < 2 || mountEscapes.Replace(pre[4]) != mount {
 			continue
 		}
-		if found || post[1] != share || mountID != "" && pre[0] != mountID {
+		if found || mountEscapes.Replace(post[1]) != share || mountID != "" && pre[0] != mountID {
 			return false
 		}
 		switch post[0] {
@@ -166,9 +173,10 @@ func matchesMount(data, mount, share, mountID string) bool {
 }
 
 type fileObjects struct {
-	dir    *os.File
-	ctx    context.Context
-	target Target
+	dir       *os.File
+	ctx       context.Context
+	target    Target
+	mountInfo func() ([]byte, error)
 }
 
 func (f *fileObjects) close() { f.dir.Close() }
@@ -189,7 +197,11 @@ func (f *fileObjects) check() error {
 		if err := unix.Statx(int(f.dir.Fd()), "", unix.AT_EMPTY_PATH, unix.STATX_MNT_ID, &stat); err != nil || stat.Mask&unix.STATX_MNT_ID == 0 {
 			return errors.New("NAS 无法核对挂载 ID")
 		}
-		data, e := os.ReadFile("/proc/self/mountinfo")
+		var current unix.Statx_t
+		if err := unix.Statx(unix.AT_FDCWD, f.target.Root, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_MNT_ID, &current); err != nil || current.Mask&unix.STATX_MNT_ID == 0 || current.Mnt_id != stat.Mnt_id {
+			return errors.New("NAS 目标路径的挂载 ID 已变化")
+		}
+		data, e := f.mountInfo()
 		if e != nil || !matchesMount(string(data), f.target.Mount, f.target.Share, strconv.FormatUint(stat.Mnt_id, 10)) {
 			return errors.New("NAS 挂载已变更")
 		}
@@ -202,6 +214,11 @@ func (f *fileObjects) get(key string, limit int64) ([]byte, error) {
 	}
 	fd, err := unix.Openat(int(f.dir.Fd()), key, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
+		if f.target.Driver == "nas" && errors.Is(err, os.ErrNotExist) {
+			if verify := f.check(); verify != nil {
+				return nil, verify
+			}
+		}
 		return nil, err
 	}
 	in := os.NewFile(uintptr(fd), key)
@@ -213,7 +230,16 @@ func (f *fileObjects) get(key string, limit int64) ([]byte, error) {
 	if !st.Mode().IsRegular() || st.Size() > limit {
 		return nil, errors.New("目标对象类型或大小异常")
 	}
-	return readBounded(in, limit)
+	data, err := readBounded(in, limit)
+	if err != nil {
+		return nil, err
+	}
+	if f.target.Driver == "nas" {
+		if err = f.check(); err != nil {
+			return nil, err
+		}
+	}
+	return data, nil
 }
 func readBounded(in io.Reader, limit int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(in, limit+1))
@@ -244,11 +270,20 @@ func (f *fileObjects) put(key string, data []byte) error {
 	if err = unix.Renameat2(dir, tmp, dir, key, unix.RENAME_NOREPLACE); err != nil {
 		return err
 	}
-	return f.dir.Sync()
+	if err = f.dir.Sync(); err != nil {
+		return err
+	}
+	if f.target.Driver == "nas" {
+		return f.check()
+	}
+	return nil
 }
 func (f *fileObjects) dropProbe(k string) error {
 	if !strings.HasPrefix(k, "probe-") {
 		return errors.New("拒绝删除非探测对象")
+	}
+	if err := f.check(); err != nil {
+		return err
 	}
 	return unix.Unlinkat(int(f.dir.Fd()), k, 0)
 }

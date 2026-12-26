@@ -58,6 +58,9 @@ func commitIDs(o objects) ([]string, error) {
 				add(name)
 			}
 			if errors.Is(err, io.EOF) {
+				if err = x.check(); err != nil {
+					return nil, err
+				}
 				break
 			}
 			if err != nil {
