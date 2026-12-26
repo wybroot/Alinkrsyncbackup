@@ -42,6 +42,11 @@ function accountPage(d){
  ]))+'<p class="hint">会话最长有效 8 小时。结束会话后，下一次请求需要重新登录。已提交的备份和恢复会继续执行。</p>';
 }
 
+function accountFailure(error,self){
+ if(error.status>=400&&error.status<500&&error.status!==408)return "";
+ return "未能确认操作结果。"+(self?"请重新登录核对密码是否已修改。":"请关闭窗口，刷新后核对账号和审计记录，避免重复提交。");
+}
+
 async function accountCommand(op,id){
  if(op==="revoke"){
   const s=data.sessions.find(s=>s.Ref===id);
@@ -104,6 +109,8 @@ async function accountCommand(op,id){
  }
  form.onsubmit=async e=>{
   e.preventDefault();
+  const submit=form.querySelector("button");
+  if(submit.disabled)return;
   const body=Object.fromEntries(new FormData(form));
   if(!create)body.Name=id;
   if(!self&&!create)body.Revision=target.revision;
@@ -118,15 +125,28 @@ async function accountCommand(op,id){
   }
   if(password&&body.Password!==body.Repeat){$("#dialogError").textContent="两次新密码不一致";return}
   delete body.Repeat;
-  const submit=form.querySelector("button");
+  const session=data.me.CSRF;
   submit.disabled=true;
+  let uncertain=false;
   try{
    await api("accounts/"+op,"POST",body);
+   if(data?.me.CSRF!==session)return;
    if(self){signedOut();toast("密码已修改，请重新登录");return}
    if(form.isConnected)dialog.close();
    await refresh();toast(accountLabels[op]+"成功");
   }catch(err){
-   if(form.isConnected){fields.namedItem("Current").value="";$("#dialogError").textContent=err.message}
-  }finally{submit.disabled=false}
+   if(data?.me.CSRF!==session)return;
+   const warning=accountFailure(err,self);
+   uncertain=Boolean(warning);
+   if(form.isConnected&&dialog.open){
+    fields.namedItem("Current").value="";
+    if(uncertain){
+     for(const input of form.querySelectorAll("input,select")){if(input.type==="password")input.value="";input.disabled=true}
+     submit.textContent="操作结果待核对";
+    }
+    $("#dialogError").textContent=warning||err.message;
+   }else if(uncertain)toast(warning);
+   if(uncertain)await refresh();
+  }finally{submit.disabled=uncertain}
  };
 }

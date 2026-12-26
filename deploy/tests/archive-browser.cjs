@@ -553,8 +553,23 @@ async function main() {
     assert.equal(await field("Grant_restorer").inputValue(),grant);
     await field("Grant_restorer").selectOption("");
     await field("Current").fill(password);
+    // Drop only the response, after the server has committed the change.
+    let grantWrites=0;
+    await page.route("**/api/v1/accounts/access",async route=>{
+      grantWrites++;
+      const response=await route.fetch({timeout:90000});
+      assert.equal(response.status(),200);
+      await route.abort("failed");
+    });
     await account.locator("button.primary").click();
+    await page.locator("#dialogError").getByText(/未能确认操作结果/).waitFor();
+    assert.equal(await field("Current").inputValue(),"");
+    assert.ok(await account.locator("button.primary").isDisabled());
+    await account.evaluate(form=>form.requestSubmit());
+    await page.keyboard.press("Escape");
     await account.waitFor({state:"hidden"});
+    await page.waitForFunction(()=>!data.accountGrants.some(g=>g.name==="team"&&g.role==="restorer"));
+    assert.equal(grantWrites,1);
     await team.evaluate(()=>refresh());
     await team.locator("#signin").waitFor();
     await team.locator("#login [name=Name]").fill("team");
@@ -567,7 +582,7 @@ async function main() {
     assert.equal(await team.evaluate(()=>data.me.Scope),opGrant);
     await team.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json","zip"], auditCanceled:true, hostGrouping: true, grantRevoked: true, operatorJob:true, restrictedPrimary:true, staleLoginResponse:true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
+    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json","zip"], auditCanceled:true, hostGrouping: true, grantRevoked: true, lostGrantResponse:true, operatorJob:true, restrictedPrimary:true, staleLoginResponse:true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
       exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", directoryReviews: dirs.Counts, fileLocations: trace.Items.length, fileCheck: trace.Items[0].check, nextBatchFiles: 3, pending: complete.Pending,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,

@@ -1271,3 +1271,10 @@ test("operator grants list jobs without pool grants and hide creation for a sing
  run('data.me.Scope="files";render()');
  assert.match(run('$("#actions").innerHTML'),/新建任务/);
 });
+
+test("account changes distinguish uncertain delivery from validation errors",()=>{
+ const {run}=consoleUI();
+ for(const status of [400,403,409,429])assert.equal(run(`accountFailure({status:${status}},false)`),"");
+ for(const status of [408,500,503,undefined])assert.match(run(`accountFailure({status:${status}},false)`),/避免重复提交/);
+ assert.match(run('accountFailure(new Error("timeout"),true)'),/重新登录/);
+});
