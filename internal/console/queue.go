@@ -327,6 +327,12 @@ func (c *Console) runOne(parent context.Context) (bool, error) {
 			if err := c.db.Exec("UPDATE queue SET phase=? WHERE id=?", msg, id); err != nil {
 				return err
 			}
+			if stage := runStage(msg); stage != "" {
+				if err := c.db.Exec(`INSERT INTO run_stages(run,stage,detail) VALUES(?,?,?)
+ ON CONFLICT(run,stage) DO UPDATE SET detail=excluded.detail`, id, stage, msg); err != nil {
+					return err
+				}
+			}
 			if err := c.event(id, msg); err != nil {
 				return err
 			}

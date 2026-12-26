@@ -1295,3 +1295,17 @@ test("replication detail keeps progress, readback warnings and past failures sep
  assert.match(legacy,/早期记录/);
  assert.doesNotMatch(legacy,/成功/);
 });
+
+test("run timeline lists recorded stages and the available version after failure",()=>{
+ const {run}=consoleUI();
+ run(`globalThis.report={run:{id:"abc",state:"failed",actor:"ops",created:"10",started:"20",ended:"36",phase:"访问被拒绝"},attempts:[],
+ stages:[{stage:"预检",started:"20",detail:"预检"},{stage:"传输",started:"23",detail:"传输 42% <private>"}],latest:{id:"old",dataTime:"9"}}`);
+ const body=run('runDetailHTML(report)');
+ assert.match(body,/执行阶段/);
+ assert.match(body,/13 秒/);
+ assert.match(body,/传输 42% &lt;private&gt;/);
+ assert.match(body,/data-do="run-version" data-id="old"/);
+ run('delete report.latest;delete report.stages');
+ assert.match(run('runDetailHTML(report)'),/当前未找到可用/);
+ assert.doesNotMatch(run('runDetailHTML(report)'),/执行阶段|run-version/);
+});

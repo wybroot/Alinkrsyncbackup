@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 )
 
-const Version = "M230-preview"
+const Version = "M233-preview"
 const historyHours = 7 * 24
 
 // Keep one observation per UTC hour, even across restarts. An unavailable
@@ -221,6 +221,26 @@ func (c *Console) runHistory(s session, result map[string]any, q url.Values) err
 	return nil
 }
 
+// A long transfer can evict the initial events. Persist one row per
+// known stage and preserve its original start time on progress updates.
+func runStage(msg string) string {
+	switch {
+	case strings.HasPrefix(msg, "传输"):
+		return "传输"
+	case strings.HasPrefix(msg, "主池读回校验"):
+		return "读回校验"
+	case strings.HasPrefix(msg, "预估写入"):
+		return "估算传输容量"
+	case strings.HasPrefix(msg, "逻辑导出"):
+		return "逻辑导出"
+	}
+	switch msg {
+	case "预检", "读回校验", "估算传输容量", "生成清单", "发布", "核对虚拟机配置、磁盘及启动文件", "校验 Windows 文件批次", "核对 SMB 源文件", "复核 SMB 源文件", "数据库预检", "检查数据库导出文件":
+		return msg
+	}
+	return ""
+}
+
 func (c *Console) runDetail(s session, id string) (any, error) {
 	if !s.canRun() && s.Role != "auditor" {
 		return nil, problem("无运行详情权限")
@@ -242,5 +262,19 @@ func (c *Console) runDetail(s session, id string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"run": run, "attempts": attempts}, nil
+	stages, err := c.records("stage started detail", "SELECT stage,started,detail FROM run_stages WHERE run=? ORDER BY rowid", id)
+	if err != nil {
+		return nil, err
+	}
+	result := map[string]any{"run": run, "attempts": attempts, "stages": stages}
+	if run["state"] == "failed" || run["state"] == "canceled" {
+		latest, e := c.records("id dataTime", "SELECT b.id,k.data_time"+availableBase+" ORDER BY r.rowid DESC LIMIT 1", run["job"], s.Scope)
+		if e != nil {
+			return nil, e
+		}
+		if len(latest) > 0 {
+			result["latest"] = latest[0]
+		}
+	}
+	return result, nil
 }
