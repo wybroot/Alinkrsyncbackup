@@ -51,6 +51,9 @@ func Alarm(db *catalog.DB, job, kind, message string) error {
 }
 
 func Failure(err error) string {
+	if e := PrimaryFailure(err); e != nil {
+		return e.Error()
+	}
 	if e := CapacityError(err); e != nil {
 		return e.Error()
 	}

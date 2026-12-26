@@ -97,3 +97,46 @@ func TestPlanSettingsPriority(t *testing.T) {
 		}
 	}
 }
+
+func TestOfflineBackupReasons(t *testing.T) {
+	f := setupWithPrimary(t, "cold")
+	c := f.c
+	a := f.login(t, "boss", "admin", "")
+	job := a.job(t)
+	run := func(reason string) {
+		t.Helper()
+		a.key = token()
+		id := a.post(t, "jobs/"+job+"/runs", "{}")
+		ok, e := c.runOne(t.Context())
+		must(t, e)
+		if !ok {
+			t.Fatal("not run")
+		}
+		result := a.call(t, "GET", "runs/"+id, "", 200)
+		if !strings.Contains(result, reason) || strings.Contains(result, filepath.Dir(f.src)) {
+			t.Fatal(result)
+		}
+		if reason != "succeeded" {
+			rows, e := c.db.Query("SELECT message FROM alarms WHERE job=? AND kind='backup'", job)
+			must(t, e)
+			if len(rows) != 1 || !strings.Contains(rows[0][0], reason) || strings.Contains(rows[0][0], filepath.Dir(f.src)) {
+				t.Fatal(rows)
+			}
+		}
+	}
+	run("succeeded")
+	root := c.store.Pool
+	must(t, os.Rename(root, root+".offline"))
+	run("备份目标主池不可用")
+	raw, e := json.Marshal(action{Token: lifecycleFor(t, a, job).Token, Options: &backup.PlanOptions{Primary: "cold"}})
+	must(t, e)
+	a.call(t, "PUT", "jobs/"+job+"/options", string(raw), 200)
+	run("上一份可用版本所在主池不可用")
+	must(t, os.Rename(root+".offline", root))
+	run("succeeded")
+	rows, e := c.db.Query("SELECT message FROM alarms WHERE job=? AND kind='backup'", job)
+	must(t, e)
+	if len(rows) != 0 {
+		t.Fatal(rows)
+	}
+}

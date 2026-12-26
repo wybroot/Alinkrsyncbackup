@@ -15,6 +15,22 @@ import (
 
 type Primary struct{ Root, ID string }
 
+var (
+	errWritePrimary    = errors.New("备份目标主池不可用，请检查挂载、权限和存储池标识")
+	errBaselinePrimary = errors.New("上一份可用版本所在主池不可用，请恢复该池后再备份")
+	errReconcilePools  = errors.New("存在待核对的发布或清理记录，请确认全部主池在线并检查核对结果")
+)
+
+// PrimaryFailure exposes only fixed messages, never mount paths or markers.
+func PrimaryFailure(err error) error {
+	for _, e := range []error{errWritePrimary, errBaselinePrimary, errReconcilePools} {
+		if errors.Is(err, e) {
+			return e
+		}
+	}
+	return nil
+}
+
 func (c Config) overlapsPrimary(path string) bool {
 	if overlap(path, c.Pool) {
 		return true

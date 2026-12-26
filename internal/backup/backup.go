@@ -153,11 +153,17 @@ func (s *Store) Verify(ctx context.Context, id string) (Version, []Entry, error)
 	return s.VerifyWithProgress(ctx, id, nil)
 }
 func (s *Store) VerifyWithProgress(ctx context.Context, id string, report ProgressFunc) (Version, []Entry, error) {
+	return s.verifyVersion(ctx, id, report, nil)
+}
+
+// A backup needs to distinguish a missing baseline pool from damaged data.
+// Classify the original check without probing a flaky mount a second time.
+func (s *Store) verifyVersion(ctx context.Context, id string, report ProgressFunc, poolFailure error) (Version, []Entry, error) {
 	if !idPattern.MatchString(id) {
 		return Version{}, nil, errors.New("无效版本 ID")
 	}
 	if err := s.checkPrimary(s.location(id)); err != nil {
-		return Version{}, nil, err
+		return Version{}, nil, errors.Join(poolFailure, err)
 	}
 	rows, err := s.db.Query("SELECT job,started,digest,status FROM runs JOIN snapshots USING(id) WHERE id=? AND id NOT IN (SELECT id FROM removals)", id)
 	if err != nil {
@@ -174,7 +180,7 @@ func (s *Store) VerifyWithProgress(ctx context.Context, id string, report Progre
 		return Version{}, nil, ctx.Err()
 	}
 	if poolErr := s.checkPrimary(s.location(id)); poolErr != nil {
-		return Version{}, nil, poolErr
+		return Version{}, nil, errors.Join(poolFailure, poolErr)
 	}
 	status := "ready"
 	if err != nil {
@@ -218,13 +224,16 @@ func (s *Store) BackupWithID(ctx context.Context, job string, src Source, id str
 // baseline (verified separately) are needed by this backup.
 func (s *Store) prepareBackup(ctx context.Context, primary string) error {
 	if err := s.checkPrimary(primary); err != nil {
-		return err
+		return errors.Join(errWritePrimary, err)
 	}
 	rows, err := s.db.Query("SELECT 1 FROM runs WHERE state='running' UNION ALL SELECT 1 FROM removals WHERE deleted=0 LIMIT 1")
 	if err != nil || len(rows) == 0 {
 		return err
 	}
-	return s.Reconcile(ctx)
+	if err = s.Reconcile(ctx); err != nil && ctx.Err() == nil {
+		return errors.Join(errReconcilePools, err)
+	}
+	return err
 }
 
 func (s *Store) BackupPlan(ctx context.Context, job string, src Source, id string, opts PlanOptions) (v Version, err error) {
@@ -293,7 +302,11 @@ func (s *Store) BackupPlan(ctx context.Context, job string, src Source, id strin
 	var basis string
 	var previous []Entry
 	if len(rows) > 0 {
-		_, previous, err = s.Verify(ctx, rows[0][0])
+		poolFailure := errBaselinePrimary
+		if s.location(rows[0][0]) == v.Primary {
+			poolFailure = errWritePrimary
+		}
+		_, previous, err = s.verifyVersion(ctx, rows[0][0], nil, poolFailure)
 		if err != nil {
 			return v, err
 		}
@@ -376,7 +389,7 @@ func (s *Store) BackupPlan(ctx context.Context, job string, src Source, id strin
 		return v, err
 	}
 	if err = s.checkPrimary(v.Primary); err != nil {
-		return v, err
+		return v, errors.Join(errWritePrimary, err)
 	}
 	if err = ctx.Err(); err != nil {
 		return v, err

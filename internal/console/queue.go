@@ -199,6 +199,9 @@ func (c *Console) timer(ctx context.Context) error {
 
 // Do not expose paths, credentials, file names or untrusted remote output.
 func reason(err error) string {
+	if e := backup.PrimaryFailure(err); e != nil {
+		return e.Error()
+	}
 	if e := backup.CapacityError(err); e != nil {
 		return e.Error()
 	}

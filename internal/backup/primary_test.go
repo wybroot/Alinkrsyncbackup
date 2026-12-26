@@ -147,11 +147,11 @@ func TestPrimaryReadIsolation(t *testing.T) {
 		if _, _, err = s.Verify(ctx, bad.ID); err == nil {
 			t.Fatal("offline accepted")
 		}
-		if _, err = s.BackupOptions(ctx, "blocked", src, PlanOptions{Primary: bad.Primary}); err == nil {
+		if _, err = s.BackupOptions(ctx, "blocked", src, PlanOptions{Primary: bad.Primary}); PrimaryFailure(err) != errWritePrimary {
 			t.Fatal("offline target accepted writes")
 		}
 		if bad.ID == b.ID {
-			if _, err = s.BackupOptions(ctx, "documents", src, PlanOptions{Primary: good.Primary}); err == nil {
+			if _, err = s.BackupOptions(ctx, "documents", src, PlanOptions{Primary: good.Primary}); PrimaryFailure(err) != errBaselinePrimary {
 				t.Fatal("skipped offline baseline")
 			}
 		}
@@ -219,7 +219,7 @@ func TestPrimaryWriteIsolation(t *testing.T) {
 		}
 		pending := newID()
 		must(t, s.db.Exec("INSERT INTO runs(id,job,started,state) VALUES(?,?,?,'running')", pending, job, prior.Started))
-		if _, err := s.BackupOptions(ctx, job, src, opts); err == nil {
+		if _, err := s.BackupOptions(ctx, job, src, opts); PrimaryFailure(err) != errReconcilePools {
 			t.Fatal("skipped pending publication")
 		}
 		runs, err := s.db.Query("SELECT state FROM runs WHERE id=?", pending)
@@ -229,7 +229,7 @@ func TestPrimaryWriteIsolation(t *testing.T) {
 		}
 		must(t, s.db.Exec("UPDATE runs SET state='failed' WHERE id=?", pending))
 		must(t, s.db.Exec("INSERT INTO removals VALUES(?,0)", prior.ID))
-		if _, err := s.BackupOptions(ctx, job, src, opts); err == nil {
+		if _, err := s.BackupOptions(ctx, job, src, opts); PrimaryFailure(err) != errReconcilePools {
 			t.Fatal("skipped unresolved removal")
 		}
 		must(t, os.Rename(off+".offline", off))
