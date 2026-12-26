@@ -37,7 +37,7 @@ const archiveOwner = ` z.actor=?2 AND (
  OR (instr(z.revision,':')>0 AND ltrim(substr(z.revision,instr(z.revision,':')),':')=json_extract(?4,'$.Role'))
 ) AND z.destination NOT IN (SELECT value FROM json_each(?4,'$.Denied') WHERE value IS NOT NULL) `
 
-const archiveVisible = archiveOwner + ` AND (?3='*' OR p.host=?3) `
+const archiveVisible = archiveOwner + ` AND ?3 ` + replicaScopeSQL
 
 // A retry can use a different destination. Only link to a parent whose
 // report is still visible, even when the current attempt is accessible.

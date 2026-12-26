@@ -690,10 +690,16 @@ func (c *Console) dashboard(r *http.Request, s session, q url.Values) (map[strin
 		result["profiles"] = kinds
 		result["connections"] = maps.Clone(c.connections)
 	}
-	capacity := c.store.Capacity()
-	result["capacity"] = capacity
-	if capacity.Pool.Status != "unknown" {
-		result["free"] = capacity.Pool.Free
+	resource, limited := resourceScope(s.Scope)
+	poolOnly := limited && resource.kind != "job"
+	if !poolOnly {
+		capacity := c.store.Capacity()
+		result["capacity"] = capacity
+		if capacity.Pool.Status != "unknown" {
+			result["free"] = capacity.Pool.Free
+		}
+	} else {
+		result["poolOnly"] = true
 	}
 	var err error
 	get := func(field, names, sql string, args ...string) {
@@ -754,13 +760,22 @@ func (c *Console) dashboard(r *http.Request, s session, q url.Values) (map[strin
 			get("primaryChecks", "name checked message identity written readback hardlink cleaned", "SELECT name,checked,message,identity_ok,written,readback,hardlink,cleaned FROM primary_checks ORDER BY name")
 		}
 	}
-	if err == nil {
+	filter = " WHERE (?1='*' OR p.host=?1 OR ?1='job:'||p.id)"
+
+	if poolOnly {
+		// Hide aggregate freshness, last run and alerts from other pools.
+		get("jobs", "id name host archived", `SELECT p.id,p.name,p.host,EXISTS(SELECT 1 FROM plan_archives WHERE job=p.id) FROM plans p WHERE p.id=?`, resource.job)
+		if resource.kind == "replica" {
+			get("scopeReplica", "target", "SELECT target FROM replicas WHERE id=? AND job=?", resource.pool, resource.job)
+		}
+		result["alarms"] = []record{}
+	} else if err == nil {
 		jobs, e := c.records(freshnessNames+" name host lastState lastDrill archived primary",
 			`SELECT `+freshnessFields+`,p.name,p.host,
   (SELECT state FROM queue WHERE job=p.id ORDER BY rowid DESC LIMIT 1),
   (SELECT max(ended) FROM drills WHERE job=p.id AND state='succeeded'),EXISTS(SELECT 1 FROM plan_archives WHERE job=p.id),
  (SELECT json_extract(body,'$.Primary') FROM plan_options WHERE job=p.id)
-  FROM plans p JOIN plan_freshness f ON f.job=p.id`+filter+" ORDER BY p.rowid DESC", s.Scope, s.Scope)
+  FROM plans p JOIN plan_freshness f ON f.job=p.id`+filter+" ORDER BY p.rowid DESC", s.Scope)
 		if e != nil {
 			return nil, e
 		}
@@ -779,11 +794,13 @@ func (c *Console) dashboard(r *http.Request, s session, q url.Values) (map[strin
 	if err == nil {
 		result["versions"], result["nextVersion"], err = c.versions(s, q)
 	}
-	get("alarms", "job name kind message at", `SELECT a.job,coalesce(p.name,a.job),a.kind,a.message,a.at FROM (
+	if !poolOnly {
+		get("alarms", "job name kind message at", `SELECT a.job,coalesce(p.name,a.job),a.kind,a.message,a.at FROM (
 	 SELECT * FROM alarms UNION ALL
 	 SELECT job,'integrity',count(*)||' 个版本疑似损坏，已冻结清理',max(checked)
 	 FROM snapshots JOIN protection USING(id) JOIN runs USING(id) WHERE status='suspect' GROUP BY job
-	 ) a LEFT JOIN plans p ON p.id=a.job`+filter+" AND (?='admin' OR a.kind NOT LIKE 'diagnostic-%') ORDER BY a.at DESC", s.Scope, s.Scope, s.Role)
+	 ) a LEFT JOIN plans p ON p.id=a.job`+filter+" AND (?='admin' OR a.kind NOT LIKE 'diagnostic-%') ORDER BY a.at DESC", s.Scope, s.Role)
+	}
 	if s.Role == "admin" {
 		types := map[string]string{}
 		for id, r := range c.channels {

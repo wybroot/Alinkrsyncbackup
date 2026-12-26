@@ -1234,3 +1234,26 @@ test("possible moves are escaped and show the opposite side",()=>{
  assert.match(html,/基准路径 &lt;old&gt;/);
  assert.equal(run(`matchedPath({Change:"deleted"})`),"");
 });
+
+test("an old unauthorized dashboard response cannot clear a fresh session",async()=>{
+ const {run}=consoleUI();
+ run('dialog.close=()=>{};data=null;var release;fetch=()=>new Promise(resolve=>{release=resolve});var earlier=api("dashboard").catch(e=>e.status)');
+ run('generation++;data={me:{Name:"new",CSRF:"fresh"}};release({ok:false,status:401,text:async()=>"请登录"})');
+ assert.equal(await run("earlier"),401);
+ assert.equal(run("data?.me.Name"),"new");
+ run('fetch=async()=>({ok:false,status:401,text:async()=>"请登录"})');
+ assert.equal(await run('api("me").catch(e=>e.status)'),401);
+ assert.equal(run("data"),null);
+});
+test("pool-limited restore navigation and escaped grant labels",()=>{
+ const {run,html,nav}=consoleUI();
+ run('data.me={Role:"restorer",Name:"reader",Scope:"replica:first:copy"};data.poolOnly=true;data.scopeReplica=[{target:"<mirror>"}];data.destinations=[{type:"隔离目录"}];page="versions";render()');
+ assert.match(html(),/副本 &lt;mirror&gt;/);
+ assert.match(html(),/从异地副本恢复/);
+ assert.doesNotMatch(html(),/<mirror>|备份版本 · 第/);
+ assert.doesNotMatch(nav(),/data-id="pool"/);
+ run('data.me.Scope="primary:first:cold";page="home";render()');
+ assert.match(html(),/主池 cold/);
+ assert.doesNotMatch(html(),/无法读取存储池容量|最近一次备份/);
+ assert.doesNotMatch(run('restoreOptions(data)'),/<demo>/);
+});

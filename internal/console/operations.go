@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 )
 
-const Version = "M206-preview"
+const Version = "M209-preview"
 const historyHours = 7 * 24
 
 // Keep one observation per UTC hour, even across restarts. An unavailable

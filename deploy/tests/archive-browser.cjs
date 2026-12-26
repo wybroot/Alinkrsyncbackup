@@ -506,7 +506,8 @@ async function main() {
     const field = name => account.locator('[name="'+name+'"]');
     await field("Name").fill("team");
     await field("Scope").selectOption("web");
-    await field("Grant_restorer").selectOption("web");
+    const grant="primary:"+job.id+":cold";
+    await field("Grant_restorer").selectOption(grant);
     await field("Current").fill(password);
     const teamPassword = randomBytes(16).toString("hex");
     await field("Password").fill(teamPassword);
@@ -514,17 +515,39 @@ async function main() {
     await account.locator("button.primary").click();
     await account.waitFor({state:"hidden"});
     const team=await browser.newPage();
+    team.setDefaultTimeout(90000);
     team.on("pageerror",e=>errors.push(e.message));
+    // Let an unauthenticated refresh finish only after the new session renders.
+    let releaseFirst,markFirst;
+    const pending=new Promise(resolve=>{releaseFirst=resolve});
+    const captured=new Promise(resolve=>{markFirst=resolve});
+    await team.route("**/api/v1/dashboard**",async route=>{
+      const response=await route.fetch();
+      markFirst(response.status());
+      await pending;
+      await route.fulfill({response});
+    },{times:1});
     await team.goto(url);
+    assert.equal(await captured,401);
     await team.locator("#login [name=Name]").fill("team");
     await team.locator("#login [name=Password]").fill(teamPassword);
     await team.locator("#login [name=Role]").selectOption("restorer");
     await team.locator("#login button").click();
-    await team.locator("#app").waitFor();
+    await team.locator("#app").waitFor({timeout:90000}).catch(async error=>{
+      console.error("恢复员登录失败",await team.locator("#error,#sync,#account").allTextContents(),await team.evaluate(()=>({hidden:document.querySelector("#app").hidden,role:data?.me?.Role})));
+      throw error;
+    });
+    const stale=team.waitForResponse(r=>r.url().includes("/api/v1/dashboard")&&r.status()===401);
+    releaseFirst();
+    await stale;
     assert.match(await team.locator("#account").textContent(),/恢复员/);
     assert.equal(await team.locator('nav [data-id="hosts"]').count(),0);
+    await team.locator("#body").getByText(/恢复范围.*主池 cold/).waitFor();
+    await team.locator('nav [data-id="versions"]').click();
+    await team.locator('#body [data-do="restore"]').first().waitFor();
+    assert.equal(await team.locator('#body [data-do="archive-open"]').count(),0);
     await page.locator('[data-do="account-access"][data-id="team"]').click();
-    assert.equal(await field("Grant_restorer").inputValue(),"web");
+    assert.equal(await field("Grant_restorer").inputValue(),grant);
     await field("Grant_restorer").selectOption("");
     await field("Current").fill(password);
     await account.locator("button.primary").click();
@@ -533,7 +556,7 @@ async function main() {
     await team.locator("#signin").waitFor();
     await team.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json","zip"], auditCanceled:true, hostGrouping: true, grantRevoked: true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
+    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json","zip"], auditCanceled:true, hostGrouping: true, grantRevoked: true, restrictedPrimary:true, staleLoginResponse:true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
       exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", directoryReviews: dirs.Counts, fileLocations: trace.Items.length, fileCheck: trace.Items[0].check, nextBatchFiles: 3, pending: complete.Pending,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,

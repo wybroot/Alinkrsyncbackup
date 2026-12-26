@@ -19,9 +19,9 @@ func (c *Console) archiveAlternatives(s session, id string) (archiveAlternatives
 	}
 	rows, err := c.db.Query(`SELECT c.id,p.name,r.target,c.origin,c.data_time,c.bytes,r.job,c.digest,r.pool
  FROM copies c JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
- WHERE c.id=? AND c.checked>0 AND (?='*' OR p.host=?)
+ WHERE c.id=? AND c.checked>0 AND ? `+replicaScopeSQL+`
  AND c.state IN ('succeeded','failed','queued','running')
- AND NOT EXISTS(SELECT 1 FROM replica_differences d WHERE d.id=c.id)`, id, s.Scope, s.Scope)
+ AND NOT EXISTS(SELECT 1 FROM replica_differences d WHERE d.id=c.id)`, id, s.Scope)
 	if err != nil {
 		return v, err
 	}
@@ -34,7 +34,7 @@ func (c *Console) archiveAlternatives(s session, id string) (archiveAlternatives
 		`SELECT c.id,r.target,c.checked,r.pool,r.config,(SELECT opened FROM readback_warnings WHERE copy=c.id),
  EXISTS(SELECT 1 FROM replica_restores z WHERE z.copy=c.id AND z.state IN ('queued','running'))`+archiveEligible+`
  AND r.job=? AND c.origin=? AND c.digest=? AND c.bytes=? AND c.data_time=? AND r.pool<>?
- ORDER BY c.checked DESC,c.id DESC`, s.Scope, s.Scope, ref[6], ref[3], ref[7], ref[5], ref[4], ref[8])
+ ORDER BY c.checked DESC,c.id DESC`, s.Scope, ref[6], ref[3], ref[7], ref[5], ref[4], ref[8])
 	if err != nil {
 		return v, err
 	}

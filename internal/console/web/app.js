@@ -173,7 +173,7 @@ function versionFilters(){
  const area=$("#filters");
  if(page==="audit")return auditFilters(area);
  const runs=page==="runs",logs=page==="events"||runs,incidents=page==="incidents";
- area.hidden=page!=="versions"&&!logs&&!incidents;
+ area.hidden=page!=="versions"&&!logs&&!incidents||page==="versions"&&data.poolOnly&&data.me.Scope.startsWith("replica:");
  if(area.hidden){area.replaceChildren();return}
  if(area.firstChild&&area.dataset.mode===page)return;
  area.dataset.mode=page;
@@ -229,13 +229,15 @@ function toast(msg){
  notice=setTimeout(()=>$("#toast").hidden=true,3800);
 }
 async function api(path,method="GET",body){
+ const started=generation;
  const headers={"Content-Type":"application/json","X-CSRF-Token":data?.me.CSRF||""};
  if(method==="POST"&&path.endsWith("/runs")){
   headers["Idempotency-Key"]=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
  }
  const res=await fetch("/api/v1/"+path,{headers,method,body:JSON.stringify(body),signal:AbortSignal.timeout(path.startsWith("restores/")?21600000:/^archive-points\/[^/]+\/(timeline|verify-file)$/.test(path)?305000:30000)});
  if(!res.ok){
-  if(res.status===401)signedOut();
+  // A response started before login must not discard a newer session.
+  if(res.status===401&&started===generation&&headers["X-CSRF-Token"]===(data?.me.CSRF||""))signedOut();
   throw Object.assign(Error((await res.text()).trim()||"请求失败"),{status:res.status});
  }
  return path==="restores/download"?res.blob():res.json();
@@ -262,7 +264,7 @@ function render(){
  const {targets=[]}=data;
  const selected=r=>!single||r.job===single;
  const copies=(data.copies||[]).filter(selected),replicas=(data.replicas||[]).filter(selected);
- const nav=Object.keys(pages).filter(k=>(admin||!["notices","incidents","settings","connections","templates"].includes(k))&&(write||!["hosts","operations","diagnostics","events"].includes(k))&&(me.Role!=="restorer"||!["risks","runs","copies","drills","inspections","reports"].includes(k)));
+ const nav=Object.keys(pages).filter(k=>(!data.poolOnly||k!=="pool")&&(admin||!["notices","incidents","settings","connections","templates"].includes(k))&&(write||!["hosts","operations","diagnostics","events"].includes(k))&&(me.Role!=="restorer"||!["risks","runs","copies","drills","inspections","reports"].includes(k)));
  if(!nav.includes(page))page="home";
  $("nav").innerHTML=nav.map(k=>button("page",pages[k],k,k===page?"active":"")).join("");
  $("#account").textContent=me.Name+" · "+roles[me.Role];
@@ -274,18 +276,20 @@ function render(){
  if(page==="accounts"&&admin)$("#actions").innerHTML=button("account-create","＋ 新增账号","","primary");
  if(page==="settings"&&admin&&data.settings)$("#actions").innerHTML=button("settings-edit","编辑运行配置","","primary");
  versionFilters();
- const counts=[["备份任务",jobs.length,"jobs"],...(me.Role==="restorer"?[]:[["排队和运行中",data.health?.Active??runs.filter(active).length,"active"]]),["暂无可用版本",jobs.filter(j=>j.archived!=="1"&&!j.latest).length,"unprotected"],["默认主池可用",data.free==null?"未报告":size(data.free),"pool"]];
- const stats=`<div class="stats">${counts.map(([k,v,id])=>`<button data-do="focus" data-id="${id}"><small>${k} ↗</small><strong>${v}</strong></button>`).join("")}</div>`;
+ const counts=data.poolOnly?[]:[["备份任务",jobs.length,"jobs"],...(me.Role==="restorer"?[]:[["排队和运行中",data.health?.Active??runs.filter(active).length,"active"]]),["暂无可用版本",jobs.filter(j=>j.archived!=="1"&&!j.latest).length,"unprotected"],["默认主池可用",data.free==null?"未报告":size(data.free),"pool"]];
+ const stats=data.poolOnly?"":`<div class="stats">${counts.map(([k,v,id])=>`<button data-do="focus" data-id="${id}"><small>${k} ↗</small><strong>${v}</strong></button>`).join("")}</div>`;
  const alarms=data.alarms||[];
  const alerts=alarms.filter(a=>a.kind!=="capacity"||!data.capacity||Object.values(data.primaryCapacity||{}).some(v=>v.Message)).map(a=>esc(a.name)+" · "+esc(a.message))
   .concat(jobs.filter(j=>j.lastState==="failed"&&!alarms.some(a=>a.job===j.id)).map(j=>esc(j.name)+" 最近一次备份失败"))
   .concat(versions.filter(v=>v.status==="suspect"&&!alarms.some(a=>a.job===v.job&&a.kind==="integrity")).map(v=>esc(v.name)+" 版本 "+esc(v.id)+" 疑似损坏"));
  if(data.capacity){
   for(const [name,v] of [["主池",data.capacity.Pool],["控制目录",data.capacity.Control]])if(v.Message)alerts.push(name+" · "+esc(v.Message));
- }else if(data.free==null)alerts.push("无法读取存储池容量");
+ }else if(!data.poolOnly&&data.free==null)alerts.push("无法读取存储池容量");
  const warnings=alerts.map(a=>`<p class="alert">${a}</p>`).join("");
  const flows=new Map((data.flows||[]).map(f=>[f.job,f]));
- const jobTable=()=>table("任务与计划",["任务 / 来源","计划","下次执行","最近可用版本","最近运行",...(write?["操作"]:[])],jobs.filter(j=>matchesJobFilter(j,focusList)).map(j=>[
+ const limitedView=()=>'<p class="hint">恢复范围 · '+esc(scopeLabel(data,me.Scope))+'</p>'+
+  (me.Scope.startsWith("replica:")?archiveButtons():button("page","查看已授权版本","versions"));
+ const jobTable=()=>data.poolOnly?limitedView():table("任务与计划",["任务 / 来源","计划","下次执行","最近可用版本","最近运行",...(write?["操作"]:[])],jobs.filter(j=>matchesJobFilter(j,focusList)).map(j=>[
   esc(j.name)+"<small>"+esc(hosts.find(h=>h.id===j.host)?.name||j.host)+"</small>"+
    (hosts.find(h=>h.id===j.host)?.type==="Windows · 静态文件批次"?"<small>签发凭证用任务 ID · "+esc(j.id)+"</small>":""),
   (j.archived==="1"?"已归档":j.due==="0"?"已停用":esc(j.cron))+"<small>"+esc(j.zone)+"</small>"+flowBadge(flows.get(j.id))+"<small>主池 · "+esc(j.primary||"默认主池")+"</small>",when(j.due),when(j.latest)+freshnessBadge(j)+"<small>最近主池演练通过 "+when(j.lastDrill)+"</small><small>"+button("history","查看版本",j.id)+"</small>",badge(j.lastState),
@@ -309,12 +313,14 @@ function render(){
  case "events":html=eventPage(data,eventCursors.length);break;
  case "risks":html=healthPanel(true);break;
  case "home":html=stats+(me.Role==="restorer"?warnings:healthPanel(false))+(runs.length?runTable(runs.slice(0,8)):"")+jobTable();break;
- case "jobs":html=(admin?button("task-calendar","任务日历与资源冲突","7"):"")+jobFilters(jobs,focusList)+jobTable();break;
+ case "jobs":html=(admin?button("task-calendar","任务日历与资源冲突","7"):"")+(data.poolOnly?"":jobFilters(jobs,focusList))+jobTable();break;
  case "notices":html=noticePage();break;
  case "incidents":html=incidentHistoryPage(data);break;
  case "hosts":html=hostTable(hosts,admin);break;
  case "runs":html=(focusList==="active"?button("clearFilters","进行中 · 显示全部记录"):"")+runTable(runs)+'<div class="pager">'+(runCursors.length>1?button("prevRuns","上一页"):"")+" 第 "+runCursors.length+" 页 · 本页 "+runs.length+" 条 "+(data.nextRun?button("nextRuns","下一页"):"")+"</div>";break;
- case "versions":html=(restore?archiveButtons():"")+table("备份版本 · 第 "+historyCursors.length+" 页",["任务 / 版本 ID","数据时间 / 批次","状态 / 最近校验","条目 / 大小","保护状态",...(restore?["恢复"]:[]),...(write?["操作"]:[])],versions.map(v=>[
+ case "versions":
+  if(data.poolOnly&&me.Scope.startsWith("replica:")){html=limitedView();break}
+  html=(restore&&!data.poolOnly?archiveButtons():"")+table("备份版本 · 第 "+historyCursors.length+" 页",["任务 / 版本 ID","数据时间 / 批次","状态 / 最近校验","条目 / 大小","保护状态",...(restore?["恢复"]:[]),...(write?["操作"]:[])],versions.map(v=>[
   esc(v.name)+"<small>"+esc(v.id)+"</small><small>主池 · "+esc(v.primary||"默认主池")+"</small>",when(v.dataTime)+"<small>"+esc(v.batch||"文件采集")+"</small>",
   badge(v.status)+"<small>"+(v.requested==="1"?"等待校验":when(v.checked))+"</small>",
   esc(v.entries)+"<small>"+size(v.bytes)+"</small>",

@@ -131,10 +131,14 @@ func (c *Console) deliveryView(s session, out map[string]any) error {
 	if s.Role != "restorer" && s.Role != "admin" {
 		return nil
 	}
+	scope, err := c.restoreHost(s)
+	if err != nil {
+		return err
+	}
 	ds := []record{}
 	var denied []string
 	for name, d := range c.destinations {
-		if !s.destinationGrant(d.Allow) || d.Original != "" && !s.allowed(d.Original) {
+		if !s.destinationGrant(d.Allow) || d.Original != "" && scope != "*" && scope != d.Original {
 			denied = append(denied, name)
 			continue
 		}
@@ -148,7 +152,7 @@ func (c *Console) deliveryView(s session, out map[string]any) error {
 	}
 	out["destinations"] = ds
 	rawDenied, _ := json.Marshal(denied)
-	rows, err := c.records("id origin target state phase result created policy", `SELECT id,origin,target,state,phase,result,created,json_extract(request,'$.Policy') FROM deliveries WHERE actor=? AND (?='*' OR host=?) AND target<>'' AND target NOT IN (SELECT value FROM json_each(?) WHERE value IS NOT NULL) AND coalesce(json_extract(request,'$.Role'),?)=? ORDER BY rowid DESC LIMIT 100`, s.Name, s.Scope, s.Scope, string(rawDenied), s.Role, s.Role)
+	rows, err := c.records("id origin target state phase result created policy", `SELECT id,origin,target,state,phase,result,created,json_extract(request,'$.Policy') FROM deliveries WHERE actor=? AND `+deliveryScopeSQL+` AND target<>'' AND target NOT IN (SELECT value FROM json_each(?) WHERE value IS NOT NULL) AND coalesce(json_extract(request,'$.Role'),?)=? ORDER BY rowid DESC LIMIT 100`, s.Name, s.Scope, s.Scope, s.Scope, string(rawDenied), s.Role, s.Role)
 	out["deliveries"] = rows
 	return err
 }
@@ -183,11 +187,11 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 		state := "previewing"
 		switch op {
 		case "preview", "download", "browse", "explore", "bases":
-			rows, err := c.db.Query(`SELECT p.host,p.id,b.digest,h.fingerprint FROM snapshots b JOIN runs r ON r.id=b.id JOIN plans p ON p.id=r.job JOIN hosts h ON h.id=p.host WHERE b.id=? AND b.status='ready' AND b.id NOT IN (SELECT id FROM removals)`, in.Version)
+			rows, err := c.db.Query(`SELECT p.host,p.id,b.digest,h.fingerprint FROM snapshots b JOIN runs r ON r.id=b.id JOIN plans p ON p.id=r.job JOIN hosts h ON h.id=p.host WHERE b.id=? AND `+primaryScopeSQL+` AND b.status='ready' AND b.id NOT IN (SELECT id FROM removals)`, in.Version, s.Scope)
 			if err != nil {
 				return err
 			}
-			if len(rows) != 1 || !s.allowed(rows[0][0]) {
+			if len(rows) != 1 {
 				return denied
 			}
 			host = rows[0][0]
@@ -224,12 +228,12 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 				return denied
 			}
 		case "apply", "rollback":
-			rows, err := c.db.Query("SELECT request,state,host,config FROM deliveries WHERE id=? AND actor=?", in.ID, s.Name)
+			rows, err := c.db.Query(`SELECT request,state,host,config FROM deliveries WHERE id=? AND actor=? AND `+deliveryScopeSQL, in.ID, s.Name, s.Scope, s.Scope, s.Scope)
 			if err != nil {
 				return err
 			}
 			var stored deliveryRecord
-			if len(rows) != 1 || json.Unmarshal([]byte(rows[0][0]), &stored) != nil || !s.allowed(rows[0][2]) || stored.Role != "" && stored.Role != s.Role {
+			if len(rows) != 1 || json.Unmarshal([]byte(rows[0][0]), &stored) != nil || stored.Role != "" && stored.Role != s.Role {
 				return denied
 			}
 			q = stored.Delivery
@@ -283,7 +287,7 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 	return
 }
 
-const availableBase = ` FROM snapshots b JOIN runs r USING(id) JOIN protection p USING(id) WHERE r.job=? AND b.status='ready' AND b.id NOT IN(SELECT id FROM removals)`
+const availableBase = ` FROM snapshots b JOIN runs r USING(id) JOIN protection k USING(id) JOIN plans p ON p.id=r.job WHERE r.job=? AND ` + primaryScopeSQL + ` AND b.status='ready' AND b.id NOT IN(SELECT id FROM removals)`
 
 type comparisonBases struct {
 	Versions []record
@@ -292,11 +296,11 @@ type comparisonBases struct {
 
 // Keyset pagination keeps the current position when a newer backup arrives.
 // Normalize UTC timestamps so whole seconds sort before fractional seconds.
-func (c *Console) comparisonBases(q backup.Delivery, before string) (comparisonBases, error) {
+func (c *Console) comparisonBases(s session, q backup.Delivery, before string) (comparisonBases, error) {
 	var result comparisonBases
-	const ordered = `SELECT b.id,p.data_time,rtrim(p.data_time,'Z') AS stamp,b.bytes` + availableBase + ` AND b.id<>?`
+	const ordered = `SELECT b.id,k.data_time,rtrim(k.data_time,'Z') AS stamp,b.bytes` + availableBase + ` AND b.id<>?`
 	sql := "WITH available AS (" + ordered + ") SELECT id,data_time,bytes FROM available"
-	args := []string{q.Job, q.Version}
+	args := []string{q.Job, s.Scope, q.Version}
 	if before != "" {
 		sql += " WHERE (stamp,id)<(SELECT stamp,id FROM available WHERE id=?)"
 		args = append(args, before)
@@ -391,7 +395,7 @@ func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 	if err == nil && (r.PathValue("op") == "explore" || r.PathValue("op") == "bases") {
 		if in.Compare != "" {
 			var rows [][]string
-			rows, err = c.db.Query("SELECT b.digest"+availableBase+" AND b.id=?", q.Job, in.Compare)
+			rows, err = c.db.Query("SELECT b.digest"+availableBase+" AND b.id=?", q.Job, s.Scope, in.Compare)
 			if err == nil {
 				if len(rows) != 1 || in.Compare == q.Version {
 					err = problem("请选择同一任务的另一个可用版本")
@@ -400,7 +404,7 @@ func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		} else if r.PathValue("op") == "bases" || in.Exact || in.Offset == 0 && in.Dir == "" && in.Path == "" {
-			choices, err = c.comparisonBases(q, in.BeforeVersion)
+			choices, err = c.comparisonBases(s, q, in.BeforeVersion)
 		}
 	}
 	c.mu.Unlock()

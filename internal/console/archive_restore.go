@@ -45,7 +45,7 @@ func (c *Console) archiveDestinations(s session) []string {
 // The primary may have expired. Use only the persisted replica identity,
 // successful readback and the plan's source scope to select a restore point.
 const archiveEligible = ` FROM copies c JOIN replicas r ON c.replica=r.id JOIN plans p ON p.id=r.job
- WHERE c.state='succeeded' AND c.checked>0 AND (?='*' OR p.host=?)
+ WHERE c.state='succeeded' AND c.checked>0 AND ? ` + replicaScopeSQL + `
  AND NOT EXISTS(SELECT 1 FROM replica_differences d WHERE d.id=c.id)
  AND NOT EXISTS(SELECT 1 FROM replica_cleanup x WHERE x.copy=c.id AND x.state IN ('waiting','deleting'))`
 
@@ -65,7 +65,7 @@ func (c *Console) archivePoints(s session, before, search string) (any, error) {
 	rows, err := c.records("id name pool origin time bytes checked busy warningSince", `SELECT c.id,p.name,r.target,c.origin,c.data_time,c.bytes,c.checked,
  EXISTS(SELECT 1 FROM replica_restores z WHERE z.copy=c.id AND z.state IN ('queued','running')),(SELECT opened FROM readback_warnings WHERE copy=c.id)`+archiveEligible+` AND c.id<?
  AND (instr(p.name,?)>0 OR instr(r.target,?)>0 OR instr(c.origin,?)>0)
- ORDER BY c.id DESC LIMIT 51`, s.Scope, s.Scope, cursor, search, search, search)
+ ORDER BY c.id DESC LIMIT 51`, s.Scope, cursor, search, search, search)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +82,7 @@ func (c *Console) archivePlan(s session, copyID, dest string) (archivePreview, e
 	if !slices.Contains(c.archiveDestinations(s), dest) {
 		return p, problem("无权使用该隔离目录")
 	}
-	rows, err := c.db.Query(`SELECT c.id,p.name,r.target,c.origin,c.data_time,c.checked,c.bytes,r.job,c.digest,r.config,r.pool,p.host,r.id,(SELECT opened FROM readback_warnings WHERE copy=c.id)`+archiveEligible+" AND c.id=?", s.Scope, s.Scope, copyID)
+	rows, err := c.db.Query(`SELECT c.id,p.name,r.target,c.origin,c.data_time,c.checked,c.bytes,r.job,c.digest,r.config,r.pool,p.host,r.id,(SELECT opened FROM readback_warnings WHERE copy=c.id)`+archiveEligible+" AND c.id=?", s.Scope, copyID)
 	if err != nil {
 		return p, err
 	}

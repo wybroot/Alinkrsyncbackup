@@ -24,7 +24,7 @@ type archiveTimeline struct {
 // Use data time rather than insertion order because copies can be backfilled.
 func (c *Console) pathPoints(s session, p archivePreview, before string) ([]archivePreview, error) {
 	where := ""
-	args := []string{s.Scope, s.Scope, p.replica}
+	args := []string{s.Scope, p.replica}
 	if before != "" {
 		prev, e := c.archivePlan(s, before, p.Destination)
 		if e != nil || prev.replica != p.replica {
