@@ -11,11 +11,11 @@ function noticePage(){
  const channelsTable=table("已配置渠道",["渠道","类型","操作"],Object.entries(data.channels).map(([id,type])=>[
   esc(id),type==="email"?"邮件":"Webhook",button("notice-test","发送测试",id)
  ]),"仅启用站内告警。可在服务启动时用 -notifications 指定渠道配置。");
- const history=table("通知投递",["渠道 / 任务","事件","发生时间","状态 / 已尝试","投递结果","操作"],data.outbox.map(o=>[
+ const history=noticeFilters()+table("通知投递 · "+noticeRanges[noticeState],["渠道 / 任务","事件","发生时间","状态 / 已尝试","投递结果","操作"],data.outbox.map(o=>[
   esc(o.route)+"<small>"+esc(o.job)+"</small>",esc(noticeEvents[o.event]||o.event)+" · "+noticeKind(o.kind),when(o.created),
   badge(o.state)+"<small>"+esc(o.attempts)+" 次</small>",noticeDetail(o,data.reminders),
   button("notice-detail","投递详情",o.id)+(o.state==="failed"&&(o.event!=="raised"||!o.closed)?button("notice-retry","补发通知",o.id):"")
- ]),"暂无投递记录");
+ ]),"暂无投递记录")+noticePager();
  return reminderSummary(data.reminders)+button("page","查看告警历史","incidents")+incidentTable+"<p class='hint'>认领即确认，记录经办人。系统检测到告警条件消失后自动解除。</p>"+channelsTable+history;
 }
 const roles={admin:"管理员",operator:"备份运维",restorer:"恢复员",auditor:"审计员"};
@@ -170,6 +170,7 @@ function historyPath(){
  if(page==="incidents"){
   const params=new URLSearchParams(incidentQuery);params.set("incidents","1");params.set("before",incidentCursors.at(-1));return "dashboard?"+params;
  }
+ if(page==="notices"&&noticeState)return "dashboard?noticeState="+noticeState+(noticeCursors.at(-1)?"&noticeBefore="+encodeURIComponent(noticeCursors.at(-1)):"");
  if(page==="home"||page==="risks")return "dashboard?health=1";
  if(page==="copies"){
   const [job,target]=copyFocus(),q=new URLSearchParams();
@@ -245,7 +246,7 @@ function signedOut(){
  taskCalendarView=null;taskCalendarRequest++;
  diagnosticFilter="";diagnosticCursors=[];
  incidentQuery="";incidentCursors=[""];
- riskFilter=riskLevel="";riskPage=0;resetCopyHistory();
+ riskFilter=riskLevel="";riskPage=0;resetCopyHistory();resetNoticeHistory();
  runQuery="";runCursors=[""];
  eventQuery="";eventCursors=[""];
  hostGroupFilter="";auditQuery="";auditCursors=[""];
@@ -690,6 +691,7 @@ document.addEventListener("click",async e=>{
    focusList=op==="focus"&&["active","unprotected"].includes(id)?id:"";
    page=op==="history"?"versions":focusList==="active"?"runs":focusList==="unprotected"?"jobs":id;
    if(page==="copies")resetCopyHistory();
+   if(page==="notices")resetNoticeHistory();
    if(op==="history"){historyQuery=new URLSearchParams({job:id}).toString();historyCursors=[""];$("#filters").replaceChildren()}
    if(op==="eventJob"){page="events";eventQuery=new URLSearchParams({job:id}).toString();eventCursors=[""];$("#filters").replaceChildren()}
    if(page==="runs"&&focusList==="active"){runQuery="status=active";runCursors=[""];$("#filters").replaceChildren()}
@@ -719,6 +721,7 @@ document.addEventListener("click",async e=>{
   }
   if(op.startsWith("incident-")||(page==="incidents"&&op==="clearFilters")){await incidentCommand(op,id);return}
   if(op==="reminders-edit"){reminderEditor();return}
+  if(["notice-range","notice-prev","notice-next"].includes(op)){await noticeHistoryCommand(op,id);return}
   if(op==="notice-detail"){await openNoticeDetail(id);return}
   if(op.startsWith("notice-")){
    if(op!=="notice-ack"&&!confirm("确认向已配置的外部渠道发送"+(op==="notice-test"?"测试消息":"这条通知")+"？"))return;

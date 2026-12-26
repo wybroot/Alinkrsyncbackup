@@ -171,7 +171,7 @@ func (c *Console) health(s session, dashboard map[string]any, at int64) (healthV
 	if s.Role == "admin" {
 		rows, e := c.db.Query(`SELECT (SELECT count(*) FROM incidents WHERE closed IS NULL AND ack=''),
  (SELECT count(*) FROM outbox o LEFT JOIN incidents i ON i.id=o.incident
- WHERE o.state='failed' AND (o.event<>'raised' OR i.closed IS NULL))`)
+ WHERE ` + failedNoticeSQL + `)`)
 		if e != nil {
 			return h, e
 		}

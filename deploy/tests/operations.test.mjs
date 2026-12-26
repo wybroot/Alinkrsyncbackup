@@ -633,6 +633,19 @@ test("diagnostic history paging, changes, alert links and admin-only visibility"
  run('data.me.Role="operator";render()');
  assert.doesNotMatch(html(),/巡检历史|查看对比|&lt;admin&gt;/);
 });
+test("delivery risk jumps to actionable failures and resets cursors on range change",async()=>{
+ const {run,html}=consoleUI();
+ run('refresh=async()=>render();data.channels={};data.incidents=[];data.outbox=[];data.nextNotice="52"');
+ assert.match(run('riskAction({area:"delivery"})'),/risk-delivery/);
+ await run('riskCommand("risk-delivery","")');
+ assert.equal(run("historyPath()"),"dashboard?noticeState=failed");
+ assert.match(html(),/返回风险中心/);
+ await run('noticeHistoryCommand("notice-next")');
+ assert.equal(run("historyPath()"),"dashboard?noticeState=failed&noticeBefore=52");
+ await run('noticeHistoryCommand("notice-range","all")');
+ assert.equal(run("historyPath()"),"dashboard?noticeState=all");
+ assert.doesNotMatch(html(),/上一页/);
+});
 test("notification history distinguishes retries, interrupted attempts and legacy counts",()=>{
  const {run}=consoleUI();
  const html=run(`noticeAttemptsHTML({notice:{id:"<id>",route:"<hook>",job:"docs",event:"raised",state:"succeeded",attempts:"4"},attempts:[

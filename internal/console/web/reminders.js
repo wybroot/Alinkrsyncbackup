@@ -89,3 +89,24 @@ async function openNoticeDetail(id){
   if(current())$("#detail").innerHTML='<p role="alert">'+esc(e.message)+"</p>"+button("notice-detail","重新读取",id);
  }
 }
+
+let noticeState="",noticeCursors=[""];
+const noticeRanges={"":"失败优先",failed:"待处理失败",pending:"待投递与投递中",all:"全部历史"};
+function resetNoticeHistory(state=""){
+ noticeState=state;noticeCursors=[""];
+}
+function noticeFilters(){
+ return '<div class="pager">'+Object.entries(noticeRanges).map(([id,label])=>id===noticeState?"<b>"+label+"</b>":button("notice-range",label,id)).join(" ")+
+  (noticeState==="failed"?button("page","返回风险中心","risks"):"")+"</div>";
+}
+function noticePager(){
+ if(!noticeState)return '<p class="hint">最多显示 200 条，选择「全部历史」可翻页。</p>';
+ return '<div class="pager">'+(noticeCursors.length>1?button("notice-prev","上一页"):"")+" 第 "+noticeCursors.length+" 页 · 本页 "+data.outbox.length+" 条 "+(data.nextNotice?button("notice-next","下一页"):"")+"</div>";
+}
+async function noticeHistoryCommand(op,id){
+ if(page!=="notices"||data?.me.Role!=="admin")return;
+ if(op==="notice-range")resetNoticeHistory(id);
+ if(op==="notice-prev"&&noticeCursors.length>1)noticeCursors.pop();
+ if(op==="notice-next"&&data.nextNotice)noticeCursors.push(data.nextNotice);
+ await refreshHistory();
+}

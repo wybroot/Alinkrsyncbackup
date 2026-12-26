@@ -181,3 +181,63 @@ func TestNotificationTransport(t *testing.T) {
 	fmt.Fprint(server, "221 bye\r\n")
 	must(t, <-done)
 }
+
+func TestNoticeRiskPages(t *testing.T) {
+	f := setup(t)
+	c := f.c
+	a := f.login(t, "boss", "admin", "")
+	must(t, c.ConfigureChannels(routeFile(t)))
+	job := a.job(t)
+	must(t, backup.Alarm(c.db, job, "source", "故障"))
+	must(t, backup.Alarm(c.db, job, "source", ""))
+	must(t, c.db.Exec("UPDATE outbox SET state='failed' WHERE event='raised'"))
+	must(t, c.db.Transaction(func() error {
+		for i := range 26 {
+			if err := c.db.Exec("INSERT INTO outbox(id,route,fingerprint,event,created,state) SELECT ?,id,fingerprint,'test',unixepoch(),'failed' FROM notice_routes", stamp(int64(100+i))); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	const path = "dashboard?noticeState="
+	f.login(t, "aud", "auditor", "").call(t, "GET", path+"failed", "", 403)
+	a.call(t, "GET", path+"unknown", "", 400)
+	a.call(t, "GET", path+"failed&noticeBefore=-1", "", 400)
+	var v struct {
+		Outbox     []record
+		NextNotice string
+		Health     healthView
+	}
+	read := func(q string, n int) {
+		t.Helper()
+		must(t, json.Unmarshal([]byte(a.call(t, "GET", path+q+"&health=1", "", 200)), &v))
+		if len(v.Outbox) != n {
+			t.Fatal(q, len(v.Outbox))
+		}
+	}
+	read("failed", 25)
+	next := v.NextNotice
+	if next == "" || v.Outbox[0]["id"] != "125" {
+		t.Fatal(next)
+	}
+	found := false
+	for _, risk := range v.Health.Risks {
+		if risk["area"] == "delivery" && strings.HasPrefix(risk["message"], "26 条") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal(v.Health.Risks)
+	}
+	a.call(t, "POST", "notices/125/retry", "{}", 200)
+	read("failed&noticeBefore="+next, 1)
+	if v.Outbox[0]["id"] != "100" || v.NextNotice != "" {
+		t.Fatal(v.Outbox)
+	}
+	read("pending", 2)
+	read("all", 25)
+	read("all&noticeBefore="+v.NextNotice, 3)
+	if v.Outbox[2]["event"] != "raised" {
+		t.Fatal(v.Outbox)
+	}
+}

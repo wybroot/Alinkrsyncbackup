@@ -817,7 +817,28 @@ func (c *Console) dashboard(r *http.Request, s session, q url.Values) (map[strin
 		}
 		get("jobRoutes", "job route", "SELECT job,route FROM job_routes ORDER BY job,route")
 		get("incidents", "id job kind opened ack", "SELECT i.id,coalesce(p.name,i.job),i.kind,i.opened,i.ack FROM incidents i LEFT JOIN plans p ON p.id=i.job WHERE i.closed IS NULL ORDER BY i.ack='' DESC,i.id DESC LIMIT 200")
-		get("outbox", noticeColumns, noticeSelect+" ORDER BY o.state='failed' DESC,o.rowid DESC LIMIT 200")
+		if mode := q.Get("noticeState"); mode != "" && err == nil {
+			filter := ""
+			switch mode {
+			case "failed":
+				filter = failedNoticeSQL
+			case "pending":
+				filter = "o.state IN ('sending','queued')"
+			case "all":
+				filter = "1=1"
+			default:
+				return nil, errIncidentFilter
+			}
+			var page map[string]any
+			page, err = c.noticePage(filter, q.Get("noticeBefore"))
+			if err == nil {
+				result["outbox"], result["nextNotice"] = page["notices"], page["next"]
+			}
+		} else {
+			get("outbox", noticeColumns, noticeSelect+" ORDER BY o.state='failed' DESC,o.rowid DESC LIMIT 200")
+		}
+	} else if q.Get("noticeState") != "" {
+		return nil, problem("仅管理员可查看通知投递记录")
 	}
 	if err == nil && q.Get("audit") != "1" {
 		result["audit"], _, err = c.auditPage(s, nil, 100)

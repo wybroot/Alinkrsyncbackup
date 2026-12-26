@@ -291,6 +291,9 @@ func (c *Console) notificationWorker(ctx context.Context) error {
 	return nil
 }
 
+// Use the same predicate for the risk count and the filtered inbox.
+const failedNoticeSQL = "o.state='failed' AND (o.event<>'raised' OR i.closed IS NULL)"
+
 const noticeColumns = "id route event job kind created state attempts due detail closed"
 const noticeSelect = "SELECT " + noticeFields
 const noticeFields = `o.id,o.route,coalesce(f.stage,o.event),coalesce(p.name,i.job,'@system'),coalesce(i.kind,CASE WHEN o.event='maintenance' THEN 'maintenance-window' ELSE 'test' END),o.created,o.state,o.attempts,o.due,o.detail,i.closed
@@ -321,8 +324,11 @@ func (c *Console) incidentNotices(s session, id, before string) (any, error) {
 	if _, err := incidentNumber(id); err != nil {
 		return nil, err
 	}
-	query := "SELECT o.rowid," + noticeFields + " WHERE o.incident=?"
-	args := []string{id}
+	return c.noticePage("o.incident=?", before, id)
+}
+
+func (c *Console) noticePage(filter, before string, args ...string) (map[string]any, error) {
+	query := "SELECT o.rowid," + noticeFields + " WHERE " + filter
 	if before != "" {
 		if _, err := incidentNumber(before); err != nil {
 			return nil, err
