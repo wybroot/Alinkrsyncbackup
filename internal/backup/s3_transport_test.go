@@ -1,0 +1,201 @@
+package backup
+
+import (
+	"encoding/pem"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// Exercise the actual embedded helper and SDK over loopback TLS, with no
+// credentials, trust anchors or network endpoints from the host environment.
+func s3Fixture(t *testing.T, h http.HandlerFunc) Target {
+	t.Helper()
+	if exec.Command("/usr/bin/python3", "-I", "-c", "import boto3").Run() != nil {
+		t.Skip("requires /usr/bin/python3 with boto3")
+	}
+	s := httptest.NewTLSServer(h)
+	t.Cleanup(s.Close)
+	dir := t.TempDir()
+	ca, creds := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "creds.json")
+	must(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw}), 0600))
+	must(t, os.WriteFile(creds, []byte(`{"AccessKeyId":"fixture","SecretAccessKey":"fixture-only"}`), 0600))
+	return Target{Driver: "s3", Root: "archive", Bucket: "vault", Region: "us-east-1", Endpoint: s.URL, CA: ca, Credentials: creds, ID: newID()}
+}
+
+func TestS3Transport(t *testing.T) {
+	var attempts atomic.Int32
+	target := s3Fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 ") {
+			t.Error("unsigned request")
+		}
+		send := func(status int, code string) {
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(status)
+			io.WriteString(w, "<Error><Code>"+code+"</Code><Message>private diagnostic</Message></Error>")
+		}
+		switch strings.TrimPrefix(r.URL.Path, "/vault/archive/") {
+		case "retry":
+			if attempts.Add(1) == 1 {
+				send(503, "SlowDown")
+				return
+			}
+			io.WriteString(w, "verified")
+		case "limited":
+			attempts.Add(1)
+			send(429, "SlowDown")
+		case "short":
+			w.Header().Set("Content-Length", "500")
+			io.WriteString(w, "incomplete")
+		case "absent":
+			send(404, "NoSuchKey")
+		case "locked":
+			if r.Method == "PUT" {
+				io.Copy(io.Discard, r.Body)
+				if r.Header.Get("If-None-Match") != "*" || r.Header.Get("X-Amz-Object-Lock-Mode") != "COMPLIANCE" {
+					t.Error("missing lock or create-only condition")
+				}
+				w.Header().Set("X-Amz-Version-Id", "v1")
+				return
+			}
+			if r.Method != "HEAD" || r.URL.Query().Get("versionId") != "v1" {
+				t.Error("wrong object version")
+			}
+			w.Header().Set("X-Amz-Version-Id", "v1")
+		default:
+			send(403, "AccessDenied")
+		}
+	})
+	must(t, target.Validate())
+	r := &remoteObjects{target: target, ctx: t.Context()}
+	if err := checkID(r, target.ID); !errors.Is(err, ErrS3Denied) {
+		t.Fatal(err)
+	}
+	b, err := r.get("retry", 64)
+	if err != nil || string(b) != "verified" || attempts.Load() != 2 {
+		t.Fatal(string(b), err, attempts.Load())
+	}
+	attempts.Store(0)
+	for _, tc := range []struct {
+		key  string
+		want error
+	}{{"limited", ErrS3Throttle}, {"short", ErrS3Transport}, {"absent", os.ErrNotExist}} {
+		b, err = r.get(tc.key, 1024)
+		if len(b) != 0 || !errors.Is(err, tc.want) {
+			t.Fatal(tc.key, len(b), err)
+		}
+	}
+	if attempts.Load() != 4 {
+		t.Fatal("retry limit", attempts.Load())
+	}
+	r.target.ObjectLockMode = "COMPLIANCE"
+	r.until = time.Now().Add(24 * time.Hour).Unix()
+	if err := r.put("locked", []byte("test")); !errors.Is(err, ErrObjectLock) {
+		t.Fatal(err)
+	}
+}
+
+// The first readback is deliberately truncated. A retry must reuse the
+// intact part and publish only after a complete, independent readback.
+func TestS3ArchiveRecovery(t *testing.T) {
+	s, src := setup(t)
+	v := save(t, s, src)
+	var mu sync.Mutex
+	id := newID()
+	data := map[string][]byte{marker: []byte(id)}
+	var interrupted atomic.Bool
+	var writes, commits atomic.Int32
+	target := s3Fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		key := strings.TrimPrefix(r.URL.Path, "/vault/archive/")
+		content, exists := data[key]
+		switch r.Method {
+		case "GET", "HEAD":
+			if !exists {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(404)
+				io.WriteString(w, "<Error><Code>NoSuchKey</Code></Error>")
+				return
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+			if r.Method == "HEAD" {
+				return
+			}
+			if strings.HasSuffix(key, ".bin") && interrupted.CompareAndSwap(false, true) {
+				w.Write(content[:len(content)/2])
+				return
+			}
+			w.Write(content)
+		case "PUT":
+			var body io.Reader = r.Body
+			if strings.Contains(r.Header.Get("Content-Encoding"), "aws-chunked") {
+				body = httputil.NewChunkedReader(body)
+			}
+			b, e := io.ReadAll(body)
+			if e != nil || r.Header.Get("If-None-Match") != "*" {
+				t.Error("invalid upload", key, e)
+				w.WriteHeader(400)
+				return
+			}
+			if exists {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(412)
+				io.WriteString(w, "<Error><Code>PreconditionFailed</Code></Error>")
+				return
+			}
+			data[key] = b
+			if strings.HasSuffix(key, ".bin") {
+				writes.Add(1)
+			}
+			if strings.HasSuffix(key, ".commit") {
+				commits.Add(1)
+			}
+		case "DELETE":
+			if !strings.HasPrefix(key, "probe-") {
+				t.Error("unexpected delete", key)
+				w.WriteHeader(403)
+				return
+			}
+			delete(data, key)
+			w.WriteHeader(204)
+		default:
+			t.Error("unexpected method", r.Method)
+			w.WriteHeader(400)
+		}
+	})
+	target.ID = id
+	replicate := func() error {
+		_, err := s.CopyPinned(t.Context(), target, v.ID, v.Job, v.Digest, nil)
+		return err
+	}
+	err := replicate()
+	if !errors.Is(err, ErrS3Transport) || !interrupted.Load() || commits.Load() != 0 || writes.Load() != 1 {
+		t.Fatal("incomplete copy", err, commits.Load(), writes.Load())
+	}
+	must(t, replicate())
+	if commits.Load() != 1 || writes.Load() != 1 {
+		t.Fatal("duplicate upload", commits.Load(), writes.Load())
+	}
+	must(t, os.Rename(s.Pool, s.Pool+"-offline"))
+	must(t, os.Rename(src, src+"-offline"))
+	dest := filepath.Join(t.TempDir(), "restore")
+	_, err = target.ReadArchive(t.Context(), filepath.Join(s.state, "config.json"), v.ID, dest, false)
+	must(t, err)
+	b, err := os.ReadFile(filepath.Join(dest, "keep"))
+	must(t, err)
+	if string(b) != "keep" {
+		t.Fatal("restored content mismatch")
+	}
+}

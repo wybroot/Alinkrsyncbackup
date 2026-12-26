@@ -22,6 +22,23 @@ import (
 //go:embed s3.py
 var s3Helper string
 
+var (
+	ErrS3Throttle    = errors.New("S3 请求受限，请降低并发或稍后重试")
+	ErrS3Denied      = errors.New("S3 拒绝访问，请检查凭证和桶授权")
+	ErrS3Unavailable = errors.New("S3 服务暂时不可用，请稍后重试")
+	ErrS3Transport   = errors.New("S3 客户端请求失败，请检查连接、证书及数据传输")
+)
+
+// S3Failure returns a fixed public message without vendor or transport details.
+func S3Failure(err error) error {
+	for _, kind := range []error{ErrS3Throttle, ErrS3Denied, ErrS3Unavailable, ErrS3Transport} {
+		if errors.Is(err, kind) {
+			return kind
+		}
+	}
+	return nil
+}
+
 var prefixPattern = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_./-]*$")
 
 // ValidSSH checks the syntax of a server-side SSH connection without opening it.
@@ -162,8 +179,19 @@ func (r *remoteObjects) run(op, key string, data []byte, max int64) ([]byte, err
 		if op == "put" && r.target.Driver == "s3" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 45 {
 			return nil, os.ErrExist
 		}
-		if r.target.Driver == "s3" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 46 {
-			return nil, ErrObjectLock
+		if r.target.Driver == "s3" && cmd.ProcessState != nil {
+			switch cmd.ProcessState.ExitCode() {
+			case 46:
+				return nil, ErrObjectLock
+			case 47:
+				return nil, ErrS3Throttle
+			case 48:
+				return nil, ErrS3Denied
+			case 49:
+				return nil, ErrS3Unavailable
+			case 50:
+				return nil, ErrS3Transport
+			}
 		}
 		if (op == "get" || op == "get-locked") && (r.target.Driver == "s3" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 44 || r.target.Driver == "sftp" && strings.Contains(stderr.String(), "File \""+r.target.Root+"/"+key+"\" not found.")) {
 			return nil, os.ErrNotExist

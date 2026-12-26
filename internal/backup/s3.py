@@ -7,7 +7,11 @@ import stat
 import sys
 import boto3
 from botocore.config import Config
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
+
+
+class ObjectSizeError(ValueError):
+    pass
 
 
 def client(cfg):
@@ -67,7 +71,7 @@ def run(api, cfg, op, key, limit, src, dst):
         try:
             data = stream.read(limit + 1)
             if len(data) > limit or len(data) != response["ContentLength"]:
-                raise ValueError("size mismatch")
+                raise ObjectSizeError("size mismatch")
             if op == "get-locked":
                 dst.write(struct.pack(">q", lock_deadline(response, mode)))
             dst.write(data)
@@ -104,7 +108,27 @@ def run(api, cfg, op, key, limit, src, dst):
     return 0
 
 
+def main():
+    # Do not forward credentials, object names or vendor diagnostics to the UI.
+    try:
+        config = json.loads(sys.stdin.buffer.readline())
+        return run(client(config), config, sys.argv[1], sys.argv[2], int(sys.argv[3]),
+                   sys.stdin.buffer, sys.stdout.buffer)
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code")
+        status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+        if status == 429 or code in ("SlowDown", "Throttling", "ThrottlingException",
+                                     "TooManyRequestsException", "RequestLimitExceeded"):
+            return 47
+        if status in (401, 403) or code in ("AccessDenied", "InvalidAccessKeyId",
+                                            "SignatureDoesNotMatch", "ExpiredToken"):
+            return 48
+        if status in (500, 502, 503, 504):
+            return 49
+        return 1
+    except (BotoCoreError, ObjectSizeError):
+        return 50
+
+
 if __name__ == "__main__":
-    config = json.loads(sys.stdin.buffer.readline())
-    sys.exit(run(client(config), config, sys.argv[1], sys.argv[2], int(sys.argv[3]),
-                 sys.stdin.buffer, sys.stdout.buffer))
+    sys.exit(main())

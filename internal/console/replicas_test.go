@@ -3,6 +3,7 @@ package console
 import (
 	"alinkbackup/internal/backup"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -133,5 +134,13 @@ func TestScheduledReplicaPauseResume(t *testing.T) {
 	view := a.call(t, "GET", "dashboard", "", 200)
 	if !strings.Contains(view, "副本复核失败") {
 		t.Fatal(view)
+	}
+}
+
+func TestCopyS3Errors(t *testing.T) {
+	for _, failure := range []error{backup.ErrS3Throttle, backup.ErrS3Denied, backup.ErrS3Unavailable, backup.ErrS3Transport, backup.ErrObjectLock} {
+		if got := copyError(fmt.Errorf("分卷 7 读取失败: private detail %w", failure)); got != failure.Error() {
+			t.Fatal(got)
+		}
 	}
 }

@@ -549,6 +549,9 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 	})
 }
 func copyError(err error) string {
+	if failure := backup.S3Failure(err); failure != nil {
+		return failure.Error()
+	}
 	if errors.Is(err, backup.ErrObjectLock) {
 		return backup.ErrObjectLock.Error()
 	}

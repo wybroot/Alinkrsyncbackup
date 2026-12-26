@@ -83,6 +83,8 @@ python3 -B deploy/setup.py --home "$demo/instance" --source "$demo/source" --adm
 
 主池使用本地文件系统。副本池独立配置，可选本地磁盘、挂载的 NAS、SFTP 或 S3 兼容对象存储。同一台机器上的两个目录适合演练，生产副本应放到独立设备或异地。
 
+S3 副本需在服务端为 `/usr/bin/python3` 安装 boto3。复制时会从目标读回分卷并核对摘要，通过后才发布副本。遇到限流、授权失败、传输中断或对象锁校验失败时，可在复制记录中查看原因。排除故障后重试同一版本，未启用对象锁时可复用摘要一致的分卷。
+
 | 配置示例 | 用途 |
 | --- | --- |
 | [文件来源](deploy/sources.example.json) · [连接配置](deploy/profiles.example.json) | 本机目录、SSH、已挂载的 SMB 共享及可用连接 |
