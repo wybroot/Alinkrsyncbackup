@@ -308,7 +308,7 @@ func (c *Console) diagnosticChecks(s session, hosts []record, cap backup.Capacit
 		if c.control.dir == "" {
 			add("system", "控制库备份", "warning", "未配置每日备份", "配置独立备份目录和密钥并验证恢复", 0)
 		} else {
-			rows, e := c.db.Query("SELECT coalesce(max(at),0) FROM activity WHERE actor='@worker' AND action='控制备份完成'")
+			rows, e := c.db.Query("SELECT coalesce((SELECT at FROM activity WHERE actor='@worker' AND action='控制备份完成' ORDER BY seq DESC LIMIT 1),0),i.message,coalesce(i.at,0) FROM (SELECT 1) LEFT JOIN alarms i ON i.job='@system' AND i.kind='control' ")
 			if e != nil {
 				return v, e
 			}
@@ -316,7 +316,13 @@ func (c *Console) diagnosticChecks(s session, hosts []record, cap backup.Capacit
 			if e != nil {
 				return v, e
 			}
-			if last == 0 {
+			alarmAt, e := strconv.ParseInt(rows[0][2], 10, 64)
+			if e != nil {
+				return v, e
+			}
+			if rows[0][1] != "" {
+				add("system", "控制库备份", "failed", rows[0][1], "核对独立密钥、目录和空间，保留异常文件，等待重新校验或生成", alarmAt)
+			} else if last == 0 {
 				add("system", "控制库备份", "unknown", "暂无成功记录", "核对每日控制备份配置和运行日志", 0)
 			} else {
 				reading("system", "控制库备份", last, 26*3600, at-last <= 26*3600, "近期有成功记录", "超过 26 小时未完成", "核对控制备份目录、空间和密钥")

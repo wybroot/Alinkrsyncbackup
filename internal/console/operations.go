@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 )
 
-const Version = "M287-preview"
+const Version = "M290-preview"
 const historyHours = 7 * 24
 
 // Keep one observation per UTC hour, even across restarts. An unavailable
@@ -78,7 +78,9 @@ func (c *Console) operations(s session, result map[string]any, at int64) error {
 		}
 		ops["primaryTrends"] = trends
 		ops["config"] = map[string]any{"version": Version, "sources": len(c.sources), "targets": len(c.targets), "destinations": len(c.destinations), "channels": len(c.channels), "control": c.control.dir != ""}
-		get("controlBackup", "at", `SELECT at FROM activity WHERE actor='@worker' AND action='控制备份完成' ORDER BY seq DESC LIMIT 1`)
+		get("controlBackup", "at checked", `SELECT a.at,
+			(SELECT at FROM activity WHERE actor='@worker' AND action='控制备份复核通过' AND target=a.target AND seq>a.seq ORDER BY seq DESC LIMIT 1)
+			FROM activity a WHERE a.actor='@worker' AND a.action='控制备份完成' ORDER BY a.seq DESC LIMIT 1`)
 	}
 	return err
 }

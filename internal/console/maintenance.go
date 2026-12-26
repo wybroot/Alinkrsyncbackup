@@ -13,7 +13,11 @@ import (
 	"time"
 )
 
-type controlSettings struct{ dir, key, sources string }
+type controlSettings struct {
+	dir, key, sources string
+	checked           string
+	nextCheck         time.Time
+}
 
 func (c *Console) ConfigureControl(dir, key, sources string) error {
 	if dir == "" && key == "" {
@@ -23,7 +27,7 @@ func (c *Console) ConfigureControl(dir, key, sources string) error {
 	if err != nil || !st.IsDir() || !filepath.IsAbs(dir) || key == "" {
 		return errors.New("请同时指定已有的控制备份目录绝对路径和密钥文件")
 	}
-	c.control = controlSettings{dir, key, sources}
+	c.control = controlSettings{dir: dir, key: key, sources: sources}
 	return nil
 }
 
@@ -35,30 +39,55 @@ func (c *Console) daily(at time.Time) error {
 	name := "control-" + c.store.Repo + "-" + date + ".alink"
 	path := filepath.Join(c.control.dir, name)
 	c.mu.Lock()
-	rows, err := c.db.Query("SELECT 1 FROM activity WHERE actor='@worker' AND action='控制备份完成' AND target=?", name)
+	rows, err := c.db.Query("SELECT 1 FROM activity WHERE actor='@worker' AND action='控制备份完成' AND target=? LIMIT 1", name)
 	c.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	if len(rows) > 0 {
-		info, e := os.Lstat(path)
-		if e == nil && info.Mode().IsRegular() && info.Size() > 0 {
+	info, statErr := os.Lstat(path)
+	action, message := "控制备份完成", ""
+	switch {
+	case os.IsNotExist(statErr):
+		c.control.checked = ""
+		if err = c.store.SaveControl(path, c.control.key, c.control.sources); err != nil {
+			log.Print("控制备份失败 ", err)
+			action, message = "控制备份失败", "控制备份失败，请检查目录、剩余空间和密钥"
+		}
+	case statErr != nil || len(rows) == 0 || !info.Mode().IsRegular() || info.Size() == 0:
+		c.control.checked = ""
+		action, message = "控制备份复核失败", "当日控制备份文件异常或缺少发布记录，请核对并保留原文件"
+	default:
+		if c.control.checked == name && at.Before(c.control.nextCheck) {
 			return nil
 		}
+		action = "控制备份复核通过"
+		if err = c.store.VerifyControl(path, c.control.key); err != nil {
+			c.control.checked = ""
+			action, message = "控制备份复核失败", "当日控制备份校验未通过，请核对密钥并保留原文件"
+		}
 	}
-	err = c.store.SaveControl(path, c.control.key, c.control.sources)
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err != nil {
-		log.Print("控制备份失败 ", err)
-		return backup.Alarm(c.db, "@system", "control", "控制备份失败，请检查目录、剩余空间和密钥")
-	}
-	return c.db.Transaction(func() error {
-		if err := backup.Alarm(c.db, "@system", "control", ""); err != nil {
+	err = c.db.Transaction(func() error {
+		state := "succeeded"
+		if message != "" {
+			state = "failed"
+			// Maintenance retries each minute. Record a recurring fault only once.
+			same, err := c.db.Query("SELECT 1 FROM alarms WHERE job='@system' AND kind='control' AND message=?", message)
+			if err != nil || len(same) > 0 {
+				return err
+			}
+		}
+		if err := backup.Alarm(c.db, "@system", "control", message); err != nil {
 			return err
 		}
-		return audit(c.db, "@worker", "控制备份完成", name)
+		return auditResult(c.db, "@worker", action, name, state)
 	})
+	if err == nil && action == "控制备份复核通过" {
+		c.control.checked, c.control.nextCheck = name, at.Add(time.Hour)
+	}
+	return err
 }
 
 // Run between backups on the sole repository worker. Reads and authorization

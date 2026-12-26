@@ -71,10 +71,12 @@ function operationsPage(data){
   ["待同步副本",pending,[...failures.values()].reduce((a,b)=>a+b,0)+" 份失败"]
  ];
  const cards='<div class="stats">'+stats.map(([label,value,detail])=>'<article><small>'+label+'</small><strong>'+value+'</strong><small>'+detail+'</small></article>').join("")+'</div>';
- const config=o.config;
+ const config=o.config, control=o.controlBackup?.[0];
+ const controlIssue=data.alarms.some(a=>a.job==="@system"&&a.kind==="control");
+ const status=controlIssue?'<span class="tag failed">控制备份异常</span>':!config?.control?"未配置":!control?"待首次备份":control.checked?"复核通过":"待复核";
  const settings=config?table("系统配置 · 只读",["程序 / 启动时间","来源 / 副本目标","恢复目标 / 通知渠道","控制库自动备份"],[[
   esc(config.version)+"<small>"+when(o.started)+"</small>",config.sources+" / "+config.targets,config.destinations+" / "+config.channels,
-  (config.control?"已配置":"未配置")+"<small>最近完成 "+when(o.controlBackup[0]?.at)+"</small>"
+  status+"<small>最近完成 "+when(control?.at)+"</small><small>最近复核通过 "+when(control?.checked)+"</small>"
  ]]):"";
  return cards+'<p class="hint">按结束时间统计近 24 小时，成功率仅计算成功和失败的主备份。副本失败计入待同步。</p>'+
   data.alarms.filter(a=>a.job==="@system"&&a.kind!=="capacity").map(a=>'<p class="alert">'+esc(a.message)+'</p>').join("")+

@@ -2,6 +2,7 @@ package backup
 
 import (
 	"alinkbackup/internal/catalog"
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -10,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -99,10 +101,53 @@ func (s *Store) SaveControl(dest, keyPath, sources string) error {
 	if err = writeNew(temp, encrypted); err != nil {
 		return err
 	}
+	if err = verifyControlBytes(temp, encrypted); err != nil {
+		return err
+	}
 	if err = renameNew(temp, dest); err != nil {
 		return err
 	}
 	return s.db.Exec("INSERT INTO audit(action,version,result) VALUES('save-control',?,'succeeded')", s.Repo)
+}
+
+func verifyControlBytes(path string, expected []byte) error {
+	f, err := openRegular(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || st.Size() != int64(len(expected)) {
+		return errors.New("控制备份读回长度不符")
+	}
+	buf := make([]byte, 64*1024)
+	for len(expected) > 0 {
+		n := min(len(buf), len(expected))
+		if _, err := io.ReadFull(f, buf[:n]); err != nil {
+			return err
+		}
+		if !bytes.Equal(buf[:n], expected[:n]) {
+			return errors.New("控制备份读回内容不符")
+		}
+		expected = expected[n:]
+	}
+	return nil
+}
+
+// VerifyControl authenticates an existing checkpoint and checks repository
+// identity. It does not install the checkpoint or access primary data.
+func (s *Store) VerifyControl(path, key string) error {
+	if key == "" {
+		return errors.New("控制备份需要独立密钥")
+	}
+	saved, err := readCopy(path, key)
+	if err != nil {
+		return err
+	}
+	if saved.Config.Repo != s.Repo || !bytes.Equal(saved.Config.Public, s.Public) {
+		return errors.New("控制备份所属仓库不符")
+	}
+	return nil
 }
 
 func readCopy(file, keyPath string) (controlCopy, error) {

@@ -115,6 +115,17 @@ test("account actions stay separate from personal sessions",()=>{
  assert.match(html(),/修改密码/);
  assert.doesNotMatch(html(),/账号管理|新增账号|oncall|结束会话<\/button>/);
 });
+test("control backup integrity takes priority over previous successes",()=>{
+ const {run,html}=consoleUI();
+ run('page="operations";data.operations.config.control=true;data.operations.controlBackup=[{at:"100"}];render()');
+ assert.match(html(),/待复核/);
+ run('data.operations.controlBackup[0].checked="110";render()');
+ assert.match(html(),/>复核通过<small>/);
+ run('data.alarms.push({job:"@system",kind:"control",message:"校验失败"});render()');
+ assert.match(html(),/控制备份异常/);
+ assert.match(html(),/校验失败/);
+ assert.doesNotMatch(html(),/>复核通过<small>/);
+});
 test("health checks, success denominator, unavailable samples, safe display",()=>{
  const {run,html,nav}=consoleUI();
  run('page="operations";render()');

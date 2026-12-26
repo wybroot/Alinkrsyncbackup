@@ -68,7 +68,8 @@ async function main() {
     await once(offlineHook,"listening");
     fs.writeFileSync(file("hook.key"),randomBytes(32).toString("hex"),{mode:0o600});
     const channels=config("channels.json",{offline:{Type:"webhook",URL:"https://127.0.0.1:"+offlineHook.address().port,SecretFile:file("hook.key")}});
-    server = spawn(binary, args("serve", "-notifications", channels, "-listen", address, "-sources", sources,
+    fs.writeFileSync(file("control.key"),randomBytes(32),{mode:0o600});
+    server = spawn(binary, args("serve", "-control-dir",dir("control"),"-control-key",file("control.key"), "-notifications", channels, "-listen", address, "-sources", sources,
       "-destinations", destinations, "-targets", config("targets.json", pools)), { stdio: ["ignore", "ignore", "inherit"] });
     const url = "http://" + address;
     await waitUntil(async () => {
@@ -108,6 +109,7 @@ async function main() {
     await page.evaluate(() => refresh());
     await page.locator('nav [data-id="operations"]').click();
     await page.locator(".volumeChart strong").filter({hasText:"主池 cold"}).waitFor();
+    await page.locator("#body td").filter({hasText:/^(待复核|复核通过)最近完成/}).waitFor();
     await page.locator('nav [data-id="reports"]').click();
     await page.locator("#body tr").filter({hasText:"cold"}).filter({hasText:"次"}).first().waitFor();
     await page.locator('nav [data-id="pool"]').click();
@@ -633,17 +635,24 @@ async function main() {
     team.setDefaultTimeout(90000);
     team.on("pageerror",e=>errors.push(e.message));
     // Let an unauthenticated refresh finish only after the new session renders.
-    let releaseFirst,markFirst;
-    const pending=new Promise(resolve=>{releaseFirst=resolve});
-    const captured=new Promise(resolve=>{markFirst=resolve});
-    await team.route("**/api/v1/dashboard**",async route=>{
-      const response=await route.fetch();
-      markFirst(response.status());
-      await pending;
-      await route.fulfill({response});
-    },{times:1});
+    // Hold the real response after the network request has completed. A slow
+    // second login must not trigger the first request's network timeout.
+    await team.addInitScript(()=>{
+      const realFetch=window.fetch.bind(window);
+      const pending=new Promise(resolve=>{window.releaseFirst=resolve});
+      window.fetch=async (url,...args)=>{
+        if(!String(url).includes("/api/v1/dashboard")) return realFetch(url,...args);
+        window.fetch=realFetch;
+        const response=await realFetch(url,...args);
+        const body=await response.text();
+        window.firstStatus=response.status;
+        await pending;
+        return new Response(body,{status:response.status,headers:response.headers});
+      };
+    });
     await team.goto(url);
-    assert.equal(await captured,401);
+    await team.waitForFunction(()=>window.firstStatus!==undefined);
+    assert.equal(await team.evaluate(()=>window.firstStatus),401);
     await team.locator("#login [name=Name]").fill("team");
     await team.locator("#login [name=Password]").fill(teamPassword);
     await team.locator("#login [name=Role]").selectOption("restorer");
@@ -652,9 +661,10 @@ async function main() {
       console.error("恢复员登录失败",await team.locator("#error,#sync,#account").allTextContents(),await team.evaluate(()=>({hidden:document.querySelector("#app").hidden,role:data?.me?.Role})));
       throw error;
     });
-    const stale=team.waitForResponse(r=>r.url().includes("/api/v1/dashboard")&&r.status()===401);
-    releaseFirst();
-    await stale;
+    await team.evaluate(async ()=>{
+      window.releaseFirst();
+      await new Promise(resolve=>setTimeout(resolve,0));
+    });
     assert.match(await team.locator("#account").textContent(),/恢复员/);
     assert.equal(await team.locator('nav [data-id="hosts"]').count(),0);
     await team.locator("#body").getByText(/恢复范围.*主池 cold/).waitFor();

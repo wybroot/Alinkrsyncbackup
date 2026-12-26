@@ -3,6 +3,7 @@ package console
 import (
 	"alinkbackup/internal/backup"
 	"alinkbackup/internal/catalog"
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"os"
@@ -165,4 +166,71 @@ func TestDailyRestoreSuspendsWebOperations(t *testing.T) {
 	}
 	_, err = loadSources(filepath.Join(dest, "sources.json"))
 	must(t, err)
+}
+
+func TestControlReadbackAndRepair(t *testing.T) {
+	f := setup(t)
+	c := f.c
+	dir := t.TempDir()
+	key := filepath.Join(t.TempDir(), "key")
+	raw := make([]byte, 32)
+	rand.Read(raw)
+	must(t, os.WriteFile(key, raw, 0600))
+	must(t, c.ConfigureControl(dir, key, f.path))
+	at := time.Date(2026, 12, 2, 2, 0, 0, 0, time.UTC)
+	must(t, c.daily(at))
+	path := filepath.Join(dir, "control-"+c.store.Repo+"-2026-12-02.alink")
+	original, e := os.ReadFile(path)
+	must(t, e)
+	must(t, c.daily(at.Add(time.Minute)))
+	broken := append([]byte(nil), original...)
+	broken[len(broken)-1] ^= 1
+	must(t, os.WriteFile(path, broken, 0600))
+	admin := f.login(t, "boss", "admin", "")
+	check := func(when time.Time, want int) {
+		t.Helper()
+		must(t, c.daily(when))
+		rows, e := c.db.Query("SELECT message FROM alarms WHERE job='@system' AND kind='control'")
+		must(t, e)
+		if len(rows) != want {
+			t.Fatal(rows)
+		}
+		var view struct {
+			Operations  struct{ ControlBackup []record }
+			Diagnostics diagnosticReport
+		}
+		raw := admin.call(t, "GET", "dashboard?operations=1&diagnostics=1", "", 200)
+		must(t, json.Unmarshal([]byte(raw), &view))
+		history := view.Operations.ControlBackup
+		if strings.Contains(raw, dir) || strings.Contains(raw, key) || len(history) != 1 || (history[0]["checked"] != "") != when.Before(at.Add(3*time.Hour)) {
+			t.Fatal(history)
+		}
+		state := "ok"
+		if want != 0 {
+			state = "failed"
+		}
+		for _, row := range view.Diagnostics.Checks {
+			if row["name"] == "控制库备份" && row["state"] == state {
+				return
+			}
+		}
+		t.Fatal(view.Diagnostics.Checks)
+	}
+	check(at.Add(2*time.Hour), 1)
+	check(at.Add(2*time.Hour+time.Second), 1)
+	rows, e := c.db.Query("SELECT outcome FROM activity WHERE action='控制备份复核失败'")
+	must(t, e)
+	if len(rows) != 1 || rows[0][0] != "failed" {
+		t.Fatal(rows)
+	}
+	got, e := os.ReadFile(path)
+	must(t, e)
+	if !bytes.Equal(broken, got) {
+		t.Fatal("damaged backup overwritten")
+	}
+	must(t, os.WriteFile(path, original, 0600))
+	check(at.Add(2*time.Hour+time.Minute), 0)
+	must(t, os.Rename(path, path+".old"))
+	check(at.Add(3*time.Hour), 0)
+	must(t, c.store.VerifyControl(path, key))
 }
