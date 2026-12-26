@@ -31,6 +31,15 @@ func main() {
 	}
 }
 
+// Explicit backup deadlines are applied by Store.BackupOptions. Only
+// supply the CLI default when the plan has no deadline of its own.
+func commandContext(parent context.Context, op string, plan backup.PlanOptions) (context.Context, context.CancelFunc) {
+	if op == "backup" && plan.BackupHours > 0 && plan.BackupHours <= 168 {
+		return context.WithCancel(parent)
+	}
+	return context.WithTimeout(parent, 6*time.Hour)
+}
+
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return errors.New(usage)
@@ -153,7 +162,7 @@ func run(ctx context.Context, args []string) error {
 		f.StringVar(&job, "job", "", "任务名")
 		if op == "backup" {
 			f.IntVar(&plan.RsyncKiB, "rsync-kib", 0, "rsync 限速 KiB/s")
-			f.IntVar(&plan.BackupHours, "backup-hours", 0, "备份超时小时数")
+			f.IntVar(&plan.BackupHours, "backup-hours", 0, "备份超时 1 至 168 小时，0 使用默认值 6 小时")
 			f.StringVar(&plan.Primary, "primary", "", "本地主池名称，留空使用默认池")
 			f.Func("exclude", "排除模式，可重复", func(v string) error { plan.Exclude = append(plan.Exclude, v); return nil })
 			f.BoolVar(&src.Export, "export", false, "校验现有数据库导出批次")
@@ -413,7 +422,7 @@ func run(ctx context.Context, args []string) error {
 		return c.Serve(ctx, addr, cert, key)
 	}
 	s.Progress = func(line string) { fmt.Fprintln(os.Stderr, line) }
-	ctx, cancel := context.WithTimeout(ctx, 6*time.Hour)
+	ctx, cancel := commandContext(ctx, op, plan)
 	defer cancel()
 	if op != "backup" {
 		if err = s.Reconcile(ctx); err != nil {
