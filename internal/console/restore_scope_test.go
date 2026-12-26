@@ -139,3 +139,48 @@ func TestRestoreReplicaScope(t *testing.T) {
 		t.Fatal("old pool history visible")
 	}
 }
+
+func TestCLIResourceGrants(t *testing.T) {
+	f, admin, job, _ := replicaSetup(t)
+	other := admin.post(t, "jobs", strings.Replace(planBody, "文档备份", "第二任务", 1))
+	replica := admin.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	grant := "replica:" + job + ":" + replica
+	options, e := RestoreScopes(t.Context(), f.state)
+	must(t, e)
+	want := map[string]string{"job:" + job: "", "primary:" + job + ":default": "default", grant: "vault", "job:" + other: "", "primary:" + other + ":default": "default"}
+	for _, v := range options {
+		if target, ok := want[v.Scope]; !ok || target != v.Target || v.Host != "web" {
+			t.Fatal(v)
+		}
+		delete(want, v.Scope)
+	}
+	if len(want) > 0 {
+		t.Fatal(want)
+	}
+	admin.call(t, "POST", "accounts/create", `{"Name":"cli","Role":"operator","Scope":"web","Additional":[{"Role":"restorer","Scope":"web"}],"Current":"test-password","Password":"initial-password"}`, 200)
+	u := &client{f: f, key: token()}
+	u.call(t, "POST", "sessions", `{"Name":"cli","Password":"initial-password","Role":"restorer"}`, 200)
+	for _, bad := range []string{"replica:" + other + ":" + replica, "primary:" + job + ":absent", "job:missing", "job:" + job + ":extra"} {
+		if Account(f.state, "cli", "restorer", bad, "updated-password") == nil {
+			t.Fatal(bad)
+		}
+		u.call(t, "GET", "me", "", 200)
+	}
+	if e = Account(f.state, "cli", "admin", "primary:bad", "updated-password"); e == nil {
+		t.Fatal("malformed grant broadened to admin")
+	}
+	u.call(t, "GET", "me", "", 200)
+	must(t, Account(f.state, "cli", "restorer", grant, "updated-password"))
+	u.call(t, "GET", "me", "", 401)
+	u.call(t, "POST", "sessions", `{"Name":"cli","Password":"initial-password"}`, 401)
+	u.call(t, "POST", "sessions", `{"Name":"cli","Password":"updated-password","Role":"operator"}`, 401)
+	u.call(t, "POST", "sessions", `{"Name":"cli","Password":"updated-password"}`, 200)
+	if s := f.c.sessions[u.cookie.Value]; s.Scope != grant || s.Role != "restorer" {
+		t.Fatal("wrong scope")
+	}
+	rows, e := f.c.db.Query("SELECT role FROM account_grants WHERE name='cli'")
+	must(t, e)
+	if len(rows) != 0 {
+		t.Fatal("old grant remained")
+	}
+}

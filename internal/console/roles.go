@@ -17,7 +17,7 @@ func (c *Console) validateGrant(g roleGrant) error {
 		}
 	case "operator", "restorer":
 		if r, ok := resourceScope(g.Scope); ok && g.Role == "restorer" {
-			return c.validateRestoreScope(r)
+			return validateRestoreScope(c.db, c.store.Config, r)
 		}
 		if g.Scope != "*" {
 			src, ok := c.sources[g.Scope]

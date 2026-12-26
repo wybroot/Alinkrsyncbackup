@@ -70,6 +70,22 @@ with tempfile.TemporaryDirectory(prefix="alink-install-") as temp:
             raise RuntimeError("failed pool registration left a directory")
     run(*registration, "-pool", root / "cold")
     run(launch, "check")
+    options = json.loads(run(installed, "restore-scopes", "-state", state))
+    job_id = report["Plan"]
+    if [v["Scope"] for v in options] != [f"job:{job_id}", f"primary:{job_id}:default", f"primary:{job_id}:cold"]:
+        raise RuntimeError("unexpected CLI restore scopes")
+    user = [installed, "user", "-state", state, "-name", "read-docs", "-role", "restorer", "-scope"]
+    run(*user, options[-1]["Scope"], secret=secrets.token_hex(16).encode())
+    def grant():
+        with sqlite3.connect(state / "catalog.db") as conn:
+            return conn.execute("SELECT scope,revision,hash FROM accounts WHERE name='read-docs'").fetchone()
+    previous = grant()
+    if not previous or previous[0] != options[-1]["Scope"]:
+        raise RuntimeError("missing CLI grant")
+    for scope in ("job:missing", f"primary:{job_id}:unknown", f"replica:{job_id}:missing"):
+        run(*user, scope, secret=secrets.token_hex(16).encode(), reject=True)
+    if grant() != previous:
+        raise RuntimeError("invalid CLI grant changed account")
     saved = json.loads(run(installed, "backup", "-state", state, "-job", report["Plan"], "-source", source))
     sample.write_text("B")
     output = home / "recovered" / "test"

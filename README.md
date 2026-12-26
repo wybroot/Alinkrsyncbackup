@@ -127,6 +127,14 @@ S3 副本需在服务端为 `/usr/bin/python3` 安装 boto3。复制时会从目
 
 恢复目标仍需单独授权。使用命令行 `user` 重新设置账号时，会将该账号重置为指定的单一角色。
 
+命令行可用 `restore-scopes` 查看任务、主池和复制任务对应的 `Scope`。将需要的值完整传给 `user -scope`。下例从受保护的文件读取密码。
+
+```bash
+./alinkbackup restore-scopes -state /srv/alink/state
+./alinkbackup user -state /srv/alink/state -name reader -role restorer \
+  -scope 'primary:任务ID:cold' < /secure/reader-password
+```
+
 在 `destinations.json` 中，`Allow` 控制目标使用权，`Replace` 额外控制覆盖权。填写账号名沿用原授权。多角色账号可写成 `team:restorer` 或 `team:admin`，只允许该账号用指定角色操作。例如 `"Allow": ["team:restorer"]` 表示 team 必须以恢复员身份登录才能使用该目标。请勿同时为同一账号保留不带角色的授权，否则其余有恢复能力的角色仍可使用。隔离目标禁止覆盖。
 
 新提交的恢复、异地读回和复查记录按账号及操作角色分开显示。修改目标授权并重新加载服务后，失去权限的角色无法再查看该目标的记录。仅移除目标配置会保留原角色的历史报告，便于排查故障。旧版异地记录若未保存角色，只有账号授权版本未变化的主角色可查看。

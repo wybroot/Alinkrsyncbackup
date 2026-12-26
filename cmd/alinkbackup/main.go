@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const usage = "用法 alinkbackup <setup|init|primary-add|primary-probe|health|user|serve|backup|win-ticket|vm-export|vm-prepare|db-probe|db-backup|list|verify|restore|reconcile|save-control|recover|pool-init|pool-probe|replicate|archive-list|archive-verify|archive-restore|restore-agent|version> [选项]"
+const usage = "用法 alinkbackup <setup|init|primary-add|primary-probe|health|user|restore-scopes|serve|backup|win-ticket|vm-export|vm-prepare|db-probe|db-backup|list|verify|restore|reconcile|save-control|recover|pool-init|pool-probe|replicate|archive-list|archive-verify|archive-restore|restore-agent|version> [选项]"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -92,7 +92,7 @@ func run(ctx context.Context, args []string) error {
 	case "user":
 		f.StringVar(&name, "name", "", "账号名，密码从标准输入读取")
 		f.StringVar(&role, "role", "", "admin / operator / auditor / restorer / disabled")
-		f.StringVar(&scope, "scope", "", "来源标识或 *")
+		f.StringVar(&scope, "scope", "", "来源标识、* 或 restore-scopes 列出的恢复范围")
 	case "version":
 		fmt.Println("AlinkRsyncBackup " + console.Version + " · catalog v4")
 		return nil
@@ -174,7 +174,7 @@ func run(ctx context.Context, args []string) error {
 			f.StringVar(&dest, "to", "", "新的隔离恢复目录")
 			f.BoolVar(&owners, "owners", false, "在身份映射已核对时按原数字 UID/GID 还原")
 		}
-	case "reconcile", "health":
+	case "reconcile", "health", "restore-scopes":
 	default:
 		return errors.New(usage)
 	}
@@ -242,6 +242,13 @@ func run(ctx context.Context, args []string) error {
 		return errors.New(usage)
 	}
 	out := json.NewEncoder(os.Stdout)
+	if op == "restore-scopes" {
+		options, err := console.RestoreScopes(ctx, *state)
+		if err != nil {
+			return err
+		}
+		return out.Encode(options)
+	}
 	if op == "health" {
 		h, err := backup.HealthCheck(*state)
 		if h.Repo != "" {

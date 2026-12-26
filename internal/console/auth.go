@@ -1,11 +1,14 @@
 package console
 
 import (
+	"alinkbackup/internal/backup"
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"net"
 	"net/http"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/argon2"
@@ -33,12 +36,16 @@ func Account(state, name, role, scope, password string) error {
 	if !key.MatchString(name) {
 		return errors.New("账号名无效")
 	}
+	resource, scoped := resourceScope(scope)
+	if strings.Contains(scope, ":") && (!scoped || role != "restorer") {
+		return errors.New("任务和存储池范围仅适用于恢复员")
+	}
 	switch role {
 	case "admin", "auditor":
 		scope = "*"
 	case "operator", "restorer":
-		if scope != "*" && !key.MatchString(scope) {
-			return errors.New("请指定 -scope 来源标识或 *")
+		if !scoped && scope != "*" && !key.MatchString(scope) {
+			return errors.New("请指定 -scope 来源标识、* 或恢复员专用范围")
 		}
 	case "disabled":
 	default:
@@ -57,6 +64,15 @@ func Account(state, name, role, scope, password string) error {
 	}
 	defer db.Close()
 	return db.Transaction(func() error {
+		if scoped {
+			cfg, err := backup.RecoveryConfig(filepath.Join(state, "config.json"), "")
+			if err != nil {
+				return err
+			}
+			if err = validateRestoreScope(db, cfg, resource); err != nil {
+				return err
+			}
+		}
 		if err := db.Exec("INSERT OR REPLACE INTO accounts VALUES(?,?,?,?,?,?)", name, role, scope, salt, digest, token()); err != nil {
 			return err
 		}
