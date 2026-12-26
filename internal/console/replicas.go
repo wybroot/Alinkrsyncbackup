@@ -461,21 +461,18 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 	ctx = backup.WithBandwidth(ctx, settings.CopyKiB)
 	defer cancel()
 	var progressErr error
-	var last time.Time
+	var meter backup.StageProgress
 	var phase string
 	var lockedThrough int64
 	progress := func(p backup.CopyProgress) {
 		if p.LockedThrough > lockedThrough {
 			lockedThrough = p.LockedThrough
 		}
-		if p.Phase == phase && p.Done != p.Total && time.Since(last) < time.Second {
+		line := meter.Update(p, time.Now())
+		if line == "" {
 			return
 		}
-		last, phase = time.Now(), p.Phase
-		line := p.Phase
-		if p.Total > 0 {
-			line = fmt.Sprintf("%s %d%% · %d/%d B · %d/%d 项", phase, int(100*float64(p.Done)/float64(p.Total)), p.Done, p.Total, p.Entries, p.Count)
-		}
+		phase = p.Phase
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if progressErr == nil {

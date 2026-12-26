@@ -352,7 +352,13 @@ func (s *Store) BackupPlan(ctx context.Context, job string, src Source, id strin
 		return v, err
 	}
 	s.Progress("读回校验")
-	if _, _, err = s.verifyTree(ctx, work, v.ID); err != nil {
+	meter := StageProgress{phase: "主池读回校验", started: time.Now()}
+	report := func(p CopyProgress) {
+		if line := meter.Update(p, time.Now()); line != "" {
+			s.Progress(line)
+		}
+	}
+	if _, _, err = s.verifyTreeProgress(ctx, work, v.ID, report); err != nil {
 		return v, err
 	}
 	if err = s.checkPool(); err != nil {

@@ -191,7 +191,7 @@ var bytesPattern = regexp.MustCompile(`(?m)^Total transferred file size: ([0-9]+
 
 // With --link-dest the transfer size excludes unchanged content. File
 // count is a conservative upper bound for new inodes, including links.
-func estimate(stats string) (uint64, uint64, error) {
+func estimate(stats string) (size, files uint64, payload int64, err error) {
 	parse := func(re *regexp.Regexp) (uint64, error) {
 		m := re.FindAllStringSubmatch(stats, 2)
 		if len(m) != 1 {
@@ -201,20 +201,20 @@ func estimate(stats string) (uint64, uint64, error) {
 	}
 	n, err := parse(countPattern)
 	if err != nil || n > (math.MaxUint64-8)/4096 {
-		return 0, 0, ErrMeasure
+		return 0, 0, 0, ErrMeasure
 	}
-	size, err := parse(bytesPattern)
-	if err != nil || size > math.MaxUint64-n*4096 {
-		return 0, 0, ErrMeasure
+	size, err = parse(bytesPattern)
+	if err != nil || size > math.MaxInt64 || size > math.MaxUint64-n*4096 {
+		return 0, 0, 0, ErrMeasure
 	}
-	return size + n*4096, n + 8, nil
+	return size + n*4096, n + 8, int64(size), nil
 }
 
-func (s *Store) checkEstimate(stats string) error {
-	size, files, err := estimate(stats)
+func (s *Store) checkEstimate(stats string) (int64, error) {
+	size, files, payload, err := estimate(stats)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	s.Progress(fmt.Sprintf("预估写入 %d 字节 · 最多约 %d 个 inode", size, files))
-	return s.Capacity().Check(size, files)
+	return payload, s.Capacity().Check(size, files)
 }

@@ -38,13 +38,13 @@ func TestCapacityThresholds(t *testing.T) {
 		t.Fatal(c)
 	}
 	stats := "Number of files: 12 (reg: 11, dir: 1)\nTotal transferred file size: 1536 bytes\n"
-	b, n, err := estimate(stats)
+	b, n, payload, err := estimate(stats)
 	must(t, err)
-	if b != 1536+12*4096 || n != 20 {
+	if b != 1536+12*4096 || n != 20 || payload != 1536 {
 		t.Fatal(b, n)
 	}
 	for _, bad := range []string{"", stats + stats, strings.Replace(stats, "1536", "18446744073709551615", 1)} {
-		if _, _, err = estimate(bad); err != ErrMeasure {
+		if _, _, _, err = estimate(bad); err != ErrMeasure {
 			t.Fatal("bad estimate", bad)
 		}
 	}

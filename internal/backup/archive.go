@@ -162,7 +162,12 @@ func (w *archiveWriter) upload(tree string) error {
 		}
 		w.files++
 	}
-	return w.flush()
+	if err := w.flush(); err != nil {
+		return err
+	}
+	// Exactly full parts can flush before the final entry is counted.
+	w.progress.emit("传输", w.written, w.files, w.idx.Source.Version)
+	return nil
 }
 
 type archiveReader struct {

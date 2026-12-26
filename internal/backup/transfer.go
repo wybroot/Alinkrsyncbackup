@@ -119,22 +119,40 @@ func (s *Store) Probe(ctx context.Context, src Source) error {
 // Avoid returning untrusted filenames and remote banners to the terminal.
 type progressWriter struct {
 	pending []byte
-	last    time.Time
+	total   int64
+	meter   StageProgress
 	emit    func(string)
 }
 
-var progressLine = regexp.MustCompile("^[[:space:]]*([0-9.,]+[KkMGTPiB]*)[[:space:]]+([0-9]{1,3})%[[:space:]]")
+// --no-human-readable and LC_ALL=C keep the byte counter numeric.
+var progressLine = regexp.MustCompile(`^[[:space:]]*([0-9]+)B?[[:space:]]+[0-9]{1,3}%[[:space:]]`)
 
 func (w *progressWriter) Write(p []byte) (int, error) {
 	for _, b := range p {
 		if b == '\r' || b == '\n' {
-			if m := progressLine.FindSubmatch(w.pending); m != nil && time.Since(w.last) >= time.Second {
-				w.emit(fmt.Sprintf("传输 %s%% · %s", m[2], m[1]))
-				w.last = time.Now()
-			}
 			w.pending = w.pending[:0]
-		} else if len(w.pending) < 256 {
-			w.pending = append(w.pending, b)
+			continue
+		}
+		if len(w.pending) >= 256 {
+			continue
+		}
+		w.pending = append(w.pending, b)
+		// rsync starts a line with CR but may not terminate it until the
+		// next update. Publish as soon as the numeric prefix is complete.
+		if (b != ' ' && b != '\t') || len(w.pending) < 2 || w.pending[len(w.pending)-2] != '%' {
+			continue
+		}
+		m := progressLine.FindSubmatch(w.pending)
+		if m == nil {
+			continue
+		}
+		n, err := strconv.ParseInt(string(m[1]), 10, 64)
+		if err != nil {
+			continue
+		}
+		line := w.meter.Update(CopyProgress{Phase: "传输", Done: n, Total: w.total}, time.Now())
+		if line != "" {
+			w.emit(line)
 		}
 	}
 	return len(p), nil
@@ -160,15 +178,16 @@ func (s *Store) transfer(ctx context.Context, source string, flags []string, bas
 	if err := runRsync(ctx, append(args, "--dry-run", "--no-human-readable", "--", source, tree+"/"), &stats); err != nil {
 		return err
 	}
-	if err := s.checkEstimate(stats.String()); err != nil {
+	total, err := s.checkEstimate(stats.String())
+	if err != nil {
 		return err
 	}
 	s.Progress("传输")
 	if rate := bandwidth(ctx); rate > 0 {
 		args = append(args, "--bwlimit="+strconv.Itoa(rate))
 	}
-	args = append(args, "--info=progress2", "--", source, tree+"/")
-	return runRsync(ctx, args, &progressWriter{emit: s.Progress})
+	args = append(args, "--info=progress2", "--no-human-readable", "--", source, tree+"/")
+	return runRsync(ctx, args, &progressWriter{emit: s.Progress, total: total, meter: StageProgress{phase: "传输", started: time.Now()}})
 }
 
 func CheckRsync(ctx context.Context) error {
