@@ -88,8 +88,17 @@ func (c *Console) versions(s session, q url.Values) ([]record, string, error) {
 }
 
 func (c *Console) previewPlan(s session, in action, at time.Time) (any, error) {
-	if !s.canRun() || !s.allowed(in.Host) {
+	if !s.canRun() || in.Host == "" {
 		return nil, problem("无权预览此来源")
+	}
+	if !s.allowed(in.Host) {
+		host, err := c.scopeHost(s)
+		if err != nil {
+			return nil, err
+		}
+		if host != in.Host || in.Setup != nil {
+			return nil, problem("无权预览此来源")
+		}
 	}
 	rows, err := c.db.Query("SELECT fingerprint,probe,checked FROM hosts WHERE id=?", in.Host)
 	if err != nil {

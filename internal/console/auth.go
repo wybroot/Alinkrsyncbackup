@@ -28,6 +28,13 @@ type attempt struct {
 
 func (s session) canRun() bool           { return s.Role == "admin" || s.Role == "operator" }
 func (s session) allowed(id string) bool { return s.Scope == "*" || s.Scope == id }
+func (s session) allowsJob(host, job string) bool {
+	return s.allowed(host) || s.Scope == "job:"+job
+}
+
+// Queries joining plans as p must distinguish two plans on the same host.
+const jobScopeSQL = `(? IN ('*',p.host,'job:'||p.id))`
+
 func hash(password, salt string) string {
 	return hex.EncodeToString(argon2.IDKey([]byte(password), []byte(salt), 3, 64*1024, 2, 32))
 }
@@ -37,15 +44,15 @@ func Account(state, name, role, scope, password string) error {
 		return errors.New("账号名无效")
 	}
 	resource, scoped := resourceScope(scope)
-	if strings.Contains(scope, ":") && (!scoped || role != "restorer") {
-		return errors.New("任务和存储池范围仅适用于恢复员")
+	if strings.Contains(scope, ":") && (!scoped || !resource.supports(role)) {
+		return errors.New("任务范围适用于运维和恢复员，主池和复制任务范围仅适用于恢复员")
 	}
 	switch role {
 	case "admin", "auditor":
 		scope = "*"
 	case "operator", "restorer":
 		if !scoped && scope != "*" && !key.MatchString(scope) {
-			return errors.New("请指定 -scope 来源标识、* 或恢复员专用范围")
+			return errors.New("请指定 -scope 来源标识、* 或角色支持的任务范围")
 		}
 	case "disabled":
 	default:
@@ -69,7 +76,7 @@ func Account(state, name, role, scope, password string) error {
 			if err != nil {
 				return err
 			}
-			if err = validateRestoreScope(db, cfg, resource); err != nil {
+			if err = validateResourceScope(db, cfg, resource); err != nil {
 				return err
 			}
 		}

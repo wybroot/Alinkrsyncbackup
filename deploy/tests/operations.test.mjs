@@ -1255,5 +1255,19 @@ test("pool-limited restore navigation and escaped grant labels",()=>{
  run('data.me.Scope="primary:first:cold";page="home";render()');
  assert.match(html(),/主池 cold/);
  assert.doesNotMatch(html(),/无法读取存储池容量|最近一次备份/);
- assert.doesNotMatch(run('restoreOptions(data)'),/<demo>/);
+ assert.doesNotMatch(run('resourceOptions(data,"restorer")'),/<demo>/);
+});
+
+test("operator grants list jobs without pool grants and hide creation for a single job",()=>{
+ const {run}=consoleUI();
+ run('data.replicas=[{id:"offsite",job:"first"}];data.primaries=["cold"]');
+ const options=run('resourceOptions(data,"operator")');
+ assert.match(options,/job:first/);
+ assert.match(options,/&lt;demo&gt; · 单个任务/);
+ assert.doesNotMatch(options,/primary:|replica:|<demo>/);
+ assert.match(run('resourceOptions(data,"restorer")'),/replica:first:offsite/);
+ run('data.me={Role:"operator",Scope:"job:first"};data.hosts=[{id:"files"}];page="jobs";render()');
+ assert.doesNotMatch(run('$("#actions").innerHTML'),/新建任务/);
+ run('data.me.Scope="files";render()');
+ assert.match(run('$("#actions").innerHTML'),/新建任务/);
 });

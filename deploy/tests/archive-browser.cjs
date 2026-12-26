@@ -505,7 +505,9 @@ async function main() {
     const account = page.locator("#accountForm");
     const field = name => account.locator('[name="'+name+'"]');
     await field("Name").fill("team");
-    await field("Scope").selectOption("web");
+    const opGrant="job:"+job.id;
+    await field("Scope").selectOption(opGrant);
+    assert.equal(await field("Scope").locator('option[value^="primary:"],option[value^="replica:"]').count(),0);
     const grant="primary:"+job.id+":cold";
     await field("Grant_restorer").selectOption(grant);
     await field("Current").fill(password);
@@ -547,6 +549,7 @@ async function main() {
     await team.locator('#body [data-do="restore"]').first().waitFor();
     assert.equal(await team.locator('#body [data-do="archive-open"]').count(),0);
     await page.locator('[data-do="account-access"][data-id="team"]').click();
+    assert.equal(await field("Scope").inputValue(),opGrant);
     assert.equal(await field("Grant_restorer").inputValue(),grant);
     await field("Grant_restorer").selectOption("");
     await field("Current").fill(password);
@@ -554,9 +557,17 @@ async function main() {
     await account.waitFor({state:"hidden"});
     await team.evaluate(()=>refresh());
     await team.locator("#signin").waitFor();
+    await team.locator("#login [name=Name]").fill("team");
+    await team.locator("#login [name=Password]").fill(teamPassword);
+    await team.locator("#login [name=Role]").selectOption("operator");
+    await team.locator("#login button").click();
+    await team.locator('nav [data-id="jobs"]').click();
+    await team.locator('#body [data-do="run"]').first().waitFor();
+    assert.equal(await team.locator('#actions [data-do="job"]').count(),0);
+    assert.equal(await team.evaluate(()=>data.me.Scope),opGrant);
     await team.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json","zip"], auditCanceled:true, hostGrouping: true, grantRevoked: true, restrictedPrimary:true, staleLoginResponse:true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
+    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json","zip"], auditCanceled:true, hostGrouping: true, grantRevoked: true, operatorJob:true, restrictedPrimary:true, staleLoginResponse:true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
       exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", directoryReviews: dirs.Counts, fileLocations: trace.Items.length, fileCheck: trace.Items[0].check, nextBatchFiles: 3, pending: complete.Pending,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,

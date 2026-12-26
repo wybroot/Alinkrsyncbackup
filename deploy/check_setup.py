@@ -86,6 +86,12 @@ with tempfile.TemporaryDirectory(prefix="alink-install-") as temp:
         run(*user, scope, secret=secrets.token_hex(16).encode(), reject=True)
     if grant() != previous:
         raise RuntimeError("invalid CLI grant changed account")
+    operator = [installed, "user", "-state", state, "-name", "oncall", "-role", "operator", "-scope"]
+    run(*operator, options[0]["Scope"], secret=secrets.token_hex(16).encode())
+    run(*operator, options[-1]["Scope"], secret=secrets.token_hex(16).encode(), reject=True)
+    with sqlite3.connect(state / "catalog.db") as conn:
+        if conn.execute("SELECT role,scope FROM accounts WHERE name='oncall'").fetchone() != ("operator", f"job:{job_id}"):
+            raise RuntimeError("unexpected operator scope")
     saved = json.loads(run(installed, "backup", "-state", state, "-job", report["Plan"], "-source", source))
     sample.write_text("B")
     output = home / "recovered" / "test"

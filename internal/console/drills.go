@@ -23,16 +23,16 @@ var replicaDrills = drillTables{"replica_drill_plans", "replica_drills", "replic
 
 func (c *Console) drillAction(s session, job, op string, in *drillPlan, replica bool) (any, error) {
 	tables := primaryDrills
-	sql := "SELECT host FROM plans WHERE id=?"
+	sql := "SELECT host,id FROM plans WHERE id=?"
 	if replica {
 		tables = replicaDrills
-		sql = "SELECT p.host FROM plans p JOIN replicas r ON p.id=r.job WHERE r.id=?"
+		sql = "SELECT p.host,p.id FROM plans p JOIN replicas r ON p.id=r.job WHERE r.id=?"
 	}
 	rows, err := c.db.Query(sql, job)
 	if err != nil {
 		return nil, err
 	}
-	if !s.canRun() || len(rows) != 1 || !s.allowed(rows[0][0]) {
+	if !s.canRun() || len(rows) != 1 || !s.allowsJob(rows[0][0], rows[0][1]) {
 		return nil, problem("无权执行演练")
 	}
 	switch op {
@@ -240,14 +240,14 @@ func (c *Console) runDrillLane(parent context.Context, lane int) (bool, error) {
 
 func (c *Console) drillPlans(s session) ([]record, error) {
 	plans, err := c.records("job days samples mib due active", `SELECT p.id,coalesce(d.days,0),coalesce(d.samples,5),coalesce(d.mib,256),coalesce(d.due,0),
- (SELECT state FROM drills WHERE job=p.id AND state IN ('queued','running')) FROM plans p LEFT JOIN drill_plans d ON d.job=p.id WHERE (?='*' OR p.host=?)`, s.Scope, s.Scope)
+ (SELECT state FROM drills WHERE job=p.id AND state IN ('queued','running')) FROM plans p LEFT JOIN drill_plans d ON d.job=p.id WHERE `+jobScopeSQL, s.Scope)
 	if err != nil {
 		return nil, err
 	}
 	replicas, err := c.records("job days samples mib due active replica target lastDrill", `SELECT p.id,coalesce(d.days,0),coalesce(d.samples,5),coalesce(d.mib,256),coalesce(d.due,0),
  (SELECT state FROM replica_drills WHERE replica=r.id AND state IN ('queued','running')),r.id,r.target,
  (SELECT max(ended) FROM replica_drills WHERE replica=r.id AND state='succeeded')
- FROM replicas r JOIN plans p ON p.id=r.job LEFT JOIN replica_drill_plans d ON d.replica=r.id WHERE (?='*' OR p.host=?)`, s.Scope, s.Scope)
+ FROM replicas r JOIN plans p ON p.id=r.job LEFT JOIN replica_drill_plans d ON d.replica=r.id WHERE `+jobScopeSQL, s.Scope)
 	if err != nil {
 		return nil, err
 	}
@@ -265,9 +265,9 @@ func (c *Console) drillView(s session, result map[string]any) error {
 	result["drillPlans"] = plans
 	result["drills"], err = c.records("id job name actor created samples mib state phase version started ended elapsed report replica target", `SELECT * FROM (
  SELECT d.id,p.id,p.name,d.actor,d.created,d.samples,d.mib,d.state,d.phase,d.version,d.started,d.ended,d.elapsed,d.report,'','',d.rowid AS seq
- FROM drills d JOIN plans p ON p.id=d.job WHERE (?='*' OR p.host=?)
+ FROM drills d JOIN plans p ON p.id=d.job WHERE `+jobScopeSQL+`
  UNION ALL SELECT d.id,p.id,p.name,d.actor,d.created,d.samples,d.mib,d.state,d.phase,d.version,d.started,d.ended,d.elapsed,d.report,r.id,r.target,d.rowid
- FROM replica_drills d JOIN replicas r ON r.id=d.replica JOIN plans p ON p.id=r.job WHERE (?='*' OR p.host=?))
- ORDER BY ended IS NULL DESC,created DESC,seq DESC,id DESC LIMIT 100`, s.Scope, s.Scope, s.Scope, s.Scope)
+ FROM replica_drills d JOIN replicas r ON r.id=d.replica JOIN plans p ON p.id=r.job WHERE `+jobScopeSQL+`)
+ ORDER BY ended IS NULL DESC,created DESC,seq DESC,id DESC LIMIT 100`, s.Scope, s.Scope)
 	return err
 }

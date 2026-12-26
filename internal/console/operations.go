@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 )
 
-const Version = "M212-preview"
+const Version = "M215-preview"
 const historyHours = 7 * 24
 
 // Keep one observation per UTC hour, even across restarts. An unavailable
@@ -57,12 +57,12 @@ func (c *Console) operations(s session, result map[string]any, at int64) error {
 	get("trend", "at poolTotal poolFree controlTotal controlFree",
 		"SELECT at,pool_total,pool_free,control_total,control_free FROM volume_history WHERE hour>? AND hour<=? ORDER BY hour", stamp(at/3600-historyHours), stamp(at/3600))
 	get("runs", "state count", `SELECT q.state,count(*) FROM queue q JOIN plans p ON p.id=q.job
-   WHERE (?='*' OR p.host=?) AND (q.state IN ('queued','running','canceling') OR q.ended BETWEEN ? AND ?) GROUP BY q.state`, s.Scope, s.Scope, stamp(at-86400), stamp(at))
+   WHERE `+jobScopeSQL+` AND (q.state IN ('queued','running','canceling') OR q.ended BETWEEN ? AND ?) GROUP BY q.state`, s.Scope, stamp(at-86400), stamp(at))
 	get("failedCopies", "job count", `SELECT p.id,count(*) FROM copies c JOIN replicas r ON c.replica=r.id JOIN plans p ON p.id=r.job
-   WHERE (?='*' OR p.host=?) AND c.state='failed' GROUP BY p.id`, s.Scope, s.Scope)
+   WHERE `+jobScopeSQL+` AND c.state='failed' GROUP BY p.id`, s.Scope)
 	get("completed", "job state ended", `SELECT p.id,q.state,q.ended FROM plans p JOIN queue q ON q.rowid=(
    SELECT rowid FROM queue WHERE job=p.id AND ended IS NOT NULL ORDER BY rowid DESC LIMIT 1)
-   WHERE (?='*' OR p.host=?)`, s.Scope, s.Scope)
+   WHERE `+jobScopeSQL, s.Scope)
 	if s.Role == "admin" {
 		if err != nil {
 			return err
@@ -85,12 +85,22 @@ func (c *Console) operations(s session, result map[string]any, at int64) error {
 
 var errLogFilter = errors.New("日志查询条件或时间范围无效")
 
+// A dependency can belong to another scope. Hide its attempt ID even in
+// historical events and apply text search to exactly the displayed value.
+// column is a fixed SQL expression supplied by the caller.
+func (s session) runText(column string) string {
+	if s.Scope == "*" {
+		return column
+	}
+	return "CASE WHEN " + column + " GLOB '等待前置备份 · *' THEN '等待前置备份' WHEN " + column + " GLOB '前置备份未成功，已停止 · *' THEN '前置备份未成功，已停止' ELSE " + column + " END"
+}
+
 // Match only the same sanitized events and plan scope as the run detail API.
 func (c *Console) searchEvents(s session, result map[string]any, q url.Values) error {
-	sql := `SELECT e.seq,e.at,p.name,e.run,r.actor,r.state,e.message FROM events e
- JOIN queue r ON r.id=e.run JOIN plans p ON p.id=r.job WHERE (?='*' OR p.host=?)`
-	args := []string{s.Scope, s.Scope}
-	where, extra, err := activityFilter(q, false)
+	sql := `SELECT e.seq,e.at,p.name,e.run,r.actor,r.state,` + s.runText("e.message") + ` FROM events e
+ JOIN queue r ON r.id=e.run JOIN plans p ON p.id=r.job WHERE ` + jobScopeSQL
+	args := []string{s.Scope}
+	where, extra, err := s.activityFilter(q, false)
 	if err != nil {
 		return err
 	}
@@ -109,12 +119,12 @@ func (c *Console) searchEvents(s session, result map[string]any, q url.Values) e
 }
 
 // Keep the time and cursor columns fixed for the two independent feeds.
-func activityFilter(q url.Values, runs bool) (string, []string, error) {
+func (s session) activityFilter(q url.Values, runs bool) (string, []string, error) {
 	var args []string
 	sql := ""
-	at, seq, message := "e.at", "e.seq", "e.message"
+	at, seq, message := "e.at", "e.seq", s.runText("e.message")
 	if runs {
-		at, seq, message = "r.created", "r.rowid", "coalesce(r.phase,'')||' '||p.name"
+		at, seq, message = "r.created", "r.rowid", "coalesce("+s.runText("r.phase")+",'')||' '||p.name"
 	}
 	if id := q.Get("job"); id != "" {
 		if !key.MatchString(id) {
@@ -175,25 +185,28 @@ func activityFilter(q url.Values, runs bool) (string, []string, error) {
 }
 
 const runColumns = "cursor id job name actor created started ended state phase estimateExit transferExit entries bytes rate hours primary origin attempt retryDue"
-const runSelect = `SELECT r.rowid,r.id,r.job,p.name,r.actor,r.created,r.started,r.ended,r.state,r.phase,m.estimate_exit,m.transfer_exit,
+
+func (s session) runSelect() string {
+	return `SELECT r.rowid,r.id,r.job,p.name,r.actor,r.created,r.started,r.ended,r.state,` + s.runText("r.phase") + `,m.estimate_exit,m.transfer_exit,
  coalesce(m.entries,b.entries),coalesce(m.bytes,b.bytes),m.rate,m.hours,json_extract(o.body,'$.Primary'),t.origin,t.attempt,t.due
  FROM queue r JOIN plans p ON p.id=r.job LEFT JOIN run_metrics m ON m.run=r.id
  LEFT JOIN snapshots b ON b.id=r.id LEFT JOIN run_options o ON o.run=r.id
- LEFT JOIN backup_retries t ON t.run=r.id WHERE (?='*' OR p.host=?)`
+ LEFT JOIN backup_retries t ON t.run=r.id WHERE ` + jobScopeSQL
+}
 
 func (c *Console) runHistory(s session, result map[string]any, q url.Values) error {
-	args := []string{s.Scope, s.Scope}
+	args := []string{s.Scope}
 	suffix := " ORDER BY r.ended IS NULL DESC,r.rowid DESC LIMIT 200"
 	paged := q.Get("runs") == "1"
 	if paged {
-		where, extra, err := activityFilter(q, true)
+		where, extra, err := s.activityFilter(q, true)
 		if err != nil {
 			return err
 		}
 		suffix = where + " ORDER BY r.rowid DESC LIMIT 51"
 		args = append(args, extra...)
 	}
-	rows, err := c.records(runColumns, runSelect+suffix, args...)
+	rows, err := c.records(runColumns, s.runSelect()+suffix, args...)
 	if err != nil {
 		return err
 	}
@@ -212,7 +225,7 @@ func (c *Console) runDetail(s session, id string) (any, error) {
 	if !s.canRun() && s.Role != "auditor" {
 		return nil, problem("无运行详情权限")
 	}
-	rows, err := c.records(runColumns, runSelect+" AND r.id=?", s.Scope, s.Scope, id)
+	rows, err := c.records(runColumns, s.runSelect()+" AND r.id=?", s.Scope, id)
 	if err != nil {
 		return nil, err
 	}

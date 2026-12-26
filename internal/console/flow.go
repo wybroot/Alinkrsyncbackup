@@ -50,16 +50,16 @@ func (f flowRule) allows(at time.Time) bool {
 	return clock >= f.Start || clock < f.End
 }
 
-// A scoped operator must not schedule a chain that would start other hosts.
+// A scoped operator must not schedule a chain that would start other jobs outside their grant.
 func (c *Console) checkFlowScope(s session, job string) error {
 	if s.Scope == "*" {
 		return nil
 	}
 	rows, err := c.db.Query(`WITH RECURSIVE chain(id) AS (
  SELECT ? UNION SELECT predecessor FROM plan_flows JOIN chain ON job=chain.id WHERE predecessor IS NOT NULL)
- SELECT 1 FROM plans JOIN chain USING(id) WHERE host<>? LIMIT 1`, job, s.Scope)
+ SELECT 1 FROM plans JOIN chain USING(id) WHERE ? NOT IN (host,'job:'||id) LIMIT 1`, job, s.Scope)
 	if err == nil && len(rows) > 0 {
-		return problem("任务链包含未授权的来源")
+		return problem("任务链包含未授权的来源或任务")
 	}
 	return err
 }

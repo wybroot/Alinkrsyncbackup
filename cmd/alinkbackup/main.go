@@ -92,7 +92,7 @@ func run(ctx context.Context, args []string) error {
 	case "user":
 		f.StringVar(&name, "name", "", "账号名，密码从标准输入读取")
 		f.StringVar(&role, "role", "", "admin / operator / auditor / restorer / disabled")
-		f.StringVar(&scope, "scope", "", "来源标识、* 或 restore-scopes 列出的恢复范围")
+		f.StringVar(&scope, "scope", "", "来源标识、* 或 restore-scopes 列出的任务范围（主池和复制任务仅供恢复员）")
 	case "version":
 		fmt.Println("AlinkRsyncBackup " + console.Version + " · catalog v4")
 		return nil

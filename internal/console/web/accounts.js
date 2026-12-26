@@ -2,35 +2,37 @@
 
 const accountLabels={create:"新增账号",password:"修改本人密码",access:"调整权限",disable:"停用账号",enable:"启用账号",reset:"重置密码"};
 
-function scopeLabel(d,value){
+function scopeLabel(d,value,role){
  if(value==="*")return "全部来源";
  const [kind,id,pool]=String(value||"").split(":");
  if(!id)return value||"—";
  const job=d.jobs?.find(j=>j.id===id)?.name||id;
- if(kind==="job")return job+" · 全部主池和副本";
+ if(kind==="job")return job+(role==="operator"?" · 单个任务":" · 全部主池和副本");
  if(kind==="primary")return job+" · "+(pool==="default"?"默认主池":"主池 "+pool);
  const target=d.replicas?.find(r=>r.id===pool)?.target||d.scopeReplica?.[0]?.target||pool;
  return job+" · 副本 "+target;
 }
 
-function restoreOptions(d){
+function resourceOptions(d,role){
+ if(!["restorer","operator"].includes(role))return "";
  const options=[];
  for(const j of d.jobs||[]){
-  const values=["job:"+j.id,...["default",...(d.primaries||[])].map(p=>"primary:"+j.id+":"+p),
-   ...(d.replicas||[]).filter(r=>r.job===j.id).map(r=>"replica:"+j.id+":"+r.id)];
-  options.push('<optgroup label="'+esc(j.name+" · "+j.host)+'">'+values.map(v=>'<option value="'+esc(v)+'">'+esc(scopeLabel(d,v))+'</option>').join("")+'</optgroup>');
+  const values=["job:"+j.id];
+  if(role==="restorer")values.push(...["default",...(d.primaries||[])].map(p=>"primary:"+j.id+":"+p),
+   ...(d.replicas||[]).filter(r=>r.job===j.id).map(r=>"replica:"+j.id+":"+r.id));
+  options.push('<optgroup label="'+esc(j.name+" · "+j.host)+'">'+values.map(v=>'<option value="'+esc(v)+'">'+esc(scopeLabel(d,v,role))+'</option>').join("")+'</optgroup>');
  }
  return options.join("");
 }
 
 function accountPage(d){
- const scope=value=>esc(scopeLabel(d,value));
+ const scope=(value,role)=>esc(scopeLabel(d,value,role));
  const summary=table("我的账号",["账号","角色","授权范围","操作"],[[
-  esc(d.me.Name),roles[d.me.Role],scope(d.me.Scope),button("account-password","修改密码",d.me.Name)
+  esc(d.me.Name),roles[d.me.Role],scope(d.me.Scope,d.me.Role),button("account-password","修改密码",d.me.Name)
  ]]);
- const extra=name=>(d.accountGrants||[]).filter(g=>g.name===name).map(g=>"<small>附加 · "+esc(roles[g.role])+" · "+scope(g.scope)+"</small>").join("");
+ const extra=name=>(d.accountGrants||[]).filter(g=>g.name===name).map(g=>"<small>附加 · "+esc(roles[g.role])+" · "+scope(g.scope,g.role)+"</small>").join("");
  const users=d.me.Role==="admin"?table("账号管理",["账号","角色","授权范围","操作"],d.accounts.map(u=>[
-  esc(u.name),u.role==="disabled"?"已停用":roles[u.role]+extra(u.name),scope(u.scope),
+  esc(u.name),u.role==="disabled"?"已停用":roles[u.role]+extra(u.name),scope(u.scope,u.role),
   u.name===d.me.Name?"当前账号":u.role==="disabled"?button("account-enable","重新启用",u.name):
    button("account-access","调整权限",u.name)+button("account-reset","重置密码",u.name)+button("account-disable","停用",u.name)
  ])):"";
@@ -57,9 +59,9 @@ async function accountCommand(op,id){
  const sources=(data.hosts||[]).filter(h=>h.probe!=="来源配置变更").map(h=>'<option value="'+esc(h.id)+'">'+esc(h.name)+" · "+esc(h.id)+'</option>').join("");
  const input=(name,title,autocomplete)=>'<label>'+title+'<input type="password" required name="'+name+'" autocomplete="'+autocomplete+'"></label>';
  const extra=(data.accountGrants||[]).filter(g=>op==="access"&&g.name===id);
- const resources=restoreOptions(data);
+ const resources={operator:resourceOptions(data,"operator"),restorer:resourceOptions(data,"restorer")};
  const grants=Object.keys(roles).map(r=>{
-  const options=["admin","auditor"].includes(r)?"":sources+(r==="restorer"?resources:"");
+  const options=["admin","auditor"].includes(r)?"":sources+resources[r];
   return `<label data-grant="${r}">${esc(roles[r])}<select name="Grant_${r}"><option value="">不授权</option>${options}<option value="*">全部来源（含未来新增）</option></select></label>`;
  }).join("");
  const access='<label>默认角色<select name="Role">'+roleOptions+'</select></label>'+
@@ -87,12 +89,12 @@ async function accountCommand(op,id){
     grant.closest("label").hidden=grant.disabled;
    }
    const global=["admin","auditor"].includes(role.value);
-   scope.innerHTML='<option value="">请选择范围</option>'+sources+(role.value==="restorer"?resources:"")+'<option value="*">全部来源（含未来新增）</option>';
+   scope.innerHTML='<option value="">请选择范围</option>'+sources+(resources[role.value]||"")+'<option value="*">全部来源（含未来新增）</option>';
    scope.disabled=global;scope.value=global?"*":"";
    $("#permissionHint").textContent={
     admin:"可管理全部来源、任务和账号。恢复目标仍需单独授权。",
     auditor:"可查看全部来源的运行记录和审计，不能触发备份或恢复。",
-    operator:"可管理授权来源的备份计划和运行任务，不能下载备份内容。",
+    operator:"可选来源或单个任务。单任务运维不能新建任务或触发未授权的前置任务。运维角色不能下载备份内容。",
     restorer:"可选来源、单个任务、任务所在主池或一条复制任务。任务授权包括未来新增的池。恢复目标还需单独授权。"
    }[role.value];
   };

@@ -247,11 +247,11 @@ func (c *Console) replicaAction(s session, id, op string) error {
 	return audit(c.db, s.Name, msg, id)
 }
 func (c *Console) copyAction(s session, id, op string, in action) error {
-	rows, err := c.db.Query("SELECT p.host,c.state,c.origin,c.checked,c.replica FROM copies c JOIN replicas r ON c.replica=r.id JOIN plans p ON p.id=r.job WHERE c.id=?", id)
+	rows, err := c.db.Query("SELECT p.host,c.state,c.origin,c.checked,c.replica,r.job FROM copies c JOIN replicas r ON c.replica=r.id JOIN plans p ON p.id=r.job WHERE c.id=?", id)
 	if err != nil {
 		return err
 	}
-	if len(rows) != 1 || !s.canRun() || !s.allowed(rows[0][0]) {
+	if len(rows) != 1 || !s.canRun() || !s.allowsJob(rows[0][0], rows[0][5]) {
 		return problem("无操作权限")
 	}
 	state := rows[0][1]
@@ -343,7 +343,7 @@ func (c *Console) copyView(s session, out map[string]any, job string) error {
 	out["copies"], err = c.records("id job name target origin dataTime digest bytes state phase attempts checked warningSince",
 		`SELECT c.id,p.id,p.name,r.target,c.origin,c.data_time,c.digest,c.bytes,c.state,c.phase,c.attempts,c.checked,(SELECT opened FROM readback_warnings WHERE copy=c.id) AS warning_since
  FROM copies c JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
- WHERE (?='*' OR p.host=?) AND (?='' OR p.id=?) ORDER BY c.state='running' DESC,warning_since IS NOT NULL DESC,c.state='failed' DESC,c.id DESC LIMIT 200`, s.Scope, s.Scope, job, job)
+ WHERE `+jobScopeSQL+` AND (?='' OR p.id=?) ORDER BY c.state='running' DESC,warning_since IS NOT NULL DESC,c.state='failed' DESC,c.id DESC LIMIT 200`, s.Scope, job, job)
 	return err
 }
 

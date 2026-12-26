@@ -105,7 +105,7 @@ func (c *Console) inspectionAction(s session, id, op string, days *int, copyPlan
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) != 1 || !s.allowed(rows[0][1]) {
+	if len(rows) != 1 || !s.allowsJob(rows[0][1], rows[0][0]) {
 		return nil, problem("无权巡检该位置")
 	}
 	job := rows[0][0]
@@ -163,8 +163,8 @@ func (c *Console) inspectionView(s session, out map[string]any, job string) erro
 	if !s.canRun() && s.Role != "auditor" {
 		return problem("无巡检查看权限")
 	}
-	filter := ` WHERE (?='*' OR p.host=?) AND (?='' OR p.id=?)`
-	args := []string{s.Scope, s.Scope, job, job}
+	filter := ` WHERE ` + jobScopeSQL + ` AND (?='' OR p.id=?)`
+	args := []string{s.Scope, job, job}
 	var err error
 	out["inspectionPlans"], err = c.records("job name replica target enabled days total pending failed bytes next",
 		`WITH locations AS (

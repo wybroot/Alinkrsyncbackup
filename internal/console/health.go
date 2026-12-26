@@ -101,7 +101,7 @@ func (c *Console) health(s session, dashboard map[string]any, at int64) (healthV
 		points[key{"drill", id, ""}] = point{j["latest"], j["lastDrill"]}
 	}
 	failed, err := c.records("replica count", `SELECT c.replica,count(*) FROM copies c JOIN replicas r ON c.replica=r.id
- JOIN plans p ON p.id=r.job WHERE c.state='failed' AND (?='*' OR p.host=?) GROUP BY c.replica`, s.Scope, s.Scope)
+ JOIN plans p ON p.id=r.job WHERE c.state='failed' AND `+jobScopeSQL+` GROUP BY c.replica`, s.Scope)
 	if err != nil {
 		return h, err
 	}

@@ -66,7 +66,7 @@ func (m *reportStats) add(kind, state string, count, size, unknown, covered int6
 // Keep the three event streams independent. Multiple verified targets for
 // one successful publication still count as one covered version.
 const reportQuery = `WITH selected AS (
- SELECT id FROM plans WHERE (?1='*' OR host=?1) AND (?2='' OR id=?2)
+ SELECT id FROM plans WHERE (?1 IN ('*',host,'job:'||id)) AND (?2='' OR id=?2)
 ), events AS (
  SELECT q.job,q.ended,'backup' kind,q.state,z.bytes,
  CASE WHEN q.state='succeeded' THEN EXISTS(
@@ -107,7 +107,7 @@ func (c *Console) report(s session, q url.Values, at time.Time) (backupReport, e
 		dates[label] = len(result.Daily)
 		result.Daily = append(result.Daily, reportRow{ID: label, Label: label})
 	}
-	jobs, err := c.db.Query("SELECT id,name FROM plans WHERE (?1='*' OR host=?1) AND (?2='' OR id=?2) ORDER BY name,id", s.Scope, result.Job)
+	jobs, err := c.db.Query("SELECT id,name FROM plans WHERE (?1 IN ('*',host,'job:'||id)) AND (?2='' OR id=?2) ORDER BY name,id", s.Scope, result.Job)
 	if err != nil {
 		return result, err
 	}

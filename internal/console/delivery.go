@@ -131,7 +131,7 @@ func (c *Console) deliveryView(s session, out map[string]any) error {
 	if s.Role != "restorer" && s.Role != "admin" {
 		return nil
 	}
-	scope, err := c.restoreHost(s)
+	scope, err := c.scopeHost(s)
 	if err != nil {
 		return err
 	}

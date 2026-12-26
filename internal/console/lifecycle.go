@@ -98,7 +98,7 @@ func (c *Console) inspectPlan(s session, id string) (lifecycle, error) {
 	if err != nil {
 		return view, err
 	}
-	if !s.allowed(p.Host) {
+	if !s.allowsJob(p.Host, id) {
 		return view, problem("无权管理此任务")
 	}
 	rows, err := c.db.Query(`WITH selected AS (SELECT ? AS job)

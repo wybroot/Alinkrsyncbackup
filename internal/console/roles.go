@@ -16,8 +16,8 @@ func (c *Console) validateGrant(g roleGrant) error {
 			return problem("管理员和审计员须使用全部来源")
 		}
 	case "operator", "restorer":
-		if r, ok := resourceScope(g.Scope); ok && g.Role == "restorer" {
-			return validateRestoreScope(c.db, c.store.Config, r)
+		if r, ok := resourceScope(g.Scope); ok && r.supports(g.Role) {
+			return validateResourceScope(c.db, c.store.Config, r)
 		}
 		if g.Scope != "*" {
 			src, ok := c.sources[g.Scope]

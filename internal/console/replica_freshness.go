@@ -52,7 +52,7 @@ func (c *Console) replicaOverview(scope, id string, at int64) ([]record, error) 
  AND NOT EXISTS(SELECT 1 FROM replica_differences d WHERE d.id=v.id)
  AND NOT EXISTS(SELECT 1 FROM readback_warnings w WHERE w.copy=v.id)
  ORDER BY unixepoch(v.data_time) DESC,v.id DESC LIMIT 1)
- WHERE (?='*' OR p.host=?) AND (?='' OR r.id=?) ORDER BY r.rowid DESC`, scope, scope, id, id)
+ WHERE `+jobScopeSQL+` AND (?='' OR r.id=?) ORDER BY r.rowid DESC`, scope, id, id)
 	if err != nil {
 		return nil, err
 	}

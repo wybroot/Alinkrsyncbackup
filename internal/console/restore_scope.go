@@ -13,6 +13,10 @@ import (
 // that only understands source scopes therefore cannot broaden a grant.
 type restoreScope struct{ kind, job, pool string }
 
+func (r restoreScope) supports(role string) bool {
+	return role == "restorer" || (role == "operator" && r.kind == "job")
+}
+
 func resourceScope(value string) (restoreScope, bool) {
 	fields := strings.Split(value, ":")
 	if len(fields) < 2 || !key.MatchString(fields[1]) {
@@ -29,13 +33,13 @@ func resourceScope(value string) (restoreScope, bool) {
 	return r, true
 }
 
-func validateRestoreScope(db *catalog.DB, cfg backup.Config, scope restoreScope) error {
+func validateResourceScope(db *catalog.DB, cfg backup.Config, scope restoreScope) error {
 	rows, err := db.Query("SELECT host FROM plans WHERE id=?", scope.job)
 	if err != nil {
 		return err
 	}
 	if len(rows) != 1 {
-		return problem("恢复任务不存在")
+		return problem("授权任务不存在")
 	}
 	switch scope.kind {
 	case "primary":
@@ -66,7 +70,7 @@ const deliveryScopeSQL = `(?='*' OR host=? OR EXISTS(
 // replica with the same target label requires a fresh grant.
 const replicaScopeSQL = ` IN ('*',p.host,'job:'||r.job,'replica:'||r.job||':'||r.id) `
 
-func (c *Console) restoreHost(s session) (string, error) {
+func (c *Console) scopeHost(s session) (string, error) {
 	if r, ok := resourceScope(s.Scope); ok {
 		if r.kind == "replica" {
 			return "", nil

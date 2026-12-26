@@ -270,7 +270,7 @@ function render(){
  $("#account").textContent=me.Name+" · "+roles[me.Role];
  $("header h1").textContent=pages[page];
  const addHost=admin&&available.length?button("host","＋ 登记主机","","primary"):"";
- const addJob=write&&hosts.length?button("job","＋ 新建任务","","primary"):"";
+ const addJob=write&&hosts.length&&!me.Scope?.startsWith("job:")?button("job","＋ 新建任务","","primary"):"";
  $("#actions").innerHTML=page==="hosts"?addHost:page==="jobs"||page==="home"?addJob||addHost:"";
  if(page==="reports")$("#actions").innerHTML=button("report-reset","重置为近 7 天")+(data.report?button("report-csv","导出 CSV")+button("report-json","导出 JSON"):"");
  if(page==="accounts"&&admin)$("#actions").innerHTML=button("account-create","＋ 新增账号","","primary");

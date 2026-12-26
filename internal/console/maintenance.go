@@ -134,7 +134,7 @@ func (c *Console) retention(s session, id string, in action) (any, func(), error
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(rows) == 0 || !s.allowed(rows[0][0]) {
+	if len(rows) == 0 || !s.allowsJob(rows[0][0], id) {
 		return nil, nil, problem("无权访问该任务")
 	}
 	zone := rows[0][1]
@@ -170,7 +170,7 @@ func (c *Console) protect(s session, id, op string, in action) (any, func(), err
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(rows) == 0 || !s.allowed(rows[0][0]) {
+	if len(rows) == 0 || !s.allowsJob(rows[0][0], rows[0][1]) {
 		return nil, nil, problem("版本不可用或无操作权限")
 	}
 	r := rows[0]

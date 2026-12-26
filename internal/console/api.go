@@ -316,7 +316,7 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 			err = problem("无日志权限")
 			break
 		}
-		out, err = c.records("at message", "SELECT e.at,e.message FROM events e JOIN queue q ON q.id=e.run JOIN plans p ON p.id=q.job WHERE e.run=? AND (?='*' OR p.host=?) ORDER BY seq DESC LIMIT 300", id, s.Scope, s.Scope)
+		out, err = c.records("at message", "SELECT e.at,"+s.runText("e.message")+" FROM events e JOIN queue q ON q.id=e.run JOIN plans p ON p.id=q.job WHERE e.run=? AND "+jobScopeSQL+" ORDER BY seq DESC LIMIT 300", id, s.Scope)
 	case "POST /api/v1/primaries/{id}/probe":
 		out, err = c.probePrimary(r, s, id)
 	case "POST /api/v1/hosts/{id}/probe":
@@ -587,7 +587,7 @@ func (c *Console) change(s session, pattern, id, req string, in action) (any, fu
 			if e != nil {
 				return nil, nil, e
 			}
-			if len(rows) == 0 || !s.allowed(rows[0][0]) || in.Host != rows[0][0] {
+			if len(rows) == 0 || !s.allowsJob(rows[0][0], id) || in.Host != rows[0][0] {
 				return deny("无权操作或任务来源已变化")
 			}
 			if !in.Enabled {
@@ -604,7 +604,7 @@ func (c *Console) change(s session, pattern, id, req string, in action) (any, fu
 		if e != nil {
 			return nil, nil, e
 		}
-		if len(rows) == 0 || !s.allowed(rows[0][0]) {
+		if len(rows) == 0 || !s.allowsJob(rows[0][0], id) {
 			return deny("无权操作该任务")
 		}
 		if !key.MatchString(req) {
@@ -613,11 +613,11 @@ func (c *Console) change(s session, pattern, id, req string, in action) (any, fu
 		run, e := c.enqueue(id, s.Name, req)
 		return map[string]string{"id": run}, c.notify, e
 	case "POST /api/v1/runs/{id}/cancel":
-		rows, e := c.db.Query("SELECT q.state,q.phase,p.host FROM queue q JOIN plans p ON p.id=q.job WHERE q.id=?", id)
+		rows, e := c.db.Query("SELECT q.state,q.phase,p.host,q.job FROM queue q JOIN plans p ON p.id=q.job WHERE q.id=?", id)
 		if e != nil {
 			return nil, nil, e
 		}
-		if len(rows) == 0 || !s.allowed(rows[0][2]) {
+		if len(rows) == 0 || !s.allowsJob(rows[0][2], rows[0][3]) {
 			return deny("无权操作该运行")
 		}
 		switch rows[0][0] {
@@ -707,11 +707,11 @@ func (c *Console) dashboard(r *http.Request, s session, q url.Values) (map[strin
 			result[field], err = c.records(names, sql, args...)
 		}
 	}
-	filter := " WHERE (?='*' OR p.host=?)"
+	filter := " WHERE " + jobScopeSQL
 	if s.canRun() {
 		get("flows", "job before start end retries", `SELECT f.job,CASE WHEN ?='*' OR prev.host=? THEN f.predecessor WHEN f.predecessor IS NOT NULL THEN 'restricted' END,f.opens,f.closes,f.retries
- FROM plan_flows f JOIN plans p ON p.id=f.job LEFT JOIN plans prev ON prev.id=f.predecessor`+filter, s.Scope, s.Scope, s.Scope, s.Scope)
-		get("hosts", "id name probe checked fingerprint group groupToken", "SELECT h.id,h.name,h.probe,h.checked,h.fingerprint,g.label,g.revision FROM hosts h LEFT JOIN host_groups g ON h.id=g.host WHERE (?='*' OR h.id=?) ORDER BY h.name", s.Scope, s.Scope)
+ FROM plan_flows f JOIN plans p ON p.id=f.job LEFT JOIN plans prev ON prev.id=f.predecessor`+filter, s.Scope, s.Scope, s.Scope)
+		get("hosts", "id name probe checked fingerprint group groupToken", "SELECT h.id,h.name,h.probe,h.checked,h.fingerprint,g.label,g.revision FROM hosts h LEFT JOIN host_groups g ON h.id=g.host WHERE (?1 IN ('*',h.id) OR EXISTS(SELECT 1 FROM plans p WHERE p.host=h.id AND ?1='job:'||p.id)) ORDER BY h.name", s.Scope)
 		if err != nil {
 			return nil, err
 		}
@@ -760,7 +760,6 @@ func (c *Console) dashboard(r *http.Request, s session, q url.Values) (map[strin
 			get("primaryChecks", "name checked message identity written readback hardlink cleaned", "SELECT name,checked,message,identity_ok,written,readback,hardlink,cleaned FROM primary_checks ORDER BY name")
 		}
 	}
-	filter = " WHERE (?1='*' OR p.host=?1 OR ?1='job:'||p.id)"
 
 	if poolOnly {
 		// Hide aggregate freshness, last run and alerts from other pools.

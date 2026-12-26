@@ -66,8 +66,9 @@ func TestRestorePrimaryScope(t *testing.T) {
 			t.Fatal(scope)
 		}
 	}
-	if c.validateGrant(roleGrant{"operator", "job:" + job}) == nil {
-		t.Fatal("unimplemented operator scope")
+	must(t, c.validateGrant(roleGrant{"operator", "job:" + job}))
+	if c.validateGrant(roleGrant{"operator", "primary:" + job + ":cold"}) == nil {
+		t.Fatal("operator accepted pool scope")
 	}
 }
 
