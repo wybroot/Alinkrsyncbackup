@@ -23,7 +23,7 @@ import (
 
 // Only run explicitly permitted test helpers. No shell, forwarding, or
 // system SSH configuration is needed for this loopback test.
-func serveSSHFixture(conn net.Conn, cfg *ssh.ServerConfig, command func(string, string) *exec.Cmd) {
+func serveSSHFixture(conn net.Conn, cfg *ssh.ServerConfig, command func(string, string) *exec.Cmd, cutAfter int64) {
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(30 * time.Second))
 	server, chans, requests, err := ssh.NewServerConn(conn, cfg)
@@ -59,7 +59,16 @@ func serveSSHFixture(conn net.Conn, cfg *ssh.ServerConfig, command func(string, 
 			if e != nil {
 				return
 			}
-			go func() { io.Copy(stdin, stream); stdin.Close() }()
+			go func() {
+				defer stdin.Close()
+				if cutAfter > 0 {
+					if _, e := io.CopyN(stdin, stream, cutAfter); e == nil {
+						conn.Close()
+					}
+					return
+				}
+				io.Copy(stdin, stream)
+			}()
 			status := uint32(0)
 			if cmd.Run() != nil {
 				status = 1
@@ -130,9 +139,13 @@ func TestSSHReadOnlySource(t *testing.T) {
 	}
 }
 
-func sshFixture(t *testing.T, command func(context.Context, string, string) *exec.Cmd) (context.Context, Source, func(ssh.Signer), ssh.Signer, ssh.Signer) {
+func sshFixture(t *testing.T, command func(context.Context, string, string) *exec.Cmd, cutAfter ...int64) (context.Context, Source, func(ssh.Signer), ssh.Signer, ssh.Signer) {
 	root := t.TempDir()
 	path := func(name string) string { return filepath.Join(root, name) }
+	var limit int64
+	if len(cutAfter) > 0 {
+		limit = cutAfter[0]
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	key := func() (ssh.Signer, []byte) {
 		_, k, err := ed25519.GenerateKey(rand.Reader)
@@ -167,7 +180,7 @@ func sshFixture(t *testing.T, command func(context.Context, string, string) *exe
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				serveSSHFixture(conn, cfg, func(kind, value string) *exec.Cmd { return command(ctx, kind, value) })
+				serveSSHFixture(conn, cfg, func(kind, value string) *exec.Cmd { return command(ctx, kind, value) }, limit)
 			}()
 		}
 	}()

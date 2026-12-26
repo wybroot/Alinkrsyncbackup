@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -78,5 +79,81 @@ func TestSFTPArchiveRecovery(t *testing.T) {
 	must(t, err)
 	if string(b) != "keep" {
 		t.Fatal("restored content mismatch")
+	}
+}
+
+func TestSFTPInterruptedUpload(t *testing.T) {
+	const server = "/usr/lib/openssh/sftp-server"
+	for _, path := range []string{server, "/usr/bin/sftp"} {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			t.Skip(path + " unavailable")
+		}
+	}
+	root := t.TempDir()
+	// Close the connection after a partial upload. The next session is
+	// allowed to clean up only the temporary key of this attempt.
+	var offline atomic.Bool
+	var uploads atomic.Int32
+	ctx, ssh, _, _, _ := sshFixture(t, func(ctx context.Context, kind, value string) *exec.Cmd {
+		if kind != "subsystem" || value != "sftp" || offline.Load() && uploads.Add(1) > 1 {
+			return nil
+		}
+		cmd := exec.CommandContext(ctx, server, "-d", root)
+		cmd.Dir = root
+		return cmd
+	}, 640<<10)
+	target := Target{Driver: "sftp", Root: root, Host: ssh.Host, Port: ssh.Port, User: ssh.User, Identity: ssh.Identity, KnownHosts: ssh.KnownHosts}
+	o, err := target.open(ctx)
+	must(t, err)
+	defer o.close()
+	key := newID() + ".bin"
+	foreign := filepath.Join(root, ".pending-"+newID())
+	must(t, os.WriteFile(foreign, []byte("other"), 0600))
+	if err = o.put(key, bytes.Repeat([]byte("a"), 1<<20)); err == nil {
+		t.Fatal("interrupted write reported success")
+	}
+	if _, err = os.Stat(filepath.Join(root, key)); !os.IsNotExist(err) {
+		t.Fatal("partial object published")
+	}
+	pending, err := filepath.Glob(filepath.Join(root, ".pending-*"))
+	must(t, err)
+	if len(pending) != 1 || pending[0] != foreign {
+		t.Fatal("pending count after disconnect", len(pending))
+	}
+	payload := []byte("retry")
+	must(t, o.put(key, payload))
+	if err = o.put(key, []byte("overwrite")); err == nil {
+		t.Fatal("overwrote immutable object")
+	}
+	b, err := o.get(key, 1024)
+	must(t, err)
+	if !bytes.Equal(b, payload) {
+		t.Fatal("bad retry")
+	}
+	pending, err = filepath.Glob(filepath.Join(root, ".pending-*"))
+	must(t, err)
+	if len(pending) != 1 || pending[0] != foreign {
+		t.Fatal("pending count after conflict", len(pending))
+	}
+	offline.Store(true)
+	if err = o.put(newID()+".bin", bytes.Repeat([]byte("b"), 1<<20)); !errors.Is(err, ErrSFTPPending) {
+		t.Fatal("missing cleanup warning", err)
+	}
+	if uploads.Load() != 2 {
+		t.Fatal("unexpected attempts", uploads.Load())
+	}
+	pending, err = filepath.Glob(filepath.Join(root, ".pending-*"))
+	must(t, err)
+	if len(pending) != 2 {
+		t.Fatal("missing interrupted file")
+	}
+	for _, path := range pending {
+		if path != foreign {
+			stat, e := os.Stat(path)
+			must(t, e)
+			if stat.Size() == 0 || stat.Size() >= 1<<20 {
+				t.Fatal("expected partial file", stat.Size())
+			}
+		}
 	}
 }

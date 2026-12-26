@@ -23,6 +23,7 @@ import (
 var s3Helper string
 
 var (
+	ErrSFTPPending   = errors.New("SFTP 上传失败，未能确认临时文件已清理，请检查远端连接及可用空间")
 	ErrSFTPHostKey   = errors.New("SFTP 主机密钥核对失败")
 	ErrS3Throttle    = errors.New("S3 请求受限，请降低并发或稍后重试")
 	ErrS3Denied      = errors.New("S3 拒绝访问，请检查凭证和桶授权")
@@ -32,7 +33,7 @@ var (
 
 // RemoteFailure returns a fixed public message without vendor or transport details.
 func RemoteFailure(err error) error {
-	for _, kind := range []error{ErrSFTPHostKey, ErrS3Throttle, ErrS3Denied, ErrS3Unavailable, ErrS3Transport} {
+	for _, kind := range []error{ErrSFTPHostKey, ErrSFTPPending, ErrS3Throttle, ErrS3Denied, ErrS3Unavailable, ErrS3Transport} {
 		if errors.Is(err, kind) {
 			return kind
 		}
@@ -126,7 +127,7 @@ func (r *remoteObjects) run(op, key string, data []byte, max int64) ([]byte, err
 	defer cancel()
 	var cmd *exec.Cmd
 	var result bytes.Buffer
-	var local string
+	var local, pending string
 	if r.target.Driver == "s3" {
 		config, _ := json.Marshal(struct {
 			Target
@@ -154,7 +155,8 @@ func (r *remoteObjects) run(op, key string, data []byte, max int64) ([]byte, err
 			if err := writeNew(local, data); err != nil {
 				return nil, err
 			}
-			tmp := r.target.Root + "/.pending-" + newID()
+			pending = ".pending-" + newID()
+			tmp := r.target.Root + "/" + pending
 			// The hardlink extension publishes without replacing any existing key.
 			batch = "put -f " + local + " " + tmp + "\nln " + tmp + " " + object + "\nrm " + tmp
 		case "get":
@@ -175,6 +177,18 @@ func (r *remoteObjects) run(op, key string, data []byte, max int64) ([]byte, err
 	var stderr limitedError
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if pending != "" && cmd.ProcessState != nil && ctx.Err() == nil && !strings.Contains(stderr.String(), "Host key verification failed") {
+			// The failed batch may have stopped before its final rm. Only
+			// remove this attempt's private name, never the published link.
+			cleanup, stop := context.WithTimeout(ctx, 5*time.Second)
+			retry := *r
+			retry.ctx = cleanup
+			_, cleanupErr := retry.run("delete", pending, nil, 0)
+			stop()
+			if cleanupErr != nil && ctx.Err() == nil {
+				return nil, errors.Join(ErrSFTPPending, err)
+			}
+		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
