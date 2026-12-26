@@ -121,7 +121,7 @@ func TestDiagnosticHeartbeatAndReadOnlyCatalog(t *testing.T) {
 	at := now()
 	must(t, c.schedule(at))
 	s := session{Role: "admin", Scope: "*"}
-	d, e := c.dashboard(s, nil)
+	d, e := c.dashboard(nil, s, nil)
 	must(t, e)
 	for _, tc := range []struct {
 		offset int64

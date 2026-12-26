@@ -3,6 +3,7 @@ package console
 import (
 	"alinkbackup/internal/catalog"
 	"errors"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -58,13 +59,13 @@ func auditResult(db *catalog.DB, actor, action, target, state string) error {
 // Scope is enforced for every page, including exports. Never expose arbitrary
 // diagnostic text in audit.result from the storage engine.
 func (c *Console) auditPage(s session, q url.Values, limit int) ([]record, string, error) {
-	return c.auditPageThrough(s, q, limit, nil)
+	return auditPageThrough(c.db, s, q, limit, nil)
 }
 
 // Capture independent sequence ceilings because timestamps can be equal or backdated.
 type auditCeilings struct{ activity, worker string }
 
-func (c *Console) auditPageThrough(s session, q url.Values, limit int, through *auditCeilings) ([]record, string, error) {
+func auditPageThrough(db *catalog.DB, s session, q url.Values, limit int, through *auditCeilings) ([]record, string, error) {
 	const userEvents = `SELECT at,actor,action,target,outcome,1 AS source,seq FROM activity`
 	const workerEvents = `SELECT unixepoch(at) AS at,'@worker' AS actor,CASE action WHEN 'expire' THEN '已按保留策略清理' WHEN 'backup' THEN '主池备份'
  WHEN 'restore' THEN '主池恢复' WHEN 'verify' THEN '主池校验' WHEN 'auto-lock' THEN '版本自动锁定'
@@ -153,7 +154,7 @@ func (c *Console) auditPageThrough(s session, q url.Values, limit int, through *
 		combined += " UNION ALL " + branch(workerEvents, true)
 	}
 	sql = "SELECT * FROM (" + combined + ") ORDER BY at DESC,source DESC,seq DESC LIMIT " + maxRows
-	rows, err := c.records("at actor action target outcome source seq", sql, values...)
+	rows, err := recordsFrom(db, "at actor action target outcome source seq", sql, values...)
 	if err != nil {
 		return nil, "", err
 	}
@@ -170,11 +171,47 @@ func (c *Console) auditPageThrough(s session, q url.Values, limit int, through *
 	return rows, next, nil
 }
 
-func (c *Console) exportAudit(s session, q url.Values) (any, error) {
+// readAudit releases the control lock while scanning. Callers hold c.mu on
+// entry and again on return. Never keep a transaction open over HTTP writes.
+func (c *Console) readAudit(r *http.Request, s session, q url.Values, limit int, end *auditCeilings) ([]record, string, error) {
+	path := c.catalogPath
+	c.mu.Unlock()
+	defer c.mu.Lock()
+	select {
+	case c.auditReaders <- struct{}{}:
+		defer func() { <-c.auditReaders }()
+	case <-r.Context().Done():
+		return nil, "", r.Context().Err()
+	}
+	if !c.stillAuthorized(r, s) {
+		return nil, "", errReadRevoked
+	}
+	var rows []record
+	var next string
+	err := catalog.ReadOnly(r.Context(), path, func(db *catalog.DB) error {
+		var e error
+		rows, next, e = auditPageThrough(db, s, q, limit, end)
+		return e
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return rows, next, nil
+}
+
+func (c *Console) authorizedAudit(r *http.Request, s session, q url.Values, limit int, end *auditCeilings) ([]record, string, error) {
+	rows, next, err := c.readAudit(r, s, q, limit, end)
+	if active, ok := c.current(r); !ok || active != s {
+		return nil, "", errReadRevoked
+	}
+	return rows, next, err
+}
+
+func (c *Console) exportAudit(r *http.Request, s session, q url.Values) (any, error) {
 	if q.Get("before") != "" {
 		return nil, errAuditFilter
 	}
-	rows, next, err := c.auditPage(s, q, 5000)
+	rows, next, err := c.authorizedAudit(r, s, q, 5000, nil)
 	if err != nil {
 		return nil, err
 	}

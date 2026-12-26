@@ -1,6 +1,8 @@
 package console
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -84,18 +86,84 @@ func TestAuditMixedPages(t *testing.T) {
 	q.Del("outcome")
 	q.Del("target")
 	q.Del("actor")
+	a := f.login(t, "loadreader", "auditor", "*")
+	r := auditRequest(a, "")
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	reader := c.sessions[a.cookie.Value]
+	for _, prefix := range []string{"UsEr-", "VeRsIoN-", "missing-"} {
+		q.Set("target", prefix+strconv.Itoa(count))
+		start := time.Now()
+		page, cursor, err := c.authorizedAudit(r, reader, q, 25, nil)
+		must(t, err)
+		t.Logf("sparse target=%s matches=%d elapsed=%s", prefix, len(page), time.Since(start))
+		if cursor != "" || prefix == "missing-" && len(page) != 0 || prefix != "missing-" && (len(page) != 1 || page[0]["target"] != strings.ToLower(q.Get("target"))) {
+			t.Fatal(page, cursor)
+		}
+	}
+	q.Del("target")
 	if count >= 100000 {
-		if _, err = c.exportAudit(admin, q); err == nil {
+		if _, err = c.exportAudit(r, reader, q); err == nil {
 			t.Fatal("oversize export allowed")
 		}
 		q.Set("from", "501")
 		q.Set("until", "751")
 		started := time.Now()
-		v, err := c.exportAudit(admin, q)
+		v, err := c.exportAudit(r, reader, q)
 		must(t, err)
 		if n := len(v.([]record)); n != 5000 {
 			t.Fatal(n)
 		}
 		t.Logf("export 5000 rows: %s", time.Since(started))
+	}
+}
+
+func TestAuditWaitingReader(t *testing.T) {
+	f := setup(t)
+	c := f.c
+	a := f.login(t, "reader", "auditor", "*")
+	for i := 0; i < cap(c.auditReaders); i++ {
+		c.auditReaders <- struct{}{}
+	}
+	for _, revoke := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		r := auditRequest(a, "").WithContext(ctx)
+		done := make(chan error, 1)
+		start := make(chan struct{})
+		go func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			close(start)
+			_, err := c.exportAudit(r, c.sessions[a.cookie.Value], nil)
+			done <- err
+		}()
+		<-start
+		deadline := time.Now().Add(3 * time.Second)
+		for !c.mu.TryLock() {
+			if time.Now().After(deadline) {
+				cancel()
+				t.Fatal("reader blocked controller")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		expected := error(context.Canceled)
+		if revoke {
+			delete(c.sessions, a.cookie.Value)
+			expected = errReadRevoked
+			<-c.auditReaders
+		} else {
+			cancel()
+		}
+		c.mu.Unlock()
+		err := <-done
+		cancel()
+		if !errors.Is(err, expected) {
+			t.Fatal(err)
+		}
+	}
+	rows, err := c.db.Query("SELECT 1 FROM activity WHERE action='导出操作审计'")
+	must(t, err)
+	if len(rows) > 0 {
+		t.Fatal("unsent export recorded as success")
 	}
 }

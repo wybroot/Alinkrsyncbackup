@@ -68,11 +68,7 @@ func (c *Console) beginAuditArchive(r *http.Request, q url.Values) (session, aud
 func (c *Console) archivePage(r *http.Request, s session, q url.Values, end auditCeilings) ([]record, string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	active, ok := c.current(r)
-	if !ok || active != s {
-		return nil, "", errReadRevoked
-	}
-	return c.auditPageThrough(s, q, auditBatch, &end)
+	return c.authorizedAudit(r, s, q, auditBatch, &end)
 }
 
 func (c *Console) writeAuditArchive(w io.Writer, r *http.Request, s session, q url.Values, end auditCeilings, m *auditManifest) error {

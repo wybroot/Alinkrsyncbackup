@@ -96,7 +96,7 @@ func TestHealthDrillsAndStorage(t *testing.T) {
 	at := now()
 	view := func() []record {
 		t.Helper()
-		d, e := c.dashboard(s, nil)
+		d, e := c.dashboard(nil, s, nil)
 		must(t, e)
 		d["capacity"] = backup.Capacity{Pool: backup.Volume{Status: "unknown"}, Control: backup.Volume{Status: "ok"}}
 		h, e := c.health(s, d, at)
@@ -120,7 +120,7 @@ func TestHealthDrillsAndStorage(t *testing.T) {
 		t.Fatal(r)
 	}
 	must(t, backup.Alarm(c.db, job, "drill", "未通过"))
-	d, e := c.dashboard(s, nil)
+	d, e := c.dashboard(nil, s, nil)
 	must(t, e)
 	d["capacity"] = backup.Capacity{Pool: backup.Volume{Status: "ok"}, Control: backup.Volume{Status: "ok"}}
 	h, e := c.health(s, d, at)

@@ -56,6 +56,8 @@ type Console struct {
 	mu              sync.Mutex // Serializes control transactions, never held during rsync or HTTP writes.
 	sessions        map[string]session
 	attempts        map[string]attempt
+	catalogPath     string
+	auditReaders    chan struct{}
 	hashing         chan struct{}
 	wake            chan struct{}
 	cancel          context.CancelFunc
@@ -312,7 +314,7 @@ func Open(ctx context.Context, state, path string, store *backup.Store) (*Consol
 	if err != nil {
 		return nil, err
 	}
-	c := &Console{db: db, store: store, sources: sources, sessions: map[string]session{}, attempts: map[string]attempt{}, hashing: make(chan struct{}, 2), wake: make(chan struct{}, 1)}
+	c := &Console{db: db, store: store, sources: sources, sessions: map[string]session{}, attempts: map[string]attempt{}, catalogPath: filepath.Join(state, "catalog.db"), auditReaders: make(chan struct{}, 2), hashing: make(chan struct{}, 2), wake: make(chan struct{}, 1)}
 	// Recover after an interrupted worker, including a crash between publication and UI update.
 	err = db.Transaction(func() error {
 		var e error
@@ -364,7 +366,7 @@ func Open(ctx context.Context, state, path string, store *backup.Store) (*Consol
 		db.Close()
 		return nil, err
 	}
-	c.diagnostics = diagnosticState{catalog: filepath.Join(state, "catalog.db"), requests: make(chan string, 1), targets: map[string]targetReading{}}
+	c.diagnostics = diagnosticState{catalog: c.catalogPath, requests: make(chan string, 1), targets: map[string]targetReading{}}
 	c.opened = now()
 	return c, nil
 }

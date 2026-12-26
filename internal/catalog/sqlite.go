@@ -73,9 +73,12 @@ func Open(path string, create bool) (*DB, error) {
 	return &db, nil
 }
 
-// Diagnose opens a dedicated read-only connection. No schema migration or
-// catalog writer lock is needed, and cancellation interrupts only this reader.
-func Diagnose(ctx context.Context, path string) error {
+// ReadOnly gives fn an independent connection without migrations. A canceled
+// request interrupts only this reader. Do not retain db after fn returns.
+func ReadOnly(ctx context.Context, path string, fn func(db *DB) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	name := C.CString(path)
 	defer C.free(unsafe.Pointer(name))
 	var db DB
@@ -92,7 +95,7 @@ func Diagnose(ctx context.Context, path string) error {
 			<-done
 		}
 	}()
-	for _, q := range []string{"PRAGMA trusted_schema=OFF", "PRAGMA busy_timeout=2000", "BEGIN", "SELECT id FROM plans LIMIT 1"} {
+	for _, q := range []string{"PRAGMA trusted_schema=OFF", "PRAGMA busy_timeout=2000"} {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -103,24 +106,42 @@ func Diagnose(ctx context.Context, path string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	rows, err := db.Query("PRAGMA quick_check(1)")
-	if err != nil {
-		return err
+	err := fn(&db)
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
-	if len(rows) != 1 || rows[0][0] != "ok" {
-		return errors.New("控制库快速检查未通过")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	rows, err = db.Query("SELECT 1 FROM pragma_foreign_key_check LIMIT 1")
-	if err != nil {
-		return err
-	}
-	if len(rows) > 0 {
-		return errors.New("控制库外键检查未通过")
-	}
-	return ctx.Err()
+	return err
+}
+
+func Diagnose(ctx context.Context, path string) error {
+	return ReadOnly(ctx, path, func(db *DB) error {
+		for _, q := range []string{"BEGIN", "SELECT id FROM plans LIMIT 1"} {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := db.Exec(q); err != nil {
+				return err
+			}
+		}
+		rows, err := db.Query("PRAGMA quick_check(1)")
+		if err != nil {
+			return err
+		}
+		if len(rows) != 1 || rows[0][0] != "ok" {
+			return errors.New("控制库快速检查未通过")
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rows, err = db.Query("SELECT 1 FROM pragma_foreign_key_check LIMIT 1")
+		if err != nil {
+			return err
+		}
+		if len(rows) > 0 {
+			return errors.New("控制库外键检查未通过")
+		}
+		return ctx.Err()
+	})
 }
 
 func (db *DB) Close() {

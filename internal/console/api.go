@@ -2,6 +2,7 @@ package console
 
 import (
 	"alinkbackup/internal/backup"
+	"alinkbackup/internal/catalog"
 	"context"
 	"embed"
 	"encoding/json"
@@ -301,9 +302,9 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, cookie(r, "", -1))
 		err = audit(c.db, s.Name, "退出", "")
 	case "POST /api/v1/audit/export":
-		out, err = c.exportAudit(s, r.URL.Query())
+		out, err = c.exportAudit(r, s, r.URL.Query())
 	case "GET /api/v1/dashboard":
-		out, err = c.dashboard(s, r.URL.Query())
+		out, err = c.dashboard(r, s, r.URL.Query())
 	case "POST /api/v1/jobs/sample":
 		out, err = c.samplePlan(r, s, in)
 	case "POST /api/v1/jobs/preview":
@@ -439,6 +440,8 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 		send(w, out)
+	case errors.Is(err, errReadRevoked):
+		fail(w, 403, err.Error())
 	case errors.As(err, &bad):
 		fail(w, 403, bad.Error())
 	case errors.Is(err, errAuditFilter), errors.Is(err, errDiagnosticID), errors.Is(err, errIncidentFilter), errors.Is(err, errReportFilter), errors.Is(err, errPlan), errors.Is(err, errFilter), errors.Is(err, errLogFilter), errors.Is(err, errDrillPlan):
@@ -647,8 +650,11 @@ func (c *Console) change(s session, pattern, id, req string, in action) (any, fu
 type record map[string]string
 
 func (c *Console) records(columns, query string, args ...string) ([]record, error) {
+	return recordsFrom(c.db, columns, query, args...)
+}
+func recordsFrom(db *catalog.DB, columns, query string, args ...string) ([]record, error) {
 	names := strings.Fields(columns)
-	rows, err := c.db.Query(query, args...)
+	rows, err := db.Query(query, args...)
 	records := make([]record, 0, len(rows))
 	for _, row := range rows {
 		m := record{}
@@ -660,11 +666,19 @@ func (c *Console) records(columns, query string, args ...string) ([]record, erro
 	return records, err
 }
 
-func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
+func (c *Console) dashboard(r *http.Request, s session, q url.Values) (map[string]any, error) {
 	if (q.Get("operations") == "1" || q.Get("events") == "1") && !s.canRun() {
 		return nil, problem("无运维监控或日志权限")
 	}
 	result := map[string]any{"me": s, "repo": c.store.Repo}
+	// Complete the unlocked scan before collecting shared dashboard state.
+	if q.Get("audit") == "1" {
+		var e error
+		result["audit"], result["nextAudit"], e = c.authorizedAudit(r, s, q, 25, nil)
+		if e != nil {
+			return nil, e
+		}
+	}
 	if q.Get("connections") == "1" {
 		if s.Role != "admin" {
 			return nil, problem("需要管理员权限")
@@ -785,12 +799,8 @@ func (c *Console) dashboard(s session, q url.Values) (map[string]any, error) {
 		FROM outbox o LEFT JOIN notice_followups f ON f.id=o.id LEFT JOIN incidents i ON i.id=o.incident LEFT JOIN plans p ON p.id=i.job
 		ORDER BY o.state='failed' DESC,o.rowid DESC LIMIT 200`)
 	}
-	if err == nil {
-		if q.Get("audit") == "1" {
-			result["audit"], result["nextAudit"], err = c.auditPage(s, q, 25)
-		} else {
-			result["audit"], _, err = c.auditPage(s, nil, 100)
-		}
+	if err == nil && q.Get("audit") != "1" {
+		result["audit"], _, err = c.auditPage(s, nil, 100)
 	}
 	if err == nil && s.Role != "restorer" {
 		err = c.copyView(s, result, q.Get("copyJob"))
