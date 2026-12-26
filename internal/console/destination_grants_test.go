@@ -74,6 +74,14 @@ func TestDestinationRoleBinding(t *testing.T) {
 		t.Fatal("other role preview disclosed")
 	}
 	restorer.call(t, "POST", "restores/apply", confirm, 200)
+	d.Allow = []string{"team:admin"}
+	f.c.destinations["private"] = d
+	must(t, json.Unmarshal([]byte(restorer.call(t, "GET", "dashboard", "", 200)), &view))
+	if len(view.Deliveries) > 0 {
+		t.Fatal("revoked target history disclosed")
+	}
+	d.Allow = []string{"team"}
+	must(t, configure(d))
 	must(t, os.Rename(filepath.Join(d.Root, "报告"), filepath.Join(d.Root, "已恢复")))
 	id = preview()
 	req := httptest.NewRequest("POST", "https://localhost/api/v1/restores/apply", strings.NewReader(`{"ID":"`+id+`"}`))

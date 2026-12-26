@@ -31,19 +31,19 @@ const repairStatus = repairChain + `, coverage AS (
  FROM chain JOIN replica_restores z ON z.id=chain.run
  JOIN copies c ON c.id=z.copy JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
  JOIN replica_restore_details d ON d.run=z.id JOIN json_each(d.scope,'$.Paths') j
- WHERE z.actor=?2 AND (?3='*' OR p.host=?3)
+ WHERE ` + archiveVisible + `
  AND z.state IN ('succeeded','partial','queued','running')
  GROUP BY j.value
 ), matched AS (
  SELECT i.seq,i.path,i.kinds,coalesce(v.result,0) result
  FROM restore_review_issues i LEFT JOIN coverage v ON v.path=i.path
  WHERE i.review=?1 AND i.recoverable=1
- AND (?4='' OR instr(','||i.kinds||',',','||?4||',')>0)
- AND (?5='' OR instr(i.path,?5)>0)
+ AND (?5='' OR instr(','||i.kinds||',',','||?5||',')>0)
+ AND (?6='' OR instr(i.path,?6)>0)
 ) `
 
 func (c *Console) repairCounts(s session, key, kind, query string) (*repairCoverage, error) {
-	rows, err := c.db.Query(repairStatus+"SELECT result,count(*) FROM matched GROUP BY result", key, s.Name, s.Scope, kind, query)
+	rows, err := c.db.Query(repairStatus+"SELECT result,count(*) FROM matched GROUP BY result", key, s.Name, s.Scope, c.archiveAccess(s), kind, query)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +62,7 @@ func (c *Console) repairCounts(s session, key, kind, query string) (*repairCover
 }
 
 func (c *Console) pendingIssues(s session, key, kind, query string, from, limit int) ([]backup.ReviewIssue, error) {
-	rows, err := c.db.Query(repairStatus+"SELECT seq,path,kinds FROM matched WHERE result=0 AND seq>=?6 ORDER BY seq LIMIT ?7", key, s.Name, s.Scope, kind, query, strconv.Itoa(from), strconv.Itoa(limit))
+	rows, err := c.db.Query(repairStatus+"SELECT seq,path,kinds FROM matched WHERE result=0 AND seq>=?7 ORDER BY seq LIMIT ?8", key, s.Name, s.Scope, c.archiveAccess(s), kind, query, strconv.Itoa(from), strconv.Itoa(limit))
 	if err != nil {
 		return nil, err
 	}

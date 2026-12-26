@@ -10,7 +10,7 @@ import (
 
 // Only fetch non-pending states for the visible range of a filtered issue page.
 func (c *Console) repairFileStates(s session, key, kind, query string, first, last int) (map[int]string, error) {
-	rows, err := c.db.Query(repairStatus+"SELECT seq,result FROM matched WHERE result>0 AND seq BETWEEN ?6 AND ?7", key, s.Name, s.Scope, kind, query, strconv.Itoa(first), strconv.Itoa(last))
+	rows, err := c.db.Query(repairStatus+"SELECT seq,result FROM matched WHERE result>0 AND seq BETWEEN ?7 AND ?8", key, s.Name, s.Scope, c.archiveAccess(s), kind, query, strconv.Itoa(first), strconv.Itoa(last))
 	if err != nil {
 		return nil, err
 	}
@@ -68,18 +68,18 @@ func (c *Console) repairFileHistory(s session, key, raw string, q url.Values) (r
 	// Resolve the path from the authorized issue. Match the exact selection of
 	// each attempt, including retries that changed pool or destination.
 	rows, err := c.records("seq id copy pool destination created ended state phase retryOf review reviewState reviewed body kinds", repairChain+`
- SELECT z.rowid,z.id,z.copy,r.target,z.destination,z.created,z.ended,z.state,z.phase,t.parent,
+ SELECT z.rowid,z.id,z.copy,r.target,z.destination,z.created,z.ended,z.state,z.phase,`+archiveParent+`,
  v.id,v.state,v.ended,v.body,i.kinds
  FROM chain a JOIN replica_restores z ON z.id=a.run
  JOIN copies c ON c.id=z.copy JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
  JOIN replica_restore_details d ON d.run=z.id
  LEFT JOIN replica_restore_retries t ON t.run=z.id
  LEFT JOIN restore_reviews v ON v.rowid=(SELECT rowid FROM restore_reviews WHERE run=z.id ORDER BY rowid DESC LIMIT 1)
- LEFT JOIN restore_review_issues i ON i.review=v.id AND i.path=?4 AND i.recoverable=1
- WHERE z.actor=?2 AND (?3='*' OR p.host=?3) AND z.rowid<?5
- AND (?6='false' OR z.state IN ('succeeded','partial'))
- AND EXISTS (SELECT 1 FROM json_each(d.scope,'$.Paths') j WHERE j.value=?4)
- ORDER BY z.rowid DESC LIMIT ?7`, key, s.Name, s.Scope, out.Path, before, strconv.FormatBool(out.Published), strconv.Itoa(repairHistorySize+1))
+ LEFT JOIN restore_review_issues i ON i.review=v.id AND i.path=?5 AND i.recoverable=1
+ WHERE `+archiveVisible+` AND z.rowid<?6
+ AND (?7='false' OR z.state IN ('succeeded','partial'))
+ AND EXISTS (SELECT 1 FROM json_each(d.scope,'$.Paths') j WHERE j.value=?5)
+ ORDER BY z.rowid DESC LIMIT ?8`, key, s.Name, s.Scope, c.archiveAccess(s), out.Path, before, strconv.FormatBool(out.Published), strconv.Itoa(repairHistorySize+1))
 	if err != nil {
 		return out, err
 	}

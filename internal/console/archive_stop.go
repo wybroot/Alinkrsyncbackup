@@ -62,7 +62,7 @@ func (c *Console) stopArchive(s session, id string) (func(), error) {
 	}
 	rows, err := c.db.Query(`SELECT c.origin FROM replica_restores z JOIN copies c ON z.copy=c.id
  JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
- WHERE z.id=? AND z.actor=? AND z.state='running' AND (?='*' OR p.host=?)`, id, s.Name, s.Scope, s.Scope)
+ WHERE z.id=?1 AND z.state='running' AND `+archiveVisible, id, s.Name, s.Scope, c.archiveAccess(s))
 	if err != nil {
 		return nil, err
 	}

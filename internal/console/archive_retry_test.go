@@ -91,6 +91,27 @@ func TestArchiveRetrySamePool(t *testing.T) {
 	if !strings.Contains(detail, `"retryOf":"`+id+`"`) || !strings.Contains(detail, `"VerifiedFiles":1`) {
 		t.Fatal(detail)
 	}
+	// Simulate an authorization change affecting only one leg of a retry.
+	private := c.destinations["safe"]
+	private.Allow = []string{"other"}
+	c.destinations["private"] = private
+	move := func(run, dest string) {
+		must(t, c.db.Exec("UPDATE replica_restores SET destination=? WHERE id=?", dest, run))
+	}
+	move(child, "private")
+	parent = a.call(t, "GET", report, "", 200)
+	if strings.Contains(parent, child) || strings.Contains(parent, queued) || !strings.Contains(parent, `"RetryAvailable":false`) {
+		t.Fatal(parent)
+	}
+	a.call(t, "POST", url, body, 403)
+	move(child, "safe")
+	move(id, "private")
+	detail = a.call(t, "GET", "archive-restores/"+child, "", 200)
+	if strings.Contains(detail, id) {
+		t.Fatal(detail)
+	}
+	history("retry", 0)
+	move(id, "safe")
 	files, e := os.ReadDir(filepath.Join(root, "archive-"+child))
 	must(t, e)
 	if len(files) != 1 || files[0].Name() != "报告" {

@@ -132,8 +132,10 @@ func (c *Console) deliveryView(s session, out map[string]any) error {
 		return nil
 	}
 	ds := []record{}
+	var denied []string
 	for name, d := range c.destinations {
 		if !s.destinationGrant(d.Allow) || d.Original != "" && !s.allowed(d.Original) {
+			denied = append(denied, name)
 			continue
 		}
 		kind := "指定服务器"
@@ -145,7 +147,8 @@ func (c *Console) deliveryView(s session, out map[string]any) error {
 		ds = append(ds, record{"id": name, "type": kind, "original": d.Original, "replace": fmt.Sprint(s.destinationGrant(d.Replace)), "owners": fmt.Sprint(d.Owners)})
 	}
 	out["destinations"] = ds
-	rows, err := c.records("id origin target state phase result created policy", `SELECT id,origin,target,state,phase,result,created,json_extract(request,'$.Policy') FROM deliveries WHERE actor=? AND (?='*' OR host=?) AND target<>'' AND coalesce(json_extract(request,'$.Role'),?)=? ORDER BY rowid DESC LIMIT 100`, s.Name, s.Scope, s.Scope, s.Role, s.Role)
+	rawDenied, _ := json.Marshal(denied)
+	rows, err := c.records("id origin target state phase result created policy", `SELECT id,origin,target,state,phase,result,created,json_extract(request,'$.Policy') FROM deliveries WHERE actor=? AND (?='*' OR host=?) AND target<>'' AND target NOT IN (SELECT value FROM json_each(?) WHERE value IS NOT NULL) AND coalesce(json_extract(request,'$.Role'),?)=? ORDER BY rowid DESC LIMIT 100`, s.Name, s.Scope, s.Scope, string(rawDenied), s.Role, s.Role)
 	out["deliveries"] = rows
 	return err
 }

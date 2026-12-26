@@ -133,7 +133,7 @@ func (c *Console) reviewPage(s session, key string, q url.Values) (reviewReport,
 	out.Repairs, err = c.records("id created ended state phase restored destination pool", repairChain+`SELECT z.id,z.created,z.ended,z.state,z.phase,z.restored,z.destination,r.target
  FROM chain a JOIN replica_restores z ON z.id=a.run JOIN copies c ON c.id=z.copy
  JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
- WHERE z.actor=?2 AND (?3='*' OR p.host=?3) ORDER BY z.rowid DESC LIMIT 20`, key, s.Name, s.Scope)
+ WHERE `+archiveVisible+` ORDER BY z.rowid DESC LIMIT 20`, key, s.Name, s.Scope, c.archiveAccess(s))
 	if err != nil {
 		return out, err
 	}

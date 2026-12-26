@@ -66,11 +66,13 @@ func (c *Console) archiveReport(s session, id string) (*archiveReportData, error
 	if s.Role != "admin" && s.Role != "restorer" {
 		return nil, problem("无恢复权限")
 	}
-	rows, err := c.records("id name origin pool destination created ended state phase restored warnings scope report copy reference retryOf review", `SELECT z.id,p.name,c.origin,r.target,z.destination,z.created,z.ended,z.state,z.phase,z.restored,z.warnings,d.scope,d.report,z.copy,(SELECT reference FROM replica_restore_sources WHERE run=z.id),(SELECT parent FROM replica_restore_retries WHERE run=z.id),(WITH RECURSIVE lineage(id) AS (SELECT z.id UNION SELECT t.parent FROM replica_restore_retries t JOIN lineage l ON t.run=l.id)
- SELECT a.review FROM restore_repairs a JOIN lineage l ON a.run=l.id LIMIT 1)
+	rows, err := c.records("id name origin pool destination created ended state phase restored warnings scope report copy reference retryOf review", `SELECT z.id,p.name,c.origin,r.target,z.destination,z.created,z.ended,z.state,z.phase,z.restored,z.warnings,d.scope,d.report,z.copy,(SELECT reference FROM replica_restore_sources WHERE run=z.id),(SELECT `+archiveParent+` FROM replica_restore_retries t WHERE t.run=z.id),(WITH RECURSIVE lineage(id) AS (SELECT z.id UNION SELECT t.parent FROM replica_restore_retries t JOIN lineage l ON t.run=l.id)
+ SELECT a.review FROM restore_repairs a JOIN lineage l ON a.run=l.id
+ JOIN restore_reviews v ON v.id=a.review JOIN replica_restores z ON z.id=v.run JOIN copies c ON c.id=z.copy
+ JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job WHERE `+archiveVisible+` LIMIT 1)
  FROM replica_restores z JOIN copies c ON z.copy=c.id JOIN replicas r ON r.id=c.replica JOIN plans p ON r.job=p.id
  LEFT JOIN replica_restore_details d ON d.run=z.id
- WHERE z.id=? AND z.actor=? AND (?='*' OR p.host=?)`, id, s.Name, s.Scope, s.Scope)
+ WHERE z.id=?1 AND `+archiveVisible, id, s.Name, s.Scope, c.archiveAccess(s))
 	if err != nil {
 		return nil, err
 	}
@@ -117,12 +119,22 @@ func (c *Console) archiveReport(s session, id string) (*archiveReportData, error
 		next, e := c.records("id state pool destination", `SELECT z.id,z.state,r.target,z.destination
  FROM replica_restore_retries t JOIN replica_restores z ON t.run=z.id JOIN copies c ON c.id=z.copy
  JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
- WHERE t.parent=? AND z.actor=? AND (?='*' OR p.host=?) ORDER BY z.rowid DESC LIMIT 1`, id, s.Name, s.Scope, s.Scope)
+ WHERE t.parent=?1 AND `+archiveVisible+` AND t.rowid=(SELECT max(rowid) FROM replica_restore_retries WHERE parent=?1)`, id, s.Name, s.Scope, c.archiveAccess(s))
 		if e != nil {
 			return nil, e
 		}
 		if len(next) > 0 {
 			out.NextRetry = next[0]
+		}
+		// A hidden successor must still consume the retry slot.
+		if len(next) == 0 {
+			linked, e := c.db.Query("SELECT 1 FROM replica_restore_retries WHERE parent=? LIMIT 1", id)
+			if e != nil {
+				return nil, e
+			}
+			if len(linked) > 0 {
+				return out, nil
+			}
 		}
 		out.RetryAvailable = len(next) == 0 || out.NextRetry["state"] == "canceled"
 		if out.RetryAvailable {

@@ -174,7 +174,7 @@ func (c *Console) enqueueArchive(s session, copyID, key string) (record, error) 
 		return nil, err
 	}
 	if err = c.db.Exec(`INSERT INTO replica_restores(id,copy,actor,revision,destination,binding,created,state,phase)
- VALUES(?,?,?,?,?,?,unixepoch(),'queued','等待副本队列及维护窗口')`, p.ID, p.Copy, s.Name, s.workRevision(), p.Destination, scopeBinding(p.binding, string(scope))); err != nil {
+ VALUES(?,?,?,?,?,?,unixepoch(),'queued','等待副本队列及维护窗口')`, p.ID, p.Copy, s.Name, s.archiveRevision(), p.Destination, scopeBinding(p.binding, string(scope))); err != nil {
 		return nil, err
 	}
 	if err = c.db.Exec("INSERT INTO replica_restore_details(run,scope) VALUES(?,?)", p.ID, string(scope)); err != nil {
@@ -230,14 +230,14 @@ func (c *Console) archiveHistory(s session, before, filter string) (any, error) 
 	case "partial":
 		clause = " AND z.state='partial'"
 	case "retry":
-		clause = " AND t.parent IS NOT NULL"
+		clause = " AND " + archiveParent + " IS NOT NULL"
 	default:
 		return nil, problem("无效的恢复记录筛选")
 	}
-	rows, err := c.records("seq id name origin pool destination created ended state phase restored warnings retryOf reviewState", `SELECT z.rowid,z.id,p.name,c.origin,r.target,z.destination,z.created,z.ended,z.state,z.phase,z.restored,z.warnings,t.parent,(SELECT state FROM restore_reviews WHERE run=z.id ORDER BY rowid DESC LIMIT 1)
+	rows, err := c.records("seq id name origin pool destination created ended state phase restored warnings retryOf reviewState", `SELECT z.rowid,z.id,p.name,c.origin,r.target,z.destination,z.created,z.ended,z.state,z.phase,z.restored,z.warnings,`+archiveParent+`,(SELECT state FROM restore_reviews WHERE run=z.id ORDER BY rowid DESC LIMIT 1)
  FROM replica_restores z JOIN copies c ON z.copy=c.id JOIN replicas r ON r.id=c.replica JOIN plans p ON r.job=p.id
  LEFT JOIN replica_restore_retries t ON t.run=z.id
- WHERE z.actor=? AND (?='*' OR p.host=?) AND z.rowid<?`+clause+` ORDER BY z.rowid DESC LIMIT 51`, s.Name, s.Scope, s.Scope, cursor)
+ WHERE `+archiveVisible+` AND z.rowid<?1`+clause+` ORDER BY z.rowid DESC LIMIT 51`, cursor, s.Name, s.Scope, c.archiveAccess(s))
 	for _, row := range rows {
 		if run := c.archiveRuns[row["id"]]; run != nil {
 			run.describe(row)
@@ -256,7 +256,7 @@ func (c *Console) cancelArchive(s session, id string) error {
 		return problem("无恢复权限")
 	}
 	rows, err := c.db.Query(`SELECT c.origin FROM replica_restores z JOIN copies c ON z.copy=c.id JOIN replicas r ON r.id=c.replica JOIN plans p ON r.job=p.id
- WHERE z.id=? AND z.actor=? AND z.state='queued' AND (?='*' OR p.host=?)`, id, s.Name, s.Scope, s.Scope)
+ WHERE z.id=?1 AND z.state='queued' AND `+archiveVisible, id, s.Name, s.Scope, c.archiveAccess(s))
 	if err != nil {
 		return err
 	}

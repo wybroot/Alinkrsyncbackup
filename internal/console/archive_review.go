@@ -20,7 +20,7 @@ func (c *Console) reviewSource(s session, id string) (archivePreview, error) {
 	var empty archivePreview
 	rows, err := c.db.Query(`SELECT z.copy,z.destination,d.scope,b.binding,z.binding FROM replica_restores z
  JOIN replica_restore_details d ON d.run=z.id LEFT JOIN restore_locations b ON b.run=z.id
- WHERE z.actor=? AND z.id=? AND z.state IN ('succeeded','partial')`, s.Name, id)
+ WHERE z.id=?1 AND z.state IN ('succeeded','partial') AND `+archiveOwner, id, s.Name, s.Scope, c.archiveAccess(s))
 	if err != nil {
 		return empty, err
 	}
@@ -56,7 +56,7 @@ func (c *Console) startReview(s session, id string) (record, error) {
 		return nil, problem("该恢复目录已有复查任务")
 	}
 	key := token()
-	if err = c.db.Exec(`INSERT INTO restore_reviews(id,run,revision,state,created,phase) VALUES(?,?,?,'queued',unixepoch(),'等待副本队列及维护窗口')`, key, id, s.workRevision()); err != nil {
+	if err = c.db.Exec(`INSERT INTO restore_reviews(id,run,revision,state,created,phase) VALUES(?,?,?,'queued',unixepoch(),'等待副本队列及维护窗口')`, key, id, s.archiveRevision()); err != nil {
 		return nil, err
 	}
 	return record{"id": key}, audit(c.db, s.Name, "提交隔离目录复查 "+key+" · "+id, p.Origin)
@@ -81,7 +81,7 @@ func (c *Console) reviewReport(s session, key string) (reviewReport, error) {
 	rows, err := c.records("id run copy origin pool destination state phase created ended body", `SELECT v.id,z.id,z.copy,c.origin,r.target,z.destination,v.state,v.phase,v.created,v.ended,v.body
  FROM restore_reviews v JOIN replica_restores z ON z.id=v.run JOIN copies c ON c.id=z.copy
  JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
- WHERE v.id=? AND z.actor=? AND (?='*' OR p.host=?)`, key, s.Name, s.Scope, s.Scope)
+ WHERE v.id=? AND `+archiveVisible, key, s.Name, s.Scope, c.archiveAccess(s))
 	if err != nil {
 		return out, err
 	}

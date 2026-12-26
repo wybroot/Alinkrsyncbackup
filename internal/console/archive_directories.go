@@ -25,7 +25,7 @@ const directoryQuery = repairChain + `, locations AS (
  JOIN copies c ON c.id=z.copy JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
  JOIN replica_restore_details d ON d.run=z.id
  LEFT JOIN restore_reviews v ON v.rowid=(SELECT rowid FROM restore_reviews WHERE run=z.id ORDER BY rowid DESC LIMIT 1)
- WHERE z.actor=?2 AND (?3='*' OR p.host=?3) AND z.state IN ('succeeded','partial')
+ WHERE ` + archiveVisible + ` AND z.state IN ('succeeded','partial')
 ) `
 
 const directoryFields = "seq id copy published pool destination ended files bytes review state phase reviewed status"
@@ -54,7 +54,7 @@ func (c *Console) repairDirectories(s session, key string, q url.Values) (direct
 	default:
 		return out, problem("请选择有效的目录复查状态")
 	}
-	rows, err := c.db.Query(directoryQuery+"SELECT status,count(*) FROM locations GROUP BY status", key, s.Name, s.Scope)
+	rows, err := c.db.Query(directoryQuery+"SELECT status,count(*) FROM locations GROUP BY status", key, s.Name, s.Scope, c.archiveAccess(s))
 	if err != nil {
 		return out, err
 	}
@@ -68,9 +68,9 @@ func (c *Console) repairDirectories(s session, key string, q url.Values) (direct
 		out.Counts["all"] += n
 	}
 	out.Counts["pending"] = out.Counts["unchecked"] + out.Counts["incomplete"]
-	out.Items, err = c.records(directoryFields, directoryQuery+`SELECT * FROM locations WHERE seq<?4
- AND (?5='all' OR status=?5 OR (?5='pending' AND status IN ('unchecked','incomplete')))
- ORDER BY seq DESC LIMIT ?6`, key, s.Name, s.Scope, before, out.Filter, strconv.Itoa(directoryLimit+1))
+	out.Items, err = c.records(directoryFields, directoryQuery+`SELECT * FROM locations WHERE seq<?5
+ AND (?6='all' OR status=?6 OR (?6='pending' AND status IN ('unchecked','incomplete')))
+ ORDER BY seq DESC LIMIT ?7`, key, s.Name, s.Scope, c.archiveAccess(s), before, out.Filter, strconv.Itoa(directoryLimit+1))
 	if err != nil {
 		return out, err
 	}
@@ -101,7 +101,7 @@ type directoryPreview struct {
 }
 
 func (c *Console) directorySelection(s session, key string, ids []string) ([]record, error) {
-	args := append([]string{key, s.Name, s.Scope}, ids...)
+	args := append([]string{key, s.Name, s.Scope, c.archiveAccess(s)}, ids...)
 	query := "SELECT * FROM locations WHERE id IN (?" + strings.Repeat(",?", len(ids)-1) + ") ORDER BY seq DESC"
 	rows, err := c.records(directoryFields, directoryQuery+query, args...)
 	if err != nil {

@@ -68,15 +68,17 @@ func (s session) workRevision() string {
 }
 
 func (c *Console) workSession(name, binding string) (session, error) {
-	rev, role, secondary := strings.Cut(binding, ":")
-	if rev == "" || secondary && role == "" {
+	rev, role, tagged := strings.Cut(binding, ":")
+	secondary := tagged && !strings.HasPrefix(role, ":")
+	role = strings.TrimPrefix(role, ":")
+	if rev == "" || tagged && role == "" {
 		return session{}, errArchiveChanged
 	}
 	rows, err := c.accountGrant(name, rev, role)
 	if err != nil {
 		return session{}, err
 	}
-	if len(rows) != 1 || secondary && rows[0][2] != "1" {
+	if len(rows) != 1 || secondary != (rows[0][2] == "1") {
 		return session{}, errArchiveChanged
 	}
 	return session{Name: name, Role: rows[0][0], Scope: rows[0][1], revision: rev, secondary: secondary}, nil

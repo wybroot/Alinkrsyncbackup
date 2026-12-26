@@ -116,7 +116,7 @@ func (c *Console) enqueueCheck(s session, copyID, key string) (record, error) {
 	}
 	id := token()
 	if err = c.db.Exec(`INSERT INTO archive_checks(id,copy,actor,revision,destination,binding,created,state,phase,items,total)
- VALUES(?,?,?,?,?,?,unixepoch(),'queued','等待副本队列及维护窗口',?,?)`, id, copyID, s.Name, s.workRevision(), p.Destination, scopeBinding(p.binding, string(raw)), string(raw), strconv.Itoa(len(p.Items))); err != nil {
+ VALUES(?,?,?,?,?,?,unixepoch(),'queued','等待副本队列及维护窗口',?,?)`, id, copyID, s.Name, s.archiveRevision(), p.Destination, scopeBinding(p.binding, string(raw)), string(raw), strconv.Itoa(len(p.Items))); err != nil {
 		return nil, err
 	}
 	if err = c.db.Exec("INSERT INTO archive_check_stats(run,logical,parts,planned,dirs,links) VALUES(?,?,?,?,?,?)", id, stamp(p.Bytes), stamp(p.Parts), stamp(p.ReadBytes), strconv.Itoa(p.Directories), strconv.Itoa(p.SkippedLinks)); err != nil {
@@ -135,7 +135,7 @@ func (c *Console) enqueueCheck(s session, copyID, key string) (record, error) {
 const checkFields = "seq id copy name origin pool destination created ended state phase total passed failed logicalBytes parts plannedBytes directories skippedLinks readParts readBytes retryOf warningSince copyState enabled"
 const checkColumns = `SELECT z.rowid,z.id,z.copy,p.name,c.origin,r.target,z.destination,z.created,z.ended,z.state,z.phase,z.total,z.passed,z.failed,b.logical,b.parts,b.planned,b.dirs,b.links,b.read_parts,b.read_bytes,t.parent,(SELECT opened FROM readback_warnings WHERE copy=c.id),c.state,r.enabled`
 const checkFrom = ` FROM archive_checks z LEFT JOIN archive_check_retries t ON t.run=z.id LEFT JOIN archive_check_stats b ON b.run=z.id JOIN copies c ON z.copy=c.id JOIN replicas r ON r.id=c.replica JOIN plans p ON r.job=p.id
- WHERE z.actor=? AND (?='*' OR p.host=?)`
+ WHERE ` + archiveVisible
 
 func (c *Console) checkHistory(s session, before string) (any, error) {
 	if s.Role != "admin" && s.Role != "restorer" {
@@ -145,7 +145,7 @@ func (c *Console) checkHistory(s session, before string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := c.records(checkFields, checkColumns+checkFrom+" AND z.rowid<? ORDER BY z.rowid DESC LIMIT 51", s.Name, s.Scope, s.Scope, cursor)
+	rows, err := c.records(checkFields, checkColumns+checkFrom+" AND z.rowid<?1 ORDER BY z.rowid DESC LIMIT 51", cursor, s.Name, s.Scope, c.archiveAccess(s))
 	next := ""
 	if len(rows) > 50 {
 		rows = rows[:50]
@@ -164,7 +164,7 @@ func (c *Console) checkReport(s session, id string) (archiveCheckReport, error) 
 	if s.Role != "admin" && s.Role != "restorer" {
 		return report, problem("无读回权限")
 	}
-	rows, err := c.records(checkFields+" items", checkColumns+",z.items"+checkFrom+" AND z.id=?", s.Name, s.Scope, s.Scope, id)
+	rows, err := c.records(checkFields+" items", checkColumns+",z.items"+checkFrom+" AND z.id=?1", id, s.Name, s.Scope, c.archiveAccess(s))
 	if err != nil {
 		return report, err
 	}
