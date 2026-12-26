@@ -21,9 +21,9 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// Only permit the host's read-only rrsync helper. No shell, forwarding, or
+// Only run explicitly permitted test helpers. No shell, forwarding, or
 // system SSH configuration is needed for this loopback test.
-func serveReadOnly(ctx context.Context, conn net.Conn, cfg *ssh.ServerConfig, dir string) {
+func serveSSHFixture(conn net.Conn, cfg *ssh.ServerConfig, command func(string, string) *exec.Cmd) {
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(30 * time.Second))
 	server, chans, requests, err := ssh.NewServerConn(conn, cfg)
@@ -44,14 +44,16 @@ func serveReadOnly(ctx context.Context, conn net.Conn, cfg *ssh.ServerConfig, di
 		defer stream.Close()
 		for req := range reqs {
 			var payload struct{ Command string }
-			if req.Type != "exec" || ssh.Unmarshal(req.Payload, &payload) != nil || !strings.HasPrefix(payload.Command, "rsync --server ") {
+			if ssh.Unmarshal(req.Payload, &payload) != nil {
+				req.Reply(false, nil)
+				continue
+			}
+			cmd := command(req.Type, payload.Command)
+			if cmd == nil {
 				req.Reply(false, nil)
 				continue
 			}
 			req.Reply(true, nil)
-			cmd := exec.CommandContext(ctx, "/usr/bin/rrsync", "-ro", dir)
-			cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "SSH_ORIGINAL_COMMAND=" + payload.Command}
-			cmd.Dir = dir
 			cmd.Stdout, cmd.Stderr = stream, stream.Stderr()
 			stdin, e := cmd.StdinPipe()
 			if e != nil {
@@ -80,51 +82,20 @@ func TestSSHReadOnlySource(t *testing.T) {
 	}
 	root := t.TempDir()
 	path := func(name string) string { return filepath.Join(root, name) }
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
-	defer cancel()
-	key := func() (ssh.Signer, []byte) {
-		_, k, err := ed25519.GenerateKey(rand.Reader)
-		must(t, err)
-		signer, err := ssh.NewSignerFromKey(k)
-		must(t, err)
-		block, err := ssh.MarshalPrivateKey(k, "loopback")
-		must(t, err)
-		return signer, pem.EncodeToMemory(block)
-	}
-	host, _ := key()
-	client, priv := key()
-	cfg := &ssh.ServerConfig{PublicKeyCallback: func(m ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
-		if m.User() == "reader" && bytes.Equal(k.Marshal(), client.PublicKey().Marshal()) {
-			return nil, nil
-		}
-		return nil, errors.New("unexpected identity")
-	}}
-	cfg.AddHostKey(host)
 	must(t, os.Mkdir(path("source"), 0700))
 	must(t, os.WriteFile(path("source/report"), []byte("sample"), 0600))
 	must(t, os.WriteFile(path("source/skip.tmp"), []byte("omit"), 0600))
-	must(t, os.WriteFile(path("client"), priv, 0600))
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
-	must(t, err)
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for {
-			conn, e := l.Accept()
-			if e != nil {
-				return
-			}
-			wg.Add(1)
-			go func() { defer wg.Done(); serveReadOnly(ctx, conn, cfg, path("source")) }()
+	ctx, src, trust, host, client := sshFixture(t, func(ctx context.Context, kind, value string) *exec.Cmd {
+		if kind != "exec" || !strings.HasPrefix(value, "rsync --server ") {
+			return nil
 		}
-	}()
-	defer func() { cancel(); l.Close(); wg.Wait() }()
-	src := Source{Host: "127.0.0.1", Port: l.Addr().(*net.TCPAddr).Port, User: "reader", Identity: path("client"), KnownHosts: path("known")}
-	trust := func(k ssh.Signer) {
-		line := fmt.Sprintf("[127.0.0.1]:%d %s", src.Port, ssh.MarshalAuthorizedKey(k.PublicKey()))
-		must(t, os.WriteFile(src.KnownHosts, []byte(line), 0600))
-	}
+		dir := path("source")
+		cmd := exec.CommandContext(ctx, "/usr/bin/rrsync", "-ro", dir)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "SSH_ORIGINAL_COMMAND=" + value}
+		cmd.Dir = dir
+		return cmd
+	})
+	var err error
 	must(t, Init(path("state"), path("pool")))
 	must(t, AddPrimary(path("state"), "cold", path("cold")))
 	s, err := Open(path("state"))
@@ -157,4 +128,55 @@ func TestSSHReadOnlySource(t *testing.T) {
 	if _, err = os.Stat(path("source/forbidden")); !os.IsNotExist(err) {
 		t.Fatal("unexpected write")
 	}
+}
+
+func sshFixture(t *testing.T, command func(context.Context, string, string) *exec.Cmd) (context.Context, Source, func(ssh.Signer), ssh.Signer, ssh.Signer) {
+	root := t.TempDir()
+	path := func(name string) string { return filepath.Join(root, name) }
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	key := func() (ssh.Signer, []byte) {
+		_, k, err := ed25519.GenerateKey(rand.Reader)
+		must(t, err)
+		signer, err := ssh.NewSignerFromKey(k)
+		must(t, err)
+		block, err := ssh.MarshalPrivateKey(k, "loopback")
+		must(t, err)
+		return signer, pem.EncodeToMemory(block)
+	}
+	host, _ := key()
+	client, priv := key()
+	cfg := &ssh.ServerConfig{PublicKeyCallback: func(m ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
+		if m.User() == "reader" && bytes.Equal(k.Marshal(), client.PublicKey().Marshal()) {
+			return nil, nil
+		}
+		return nil, errors.New("unexpected identity")
+	}}
+	cfg.AddHostKey(host)
+	must(t, os.WriteFile(path("client"), priv, 0600))
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	must(t, err)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			conn, e := l.Accept()
+			if e != nil {
+				return
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				serveSSHFixture(conn, cfg, func(kind, value string) *exec.Cmd { return command(ctx, kind, value) })
+			}()
+		}
+	}()
+	t.Cleanup(func() { cancel(); l.Close(); wg.Wait() })
+	src := Source{Host: "127.0.0.1", Port: l.Addr().(*net.TCPAddr).Port, User: "reader", Identity: path("client"), KnownHosts: path("known")}
+	trust := func(k ssh.Signer) {
+		line := fmt.Sprintf("[127.0.0.1]:%d %s", src.Port, ssh.MarshalAuthorizedKey(k.PublicKey()))
+		must(t, os.WriteFile(src.KnownHosts, []byte(line), 0600))
+	}
+	trust(host)
+	return ctx, src, trust, host, client
 }

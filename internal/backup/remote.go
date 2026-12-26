@@ -23,15 +23,16 @@ import (
 var s3Helper string
 
 var (
+	ErrSFTPHostKey   = errors.New("SFTP 主机密钥核对失败")
 	ErrS3Throttle    = errors.New("S3 请求受限，请降低并发或稍后重试")
 	ErrS3Denied      = errors.New("S3 拒绝访问，请检查凭证和桶授权")
 	ErrS3Unavailable = errors.New("S3 服务暂时不可用，请稍后重试")
 	ErrS3Transport   = errors.New("S3 客户端请求失败，请检查连接、证书及数据传输")
 )
 
-// S3Failure returns a fixed public message without vendor or transport details.
-func S3Failure(err error) error {
-	for _, kind := range []error{ErrS3Throttle, ErrS3Denied, ErrS3Unavailable, ErrS3Transport} {
+// RemoteFailure returns a fixed public message without vendor or transport details.
+func RemoteFailure(err error) error {
+	for _, kind := range []error{ErrSFTPHostKey, ErrS3Throttle, ErrS3Denied, ErrS3Unavailable, ErrS3Transport} {
 		if errors.Is(err, kind) {
 			return kind
 		}
@@ -76,7 +77,8 @@ func (t Target) remote(ctx context.Context) (objects, error) {
 		r.until = time.Now().Unix() + int64(t.ObjectLockDays)*86400
 	}
 	if t.Driver == "sftp" {
-		r.args = []string{"-q", "-F", "/dev/null", "-b", "-", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oIdentityAgent=none", "-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no", "-oGlobalKnownHostsFile=/dev/null", "-oUserKnownHostsFile=" + t.KnownHosts, "-oConnectTimeout=10", "-oClearAllForwardings=yes", "-P", strconv.Itoa(t.Port), "-i", t.Identity, t.User + "@" + t.Host}
+		// Preserve SSH errors in the bounded private buffer for classification.
+		r.args = []string{"-N", "-oLogLevel=ERROR", "-F", "/dev/null", "-b", "-", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oIdentityAgent=none", "-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no", "-oGlobalKnownHostsFile=/dev/null", "-oUserKnownHostsFile=" + t.KnownHosts, "-oConnectTimeout=10", "-oClearAllForwardings=yes", "-P", strconv.Itoa(t.Port), "-i", t.Identity, t.User + "@" + t.Host}
 	}
 	return r, nil
 }
@@ -196,8 +198,8 @@ func (r *remoteObjects) run(op, key string, data []byte, max int64) ([]byte, err
 		if (op == "get" || op == "get-locked") && (r.target.Driver == "s3" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 44 || r.target.Driver == "sftp" && strings.Contains(stderr.String(), "File \""+r.target.Root+"/"+key+"\" not found.")) {
 			return nil, os.ErrNotExist
 		}
-		if strings.Contains(stderr.String(), "Host key verification failed") {
-			return nil, errors.New("SFTP 主机密钥核对失败")
+		if r.target.Driver == "sftp" && strings.Contains(stderr.String(), "Host key verification failed") {
+			return nil, ErrSFTPHostKey
 		}
 		return nil, fmt.Errorf("%s %s 失败: %w", r.target.Driver, op, err)
 	}

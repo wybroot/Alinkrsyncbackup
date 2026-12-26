@@ -258,7 +258,7 @@ func checkID(o objects, id string) error {
 	}
 	data, err := o.get(marker, 64)
 	if err != nil || string(data) != id {
-		if failure := S3Failure(err); failure != nil {
+		if failure := RemoteFailure(err); failure != nil {
 			return failure
 		}
 		return errors.New("目标池标识不符或不可访问")
@@ -325,7 +325,7 @@ func (t Target) probe(ctx context.Context, init bool, primary, reserved string, 
 			}
 		}
 		if _, err := o.get(marker, 64); !errors.Is(err, os.ErrNotExist) {
-			if failure := S3Failure(err); failure != nil {
+			if failure := RemoteFailure(err); failure != nil {
 				return report, failure
 			}
 			return report, errors.New("目标已有标识或无法确认目标空闲")
@@ -340,7 +340,7 @@ func (t Target) probe(ctx context.Context, init bool, primary, reserved string, 
 	if t.ObjectLockMode != "" {
 		// An ordinary write/delete probe can leave retained test objects behind.
 		if _, err = o.(*remoteObjects).run("capabilities", "", nil, 0); err != nil {
-			if failure := S3Failure(err); failure != nil {
+			if failure := RemoteFailure(err); failure != nil {
 				return report, failure
 			}
 			return report, ErrObjectLock
@@ -360,13 +360,13 @@ func (t Target) probe(ctx context.Context, init bool, primary, reserved string, 
 			return report, fmt.Errorf("无法回收探测对象: %w", err)
 		}
 		if t.Driver == "s3" && !errors.Is(conflict, os.ErrExist) {
-			if failure := S3Failure(conflict); failure != nil {
+			if failure := RemoteFailure(conflict); failure != nil {
 				return report, failure
 			}
 			return report, errors.New("S3 未确认条件写入冲突")
 		}
 		if readErr != nil || string(data) != k {
-			if failure := S3Failure(readErr); failure != nil {
+			if failure := RemoteFailure(readErr); failure != nil {
 				return report, failure
 			}
 			return report, errors.New("探测读回失败")
