@@ -102,9 +102,26 @@ function downloadArchiveJSON(report,name){
  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
 }
 
+async function openCopyAlternatives(id,watch){
+ const prior=$("#detail").firstChild,startPage=page,csrf=data.me.CSRF;
+ const current=()=>dialog.open&&page===startPage&&data?.me.CSRF===csrf&&
+  (watch?runWatch===watch&&!watch.submitting:prior===$("#detail").firstChild);
+ let list;
+ try{list=await api("archive-points/"+encodeURIComponent(id)+"/alternatives")}
+ catch(err){if(current())throw err;return}
+ if(!current())return;
+ runWatch=null;
+ stopArchiveView();
+ archiveView={csrf,entryPage:page,seq:0,q:"",alternatives:{list,paths:[]}};
+ $("dialog h2").textContent="异地副本恢复与读回";
+ $("#detail").innerHTML=alternativeHTML(archiveView.alternatives);
+ $("#dialogError").textContent="";
+ dialog.scrollTop=0;
+}
+
 async function archiveCommand(op,id=""){
  if(!["admin","restorer"].includes(data?.me.Role))return;
- if(page!=="versions"&&archiveView?.incidentPage!==page)return;
+ if(page!=="versions"&&archiveView?.entryPage!==page)return;
  const opening=op==="archive-open"||op==="archive-records"||op==="archive-check-records";
  if(opening){
   stopArchiveView();
@@ -128,7 +145,7 @@ async function archiveCommand(op,id=""){
  }
  clearTimeout(v.timer);
  const seq=++v.seq;
- const current=()=>archiveView===v&&seq===v.seq&&v.csrf===data?.me.CSRF&&(page==="versions"||page===v.incidentPage);
+ const current=()=>archiveView===v&&seq===v.seq&&v.csrf===data?.me.CSRF&&(page==="versions"||page===v.entryPage);
  const valid=()=>current()&&Boolean(dialog.open)!==opening;
  $("#dialogError").textContent="";
  let html,watch=false;

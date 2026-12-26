@@ -1336,3 +1336,13 @@ test("copy retry distinguishes a failed upload from a failed recheck",()=>{
  run('item.state="succeeded"');
  assert.equal(run("copyDetailActions(item)"),"");
 });
+
+test("only administrators with an isolated destination can look up another pool after a recheck fails",()=>{
+ const {run}=consoleUI();
+ run('globalThis.failed={state:"failed",id:"7",checked:"123",enabled:"1"}');
+ const available=()=>run('copyDetailActions(failed).includes("copy-alternatives")');
+ assert.ok(!available());
+ run('data.destinations=[{type:"隔离目录"}]');assert.ok(available());
+ run('data.me.Role="operator"');assert.ok(!available());
+ run('data.me.Role="admin";failed.checked="0"');assert.ok(!available());
+});

@@ -99,14 +99,7 @@ async function incidentCommand(op,id){
  if(op==="incident-alternatives"){
   if(!dialog.open||data?.me.Role!=="admin")return;
   if($("#incidentNote")?.elements.Reason?.value?.trim()&&!confirm("切换将丢弃未保存的备注，继续吗？"))return;
-  const prior=$("#detail").firstChild,startPage=page,csrf=data.me.CSRF;
-  const list=await api("archive-points/"+encodeURIComponent(id)+"/alternatives");
-  if(!dialog.open||prior!==$("#detail").firstChild||page!==startPage||data?.me.CSRF!==csrf)return;
-  stopArchiveView();
-  archiveView={csrf,incidentPage:page,seq:0,q:"",alternatives:{list,paths:[]}};
-  $("#detail").innerHTML=alternativeHTML(archiveView.alternatives);
-  $("#dialogError").textContent="";
-  dialog.scrollTop=0;
+  await openCopyAlternatives(id);
   return;
  }
  if(op==="incident-recheck"||op==="incident-reload"){

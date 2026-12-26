@@ -154,6 +154,43 @@ async function main() {
     assert.ok(!fs.existsSync(path.join(tree, "000.tmp")));
     const action = (op, parent = page) => parent.locator('[data-do="' + op + '"]');
     const row = text => page.locator("#detail tbody tr").filter({ hasText: text });
+    // Corrupt one published part and make sure another pool stays available.
+    const archivePools=async()=> (await request("archive-points")).Items.map(item=>item.pool).sort();
+    const vaultCopy=(await request("dashboard")).copies.find(c=>c.target==="vault");
+    const part=path.join(file("vault"),fs.readdirSync(file("vault")).find(name=>name.endsWith(".bin")));
+    const savedPart=fs.readFileSync(part);
+    const damaged=Buffer.from(savedPart);
+    damaged[0]^=1;
+    fs.writeFileSync(part,damaged);
+    await page.locator('[data-do="recheck"][data-id="'+vaultCopy.id+'"]').click();
+    const copyState=async()=>request("copies/"+vaultCopy.id);
+    await waitUntil(async()=>(await copyState()).copy.state==="failed","damaged replica check");
+    assert.deepEqual(await archivePools(),["mirror"]);
+    assert.deepEqual(fs.readFileSync(part),damaged);
+    await page.locator('[data-do="copy-detail"][data-id="'+vaultCopy.id+'"]').click();
+    await action("copy-retry").waitFor();
+    assert.equal(await action("copy-retry").textContent(),"重试复核");
+    assert.match(await page.locator("#detail").textContent(),/分卷 1/);
+    const failedRisk=async()=> (await request("dashboard?health=1")).health.Risks.filter(r=>
+      r.area==="replica"&&r.message.includes("复制或复核失败")).map(r=>r.location);
+    assert.deepEqual(await failedRisk(),["vault"]);
+    await action("copy-alternatives").click();
+    await action("archive-alt-check",row("mirror")).click();
+    await row("签名清单通过").waitFor();
+    assert.equal(await row("vault").count(),0);
+    assert.deepEqual(await failedRisk(),["vault"]);
+    await page.keyboard.press("Escape");
+    await page.locator('[data-do="copy-detail"][data-id="'+vaultCopy.id+'"]').click();
+    await action("copy-retry").waitFor();
+    fs.writeFileSync(part,savedPart);
+    await action("copy-retry").click();
+    await waitUntil(async()=>(await copyState()).copy.state==="succeeded","replica recheck after repair");
+    await page.locator("#detail > p").filter({hasText:/^副本复核通过$/}).waitFor();
+    await page.locator("#detail tbody tr").first().getByText("副本复核通过",{exact:true}).waitFor();
+    assert.deepEqual(await archivePools(),["mirror","vault"]);
+    assert.deepEqual(await failedRisk(),[]);
+    assert.deepEqual((await copyState()).attempts.map(item=>item.state),["succeeded","failed","succeeded"]);
+    await page.keyboard.press("Escape");
     await page.locator('nav [data-id="versions"]').click();
     await action("archive-open").click();
     await action("archive-files", row("vault")).click();
@@ -607,13 +644,17 @@ async function main() {
     await team.locator("#login [name=Password]").fill(teamPassword);
     await team.locator("#login [name=Role]").selectOption("operator");
     await team.locator("#login button").click();
+    await team.locator("#app").waitFor().catch(async error=>{
+      console.error("运维登录失败",await team.locator("#error,#sync,#account").allTextContents(),await team.evaluate(()=>({hidden:document.querySelector("#app").hidden,role:data?.me?.Role})));
+      throw error;
+    });
     await team.locator('nav [data-id="jobs"]').click();
     await team.locator('#body [data-do="run"]').first().waitFor();
     assert.equal(await team.locator('#actions [data-do="job"]').count(),0);
     assert.equal(await team.evaluate(()=>data.me.Scope),opGrant);
     await team.close();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, failedVersionLink:true, manualRerun:true, stageTimeline:true, copyDetail:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json","zip"], auditCanceled:true, hostGrouping: true, grantRevoked: true, lostGrantResponse:true, operatorJob:true, restrictedPrimary:true, staleLoginResponse:true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
+    console.log(JSON.stringify({ chromium: browser.version(), primary: "cold", primaryChecked:true, capacityTrends:true, primaryDiff:true, deletedPreview:true, runMetrics:true, failedVersionLink:true, copyAlternatives:true, replicaQuarantine:true, replicaRecheck:true, manualRerun:true, stageTimeline:true, copyDetail:true, runDetail:true, detailReconnect:true, exclusionChecked: true, auditExports: ["csv","json","zip"], auditCanceled:true, hostGrouping: true, grantRevoked: true, lostGrantResponse:true, operatorJob:true, restrictedPrimary:true, staleLoginResponse:true, original: "failed", samePoolRetry: prior.Run.state, retryLinks: 2, filtersChecked: true, retry: report.Run.state,
       source: report.Run.pool, offlineDetected: true, manifestChecked: true, verifiedFiles: report.Result.VerifiedFiles,
       exportedIssues: exported.Stored, crossPageFiles: 2, bulkRepairFiles: series.length, bulkRecheck: "succeeded", directoryReviews: dirs.Counts, fileLocations: trace.Items.length, fileCheck: trace.Items[0].check, nextBatchFiles: 3, pending: complete.Pending,
       reviewDifferences: review.Result.Differences, selectedRepair: repaired.state, originalPreserved: true,

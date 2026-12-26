@@ -425,7 +425,9 @@ function copyDetailActions(c){
  const message=verify?"复核失败。该副本已暂停用于恢复，请核对存储连接及已发布分卷的完整性。":"此副本尚未通过读回校验。请检查目标连接和可用空间，重试将继续使用同一主版本。";
  const action=c.enabled==="0"?"复制任务已暂停，请先恢复任务。":
   ["admin","operator"].includes(data.me.Role)?button("copy-retry",verify?"重试复核":"重试原版本",c.id):"";
- return '<p class="hint">'+message+action+'</p>';
+ const alternatives=verify&&data.me.Role==="admin"&&data.destinations?.some(d=>d.type==="隔离目录")?
+  button("copy-alternatives","查找同版本副本",c.id):"";
+ return '<p class="hint">'+message+action+alternatives+'</p>';
 }
 function copyDetailHTML({copy:c,attempts}){
  const state=c.warningSince&&c.state==="succeeded"?"":badge(c.state);
@@ -745,6 +747,12 @@ document.addEventListener("click",async e=>{
    await api("versions/"+id+"/"+op,"POST",{});
    await refresh();toast(op==="verify"?"已申请读回校验":"已更新保护状态");return;
   }
+  if(op==="copy-alternatives"){
+   const watch=runWatch;
+   if(!watch?.copy||watch.id!==id||watch.submitting||data.me.Role!=="admin")return;
+   await openCopyAlternatives(id,watch);
+   return;
+  }
   if(op==="run-again"||op==="copy-retry"){
    const watch=runWatch,copy=op==="copy-retry";
    if(!watch||watch.submitting)return;
@@ -789,7 +797,7 @@ document.addEventListener("click",async e=>{
   toast(result.message||(op==="run"?"已提交，重复触发将合并":"已请求取消"));
   await refresh();
  }catch(err){
-  if(dialog.open&&(op.startsWith("archive-")||op.startsWith("incident-")||op.startsWith("task-")||op.startsWith("backfill-")))$("#dialogError").textContent=err.message;
+  if(dialog.open&&(op==="copy-alternatives"||op.startsWith("archive-")||op.startsWith("incident-")||op.startsWith("task-")||op.startsWith("backfill-")))$("#dialogError").textContent=err.message;
   else toast(err.message);
  }finally{btn.disabled=["run-again","copy-retry"].includes(op)&&Boolean(runWatch?.submitting)}
 });
