@@ -110,9 +110,18 @@ func TestDailyRestoreSuspendsWebOperations(t *testing.T) {
 	must(t, err)
 	f.c.store.Close()
 	dest := filepath.Join(t.TempDir(), "new")
+	preview, err := backup.RecoverNode(t.Context(), dest, "", archive, key, "", true)
+	must(t, err)
+	want := backup.RecoveryImpact{BackupSchedules: 1, BackupRuns: 1, ReplicaSchedules: 1, ReplicaCleanups: 2, ArchiveChecks: 1, ReplicaRestores: 1, RestoreReviews: 1, Deliveries: 1, Notices: 1, ConnectionSchedules: 2, Accounts: 1}
+	if preview.Impact != want {
+		t.Fatalf("preview %+v want %+v", preview.Impact, want)
+	}
+	if _, e := os.Stat(dest); !os.IsNotExist(e) {
+		t.Fatal("preview installed node")
+	}
 	report, err := backup.Recover(t.Context(), dest, "", archive, key)
 	must(t, err)
-	if report.Added != 1 {
+	if report.Added != 1 || report.Impact != preview.Impact {
 		t.Fatal(report)
 	}
 	db, err := catalog.Open(filepath.Join(dest, "catalog.db"), false)

@@ -131,7 +131,7 @@ S3 副本需在服务端为 `/usr/bin/python3` 安装 boto3。复制时会从目
   -primary-root cold=/mnt/cold
 ```
 
-核对已验证版本数和隔离记录。确认无误后移除 `-check` 再运行，创建只读恢复实例。映射只改变路径，所有主池仍须通过原仓库和池标识检查。使用加密控制备份时，将 `-trust` 及其参数替换为 `-from /media/offline/control.alink -control-key /media/keys/control.key`。
+预检和正式重建都返回 `Impact`。其中 `BackupSchedules` 和 `BackupRuns` 分别统计将暂停的计划与取消的运行，`ReplicaCleanups` 统计待停止的副本清理申请，`ConnectionSchedules` 合计全局和独立分组的自动连接巡检计划，`Accounts` 统计将停用的账号。各项按控制备份保存时的状态计数。请同时核对 `Verified` 中的已验证版本数和 `Quarantined` 中的隔离记录。确认无误后移除 `-check` 再运行，创建只读恢复实例。映射只改变路径，所有主池仍须通过原仓库和池标识检查。使用加密控制备份时，将 `-trust` 及其参数替换为 `-from /media/offline/control.alink -control-key /media/keys/control.key`。
 
 ## 管理来源主机
 

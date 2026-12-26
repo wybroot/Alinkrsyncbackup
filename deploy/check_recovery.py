@@ -68,6 +68,8 @@ with tempfile.TemporaryDirectory(prefix="alink-recovery-") as tmp:
     report = run(*recover, "-check", "-signing-key", signing)
     require(report["State"] == "checked" and report["Verified"] == 2 and report["Added"] == 1
             and report["SigningKeyMatched"] and not new.exists(), "unexpected preview")
+    impact = report["Impact"]
+    require("ReplicaCleanups" in impact and not any(impact.values()), "unexpected pending work")
     readonly = root / "readonly"
     run("recover", "-state", readonly, "-pool", pool, "-trust", trusted, *mapping)
     require(not (readonly / "signing.key").exists(), "unexpected key installation")
@@ -77,6 +79,7 @@ with tempfile.TemporaryDirectory(prefix="alink-recovery-") as tmp:
     require((root / "moved" / "合同").read_text() == "latest", "remapped pool restore failed")
     report = run(*recover, "-signing-key", signing)
     require(report["State"] == "recovered" and not report["Quarantined"], "rebuild failed")
+    require(report["Impact"] == impact, "recovery impact differs from preview")
     run(*recover, reject=True)
     (source / "合同").write_text("after takeover")
     latest = run("backup", "-state", new, *backup)

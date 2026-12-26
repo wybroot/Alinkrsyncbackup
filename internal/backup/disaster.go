@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -133,7 +134,14 @@ func readCopy(file, keyPath string) (controlCopy, error) {
 	return c, nil
 }
 
+type RecoveryImpact struct {
+	BackupSchedules, BackupRuns, ReplicaSchedules, ReplicaCleanups int
+	ArchiveChecks, ReplicaRestores, RestoreReviews, Deliveries     int
+	Notices, ConnectionSchedules, Accounts                         int
+}
+
 type Recovery struct {
+	Impact                    RecoveryImpact
 	Verified, Added, Excluded int
 	Quarantined               []string
 	Repo, State               string
@@ -278,7 +286,7 @@ func RecoverWithPrimaries(ctx context.Context, dest, pool, file, keyPath, signin
 // A recovered control backup may predate a cancellation on the old node.
 // Invalidate outstanding work before the new console can start workers.
 // Older control backups may not contain some of these tables.
-func (s *Store) interruptRecoveredWork() error {
+func (s *Store) interruptRecoveredWork(impact *RecoveryImpact) error {
 	rows, err := s.db.Query("SELECT name FROM sqlite_master WHERE type='table'")
 	if err != nil {
 		return err
@@ -286,6 +294,38 @@ func (s *Store) interruptRecoveredWork() error {
 	tables := map[string]bool{}
 	for _, row := range rows {
 		tables[row[0]] = true
+	}
+	// Count the original checkpoint before triggers or state changes can
+	// alter it. Both -check and installation use this same transaction.
+	for _, item := range []struct {
+		table, condition string
+		count            *int
+	}{
+		{"plans", "due>0", &impact.BackupSchedules},
+		{"queue", "state IN ('queued','running','canceling')", &impact.BackupRuns},
+		{"replicas", "enabled=1", &impact.ReplicaSchedules},
+		{"replica_cleanup", "state IN ('waiting','deleting')", &impact.ReplicaCleanups},
+		{"archive_checks", "state IN ('queued','running','canceling')", &impact.ArchiveChecks},
+		{"replica_restores", "state IN ('queued','running','canceling')", &impact.ReplicaRestores},
+		{"restore_reviews", "state IN ('queued','running','canceling')", &impact.RestoreReviews},
+		{"deliveries", "state IN ('previewing','preview','running','downloading','reverting')", &impact.Deliveries},
+		{"outbox", "state IN ('queued','sending','failed')", &impact.Notices},
+		{"diagnostic_policy", "json_extract(body,'$.ConnectionMinutes')>0", &impact.ConnectionSchedules},
+		{"diagnostic_groups", "minutes>0", &impact.ConnectionSchedules},
+		{"accounts", "role!='disabled'", &impact.Accounts},
+	} {
+		if !tables[item.table] {
+			continue
+		}
+		counts, e := s.db.Query("SELECT count(*) FROM " + item.table + " WHERE " + item.condition)
+		if e != nil {
+			return e
+		}
+		n, e := strconv.Atoi(counts[0][0])
+		if e != nil {
+			return e
+		}
+		*item.count += n
 	}
 	for _, table := range []string{"archive_checks", "replica_restores", "restore_reviews", "inspections"} {
 		if tables[table] {
@@ -400,7 +440,7 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 	}
 	sort.Slice(versions, func(i, j int) bool { return versions[i].Started < versions[j].Started })
 	return s.db.Transaction(func() error {
-		if err := s.interruptRecoveredWork(); err != nil {
+		if err := s.interruptRecoveredWork(&report.Impact); err != nil {
 			return err
 		}
 		outbox, err := s.db.Query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notice_routes'")
