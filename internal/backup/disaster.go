@@ -295,6 +295,8 @@ func (s *Store) interruptRecoveredWork() error {
 		}
 	}
 	for _, item := range []struct{ table, sql string }{
+		{"diagnostic_policy", `UPDATE diagnostic_policy SET due=0,revision=lower(hex(randomblob(16))),body=json_set(body,'$.ConnectionMinutes',0)`},
+		{"diagnostic_groups", `UPDATE diagnostic_groups SET minutes=0,due=0,revision=lower(hex(randomblob(16))) WHERE minutes>0`},
 		{"deliveries", `UPDATE deliveries SET state='interrupted',phase='控制库重建，请核对恢复目标' WHERE state IN ('previewing','preview','running','downloading','reverting')`},
 		{"copy_attempts", `UPDATE copy_attempts SET state='interrupted',result='控制库重建，原执行结果未知' WHERE state='running'`},
 		{"notice_attempts", `UPDATE notice_attempts SET state='interrupted',detail='控制库重建，渠道接收结果未知' WHERE state='sending'`},

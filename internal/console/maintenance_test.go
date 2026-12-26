@@ -78,6 +78,9 @@ func TestDailyRestoreSuspendsWebOperations(t *testing.T) {
 		must(t, f.c.db.Exec("INSERT INTO replica_cleanup(copy,ticket,state,due,manifest) SELECT id,origin,origin,unixepoch()-1,'old' FROM copies WHERE origin=?", state))
 	}
 	for _, q := range []string{
+		`INSERT INTO diagnostic_policy VALUES(1,'old','{"LocalMinutes":35,"ConnectionMinutes":20,"Failures":2,"KeepDays":7}',1)`,
+		`INSERT INTO diagnostic_groups VALUES('week','old','工作日',30,1,0,0)`,
+		`INSERT INTO diagnostic_members VALUES('host-web','week')`,
 		`INSERT INTO archive_checks(id,copy,actor,revision,destination,binding,created,state,phase,items,total) SELECT 'pending',id,'boss','old','dest','binding',1,'queued','','[]',1 FROM copies WHERE origin='waiting'`,
 		`INSERT INTO replica_restores(id,copy,actor,revision,destination,binding,created,state,phase) SELECT 'restore',id,'boss','old','dest','binding',1,'queued','' FROM copies WHERE origin='waiting'`,
 		`INSERT INTO restore_reviews(id,run,revision,state,created,phase) VALUES('review','restore','old','canceling',1,'')`,
@@ -128,6 +131,22 @@ func TestDailyRestoreSuspendsWebOperations(t *testing.T) {
 		if len(rows) != 1 || rows[0][0] != "interrupted" {
 			t.Fatal(table, rows)
 		}
+	}
+	recovered := &Console{db: db}
+	schedule, e := recovered.diagnosticPlan()
+	must(t, e)
+	if schedule.Policy != (diagnosticPolicy{LocalMinutes: 35, Failures: 2, KeepDays: 7}) || schedule.NextConnections != 0 || schedule.Token == "old" {
+		t.Fatal(schedule)
+	}
+	groups, e := recovered.diagnosticGroups()
+	must(t, e)
+	if len(groups) != 1 || groups[0].Minutes != 0 || groups[0].Due != 0 || groups[0].Token == "old" || len(groups[0].Members) != 1 {
+		t.Fatal(groups)
+	}
+	slots, e := recovered.reserveDiagnostics(schedule, now()+86400)
+	must(t, e)
+	if len(slots) > 0 {
+		t.Fatal(slots)
 	}
 	_, err = loadSources(filepath.Join(dest, "sources.json"))
 	must(t, err)
