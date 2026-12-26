@@ -145,7 +145,19 @@ type RecoveryIssue struct {
 	ID, Primary, Reason string
 }
 
+type RecoveryPool struct {
+	Verified, Added, Excluded, Quarantined int
+}
+
+func recoveryPoolName(name string) string {
+	if name == "" {
+		return "default"
+	}
+	return name
+}
+
 type Recovery struct {
+	Pools                     map[string]*RecoveryPool
 	Issues                    []RecoveryIssue `json:",omitempty"`
 	Impact                    RecoveryImpact
 	Verified, Added, Excluded int
@@ -367,7 +379,9 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 	var entries []os.DirEntry
 	found := map[string]bool{}
 	gone := map[string]bool{}
+	report.Pools = make(map[string]*RecoveryPool)
 	for _, name := range append([]string{""}, s.PrimaryNames()...) {
+		report.Pools[recoveryPoolName(name)] = &RecoveryPool{}
 		root := s.root(name)
 		list, err := os.ReadDir(filepath.Join(root, "snapshots"))
 		if err != nil {
@@ -426,6 +440,9 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 		gone[row[0]] = true
 	}
 	report.Excluded = len(gone)
+	for id := range gone {
+		report.Pools[recoveryPoolName(s.location(id))].Excluded++
+	}
 	reasons := map[string]string{}
 	var versions []Version
 	for _, entry := range entries {
@@ -573,11 +590,13 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 					}
 				}
 				report.Added++
+				report.Pools[recoveryPoolName(s.location(v.ID))].Added++
 			}
 			if err := s.db.Exec("UPDATE protection SET checked=unixepoch(),locked=1 WHERE id=?", v.ID); err != nil {
 				return err
 			}
 			report.Verified++
+			report.Pools[recoveryPoolName(s.location(v.ID))].Verified++
 		}
 		for id := range existing {
 			if reasons[id] == "" {
@@ -589,10 +608,8 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 		}
 		sort.Strings(report.Quarantined)
 		for _, id := range report.Quarantined {
-			primary := s.location(id)
-			if primary == "" {
-				primary = "default"
-			}
+			primary := recoveryPoolName(s.location(id))
+			report.Pools[primary].Quarantined++
 			report.Issues = append(report.Issues, RecoveryIssue{ID: id, Primary: primary, Reason: reasons[id]})
 		}
 		return s.db.Exec("INSERT INTO audit(action,version,result) VALUES('rebuild',?,'verified')", s.Repo)

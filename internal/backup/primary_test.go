@@ -91,7 +91,7 @@ func TestPrimarySwitch(t *testing.T) {
 	s.Close()
 	report, e := Recover(ctx, path("recovered"), "", filepath.Join(state, "config.json"), "")
 	must(t, e)
-	if report.Verified != 2 || report.Excluded != 1 {
+	if report.Verified != 2 || report.Excluded != 1 || report.Pools["cold"].Excluded != 1 || report.Pools["default"].Verified != 1 || report.Pools["cold"].Verified != 1 {
 		t.Fatal(report)
 	}
 	s, e = Open(path("recovered"))
