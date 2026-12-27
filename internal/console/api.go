@@ -14,6 +14,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -589,20 +590,27 @@ func (c *Console) change(s session, pattern, id, req string, in action) (any, fu
 			if in.Target != "" {
 				return deny("请通过副本管理修改复制计划")
 			}
-			rows, e := c.db.Query("SELECT host FROM plans WHERE id=?", id)
+			rows, e := c.db.Query("SELECT host,cron,zone,due FROM plans WHERE id=?", id)
 			if e != nil {
 				return nil, nil, e
 			}
 			if len(rows) == 0 || !s.allowsJob(rows[0][0], id) || in.Host != rows[0][0] {
 				return deny("无权操作或任务来源已变化")
 			}
-			if !in.Enabled {
-				next = 0
-			}
-			err = c.db.Exec("UPDATE plans SET name=?,cron=?,zone=?,due=? WHERE id=?", in.Name, in.Cron, in.Zone, stamp(next), id)
-			actionName = "修改计划 " + in.Cron + " " + in.Zone
-			if !in.Enabled {
-				actionName = "停用计划"
+			// Saving a name between a due time and the next scheduler tick
+			// must not consume the slot or reset the missed-start deadline.
+			old := rows[0]
+			if in.Enabled == (old[3] != "0") && in.Zone == old[2] &&
+				slices.Equal(strings.Fields(in.Cron), strings.Fields(old[1])) {
+				err = c.db.Exec("UPDATE plans SET name=? WHERE id=?", in.Name, id)
+				actionName = "保存任务名称"
+			} else {
+				actionName = "修改计划 " + in.Cron + " " + in.Zone
+				if !in.Enabled {
+					next = 0
+					actionName = "停用计划"
+				}
+				err = c.db.Exec("UPDATE plans SET name=?,cron=?,zone=?,due=? WHERE id=?", in.Name, in.Cron, in.Zone, stamp(next), id)
 			}
 		}
 	case "POST /api/v1/jobs/{id}/runs":
