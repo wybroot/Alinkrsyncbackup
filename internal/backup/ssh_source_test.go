@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -192,4 +193,34 @@ func sshFixture(t *testing.T, command func(context.Context, string, string) *exe
 	}
 	trust(host)
 	return ctx, src, trust, host, client
+}
+
+func TestSSHTransportPolicy(t *testing.T) {
+	s, _ := setup(t)
+	src := Source{Host: "127.0.0.1", Port: 2255, User: "reader", Identity: filepath.Join(t.TempDir(), "client"), KnownHosts: filepath.Join(t.TempDir(), "known")}
+	for _, path := range []string{src.Identity, src.KnownHosts} {
+		must(t, os.WriteFile(path, []byte("fixture"), 0600))
+	}
+	_, flags, err := s.source(src)
+	must(t, err)
+	target := Target{Driver: "sftp", Root: "/archive", Host: src.Host, Port: src.Port, User: src.User, Identity: src.Identity, KnownHosts: src.KnownHosts}
+	remote, err := target.remote(t.Context())
+	must(t, err)
+	defer remote.close()
+	for name, args := range map[string][]string{
+		"rsync":   strings.Fields(flags[len(flags)-1]),
+		"restore": sshCommand(src.User, src.Port, src.Identity, src.KnownHosts),
+		"sftp":    remote.(*remoteObjects).args,
+	} {
+		for _, want := range []string{
+			"-oConnectTimeout=10", "-oServerAliveInterval=15", "-oServerAliveCountMax=3",
+			"-oStrictHostKeyChecking=yes", "-oUserKnownHostsFile=" + src.KnownHosts, "-oGlobalKnownHostsFile=/dev/null",
+			"-oIdentitiesOnly=yes", "-oIdentityAgent=none", "-oBatchMode=yes", "-oClearAllForwardings=yes",
+			"-oUpdateHostKeys=no", "-i", src.Identity, "-F", "/dev/null",
+		} {
+			if !slices.Contains(args, want) {
+				t.Errorf("%s missing %s", name, want)
+			}
+		}
+	}
 }

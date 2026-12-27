@@ -29,6 +29,22 @@ type Source struct {
 var sshName = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
 var sshFile = regexp.MustCompile("^/[a-zA-Z0-9_./-]+$")
 
+// Keep a silent but responsive peer connected while detecting a lost host
+// even after the payload has been sent and only the receipt is outstanding.
+func sshOptions(identity, knownHosts string) []string {
+	return []string{
+		"-F", "/dev/null", "-i", identity,
+		"-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oIdentityAgent=none",
+		"-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no", "-oGlobalKnownHostsFile=/dev/null",
+		"-oUserKnownHostsFile=" + knownHosts, "-oClearAllForwardings=yes",
+		"-oConnectTimeout=10", "-oServerAliveInterval=15", "-oServerAliveCountMax=3",
+	}
+}
+
+func sshCommand(user string, port int, identity, knownHosts string) []string {
+	return append(sshOptions(identity, knownHosts), "-p", strconv.Itoa(port), "-l", user)
+}
+
 func (s *Store) source(src Source) (string, []string, error) {
 	if err := src.ValidateVM(); err != nil {
 		return "", nil, err
@@ -91,10 +107,8 @@ func (s *Store) source(src Source) (string, []string, error) {
 			return "", nil, errors.New("无效 SSH 文件")
 		}
 	}
-	shell := strings.Join([]string{"/usr/bin/ssh", "-F", "/dev/null", "-p", strconv.Itoa(src.Port),
-		"-l", src.User, "-i", src.Identity, "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oIdentityAgent=none",
-		"-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no", "-oGlobalKnownHostsFile=/dev/null",
-		"-oUserKnownHostsFile=" + src.KnownHosts, "-oConnectTimeout=10", "-oClearAllForwardings=yes"}, " ")
+	args := append([]string{"/usr/bin/ssh"}, sshCommand(src.User, src.Port, src.Identity, src.KnownHosts)...)
+	shell := strings.Join(args, " ")
 	return src.Host + ":./", []string{"--fake-super", "-e", shell}, nil
 }
 

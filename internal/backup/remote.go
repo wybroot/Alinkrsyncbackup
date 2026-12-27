@@ -79,7 +79,7 @@ func (t Target) remote(ctx context.Context) (objects, error) {
 	}
 	if t.Driver == "sftp" {
 		// Preserve SSH errors in the bounded private buffer for classification.
-		r.args = []string{"-N", "-oLogLevel=ERROR", "-F", "/dev/null", "-b", "-", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oIdentityAgent=none", "-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no", "-oGlobalKnownHostsFile=/dev/null", "-oUserKnownHostsFile=" + t.KnownHosts, "-oConnectTimeout=10", "-oClearAllForwardings=yes", "-P", strconv.Itoa(t.Port), "-i", t.Identity, t.User + "@" + t.Host}
+		r.args = append(sshOptions(t.Identity, t.KnownHosts), "-N", "-oLogLevel=ERROR", "-b", "-", "-P", strconv.Itoa(t.Port), t.User+"@"+t.Host)
 	}
 	return r, nil
 }

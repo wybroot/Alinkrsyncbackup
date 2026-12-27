@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -196,7 +195,8 @@ func (s *Store) DeliverAuthorized(ctx context.Context, d Destination, q Delivery
 		p := AgentPolicy{Name: q.Target, Root: d.Root, Work: d.Work, Replace: len(d.Replace) > 0, Owners: d.Owners}
 		report, err = receive(ctx, p, s.Public, rd)
 	} else {
-		cmd := exec.CommandContext(ctx, "/usr/bin/ssh", "-T", "-F", "/dev/null", "-p", strconv.Itoa(d.Port), "-l", d.User, "-i", d.Identity, "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oIdentityAgent=none", "-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no", "-oGlobalKnownHostsFile=/dev/null", "-oUserKnownHostsFile="+d.KnownHosts, "-oConnectTimeout=10", "-oClearAllForwardings=yes", d.Host, "alink-restore-v1")
+		args := sshCommand(d.User, d.Port, d.Identity, d.KnownHosts)
+		cmd := exec.CommandContext(ctx, "/usr/bin/ssh", append(args, "-T", d.Host, "alink-restore-v1")...)
 		cmd.Stdin = rd
 		var buf agentResponse
 		cmd.Stdout = &buf
