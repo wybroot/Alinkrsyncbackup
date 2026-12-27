@@ -11,7 +11,8 @@ import (
 )
 
 // Only use a private, bounded test mount. Never fill a developer's TMPDIR.
-func TestFullVolume(t *testing.T) {
+func emptyVolume(t *testing.T) string {
+	t.Helper()
 	mount := os.Getenv("ALINK_TEST_TMPFS")
 	if mount == "" {
 		t.Skip("requires a dedicated 8 MiB tmpfs")
@@ -23,7 +24,12 @@ func TestFullVolume(t *testing.T) {
 	}
 	dir, e := os.MkdirTemp(mount, "volume-")
 	must(t, e)
-	defer os.RemoveAll(dir)
+	t.Cleanup(func() { must(t, os.RemoveAll(dir)) })
+	return dir
+}
+
+func TestFullVolume(t *testing.T) {
+	dir := emptyVolume(t)
 	home := t.TempDir()
 	state, src := filepath.Join(home, "state"), filepath.Join(home, "source")
 	must(t, os.Mkdir(src, 0700))
@@ -110,4 +116,71 @@ func TestFullVolume(t *testing.T) {
 	sum, e := s.PublishControl(dest, key, "")
 	must(t, e)
 	must(t, s.VerifyControl(dest, key, sum))
+}
+
+func TestFullVolumeCatalog(t *testing.T) {
+	dir := emptyVolume(t)
+	home := t.TempDir()
+	state, src := filepath.Join(dir, "state"), filepath.Join(home, "source")
+	must(t, os.Mkdir(src, 0700))
+	must(t, os.WriteFile(filepath.Join(src, "keep"), []byte("original"), 0600))
+	must(t, Init(state, filepath.Join(home, "pool")))
+	s, e := Open(state)
+	must(t, e)
+	defer s.Close()
+	old := save(t, s, src)
+	filler := filepath.Join(dir, "space")
+	s.Progress = func(line string) {
+		if line != "发布" {
+			return
+		}
+		must(t, s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"))
+		if e := os.WriteFile(filler, make([]byte, 9<<20), 0600); !errors.Is(e, unix.ENOSPC) {
+			t.Fatal(e)
+		}
+	}
+	v, err := s.Backup(t.Context(), "documents", Source{Local: src})
+	if !errors.Is(err, ErrCapacity) {
+		t.Fatal(err)
+	}
+	t.Logf("catalog full: %v", err)
+	before, e := s.List("documents")
+	must(t, e)
+	if len(before) != 2 || before[0].State != "running" {
+		t.Fatal(before)
+	}
+	if _, e := os.Stat(s.version(v.ID)); !os.IsNotExist(e) {
+		t.Fatal("unexpected publication")
+	}
+	must(t, os.Remove(filler))
+	s.Close()
+	s, e = Open(state)
+	must(t, e)
+	defer s.Close()
+	for range 2 {
+		must(t, s.Reconcile(t.Context()))
+	}
+	items, e := s.List("documents")
+	must(t, e)
+	if len(items) != 2 || items[0].State != "failed" || items[1].State != "ready" {
+		t.Fatal(items)
+	}
+	checkAlarm := func(count int) {
+		t.Helper()
+		rows, e := s.db.Query("SELECT message FROM alarms WHERE job='documents' AND kind='backup'")
+		must(t, e)
+		if len(rows) != count {
+			t.Fatal(rows)
+		}
+	}
+	checkAlarm(1)
+	_, _, e = s.Verify(t.Context(), old.ID)
+	must(t, e)
+	save(t, s, src)
+	checkAlarm(0)
+	rows, e := s.db.Query("PRAGMA integrity_check")
+	must(t, e)
+	if len(rows) != 1 || rows[0][0] != "ok" {
+		t.Fatal(rows)
+	}
 }

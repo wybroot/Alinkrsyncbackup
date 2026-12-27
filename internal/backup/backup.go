@@ -76,10 +76,17 @@ func (s *Store) register(v Version) error {
 	return s.db.Exec("DELETE FROM alarms WHERE job=? AND kind IN ('backup','source')", v.Job)
 }
 
-func (s *Store) failed(id, reason string) error {
+func (s *Store) failed(id, reason, interruptedJob string) error {
 	return s.db.Transaction(func() error {
 		if err := s.db.Exec("UPDATE runs SET state='failed',error=? WHERE id=? AND state='running'", reason, id); err != nil {
 			return err
+		}
+		if interruptedJob != "" {
+			// A full catalog or process death can prevent the original alarm
+			// from being recorded. Freeze retention with the failed run.
+			if err := Alarm(s.db, interruptedJob, "backup", "备份提交前中断，已冻结清理，请检查空间并重试"); err != nil {
+				return err
+			}
 		}
 		return s.db.Exec("INSERT INTO audit(action,version,result) VALUES('backup',?,'failed')", id)
 	})
@@ -105,7 +112,7 @@ func (s *Store) Reconcile(ctx context.Context) error {
 		}
 		dir := s.version(id)
 		if _, err = os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
-			if err = s.failed(id, "提交前中断"); err != nil {
+			if err = s.failed(id, "提交前中断", r[1]); err != nil {
 				return err
 			}
 			continue
@@ -288,7 +295,7 @@ func (s *Store) BackupPlan(ctx context.Context, job string, src Source, id strin
 	committing := false
 	defer func() {
 		if err != nil && !committing {
-			err = errors.Join(err, s.failed(v.ID, err.Error()))
+			err = errors.Join(err, s.failed(v.ID, err.Error(), ""))
 		}
 	}()
 	s.Progress("预检")

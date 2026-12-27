@@ -111,6 +111,11 @@ func TestBackupProcessInterruption(t *testing.T) {
 			if len(rows) != 1 || (rows[0][0] == "succeeded") != (stage == "renamed") {
 				t.Fatal(rows)
 			}
+			alarms, err := reopened.db.Query("SELECT message FROM alarms WHERE job='documents' AND kind='backup'")
+			must(t, err)
+			if (len(alarms) == 1) != (stage != "renamed") {
+				t.Fatal(alarms)
+			}
 			copies, err := reopened.db.Query("SELECT replica,state FROM copies WHERE origin=? ORDER BY replica", id)
 			must(t, err)
 			if stage == "renamed" {
