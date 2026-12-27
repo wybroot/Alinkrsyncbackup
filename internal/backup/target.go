@@ -267,7 +267,7 @@ func (f *fileObjects) put(key string, data []byte) error {
 	if err = f.check(); err != nil {
 		return err
 	}
-	if err = unix.Renameat2(dir, tmp, dir, key, unix.RENAME_NOREPLACE); err != nil {
+	if err = publishObject(dir, tmp, key, f.target.Driver == "nas"); err != nil {
 		return err
 	}
 	if err = f.dir.Sync(); err != nil {
@@ -278,6 +278,24 @@ func (f *fileObjects) put(key string, data []byte) error {
 	}
 	return nil
 }
+
+// Linux NFS clients can reject RENAME_NOREPLACE. A hard link publishes
+// the same fully synced inode without replacing an existing object. The
+// caller always unlinks the private temporary name, even on failure.
+func publishObject(dir int, tmp, key string, nas bool) error {
+	err := unix.Renameat2(dir, tmp, dir, key, unix.RENAME_NOREPLACE)
+	if nas && (errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.ENOSYS)) {
+		return linkObject(dir, tmp, key)
+	}
+	return err
+}
+func linkObject(dir int, tmp, key string) error {
+	if err := unix.Linkat(dir, tmp, dir, key, 0); err != nil {
+		return fmt.Errorf("NAS 无法以硬链接发布对象，已保留已有内容: %w", err)
+	}
+	return nil
+}
+
 func (f *fileObjects) dropProbe(k string) error {
 	if !strings.HasPrefix(k, "probe-") {
 		return errors.New("拒绝删除非探测对象")

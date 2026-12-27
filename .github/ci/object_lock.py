@@ -4,15 +4,13 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import subprocess
 import tempfile
 
 import boto3
 from botocore.exceptions import ClientError
 from replica import publish, restore
-
-IMAGE = "minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e"
-
 
 def check(root, endpoint, ca, creds):
     api = boto3.client("s3", endpoint_url=endpoint, region_name="us-east-1",
@@ -61,13 +59,14 @@ with tempfile.TemporaryDirectory() as tmp:
                     "-addext", "subjectAltName=IP:127.0.0.1"], check=True, stderr=subprocess.PIPE)
     creds = dict(AccessKeyId=secrets.token_hex(8), SecretAccessKey=secrets.token_hex(20))
     env = dict(os.environ, MINIO_ROOT_USER=creds["AccessKeyId"], MINIO_ROOT_PASSWORD=creds["SecretAccessKey"])
-    cid = subprocess.check_output([
-        "docker", "run", "-d", "--rm", "-p", "127.0.0.1::9000", "--user", f"{os.getuid()}:{os.getgid()}",
-        "-e", "MINIO_ROOT_USER", "-e", "MINIO_ROOT_PASSWORD", "-e", "HOME=/tmp",
-        "-v", f"{certs}:/certs:ro", IMAGE, "server", "--certs-dir", "/certs", "/tmp/data"
-    ], env=env, text=True).strip()
-    try:
-        addr = subprocess.check_output(["docker", "port", cid, "9000/tcp"], text=True).strip()
-        check(root, "https://" + addr, ca, creds)
-    finally:
-        subprocess.run(["docker", "rm", "-f", cid], check=True, stdout=subprocess.DEVNULL)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        addr = f"127.0.0.1:{sock.getsockname()[1]}"
+    env.update(MINIO_BROWSER="off", MINIO_UPDATE="off", HOME=str(root))
+    with subprocess.Popen(["minio", "server", "--quiet", "--address", addr, "--certs-dir", certs,
+                           root / "objects"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as server:
+        try:
+            check(root, "https://" + addr, ca, creds)
+        finally:
+            server.terminate()
+            server.wait(timeout=15)

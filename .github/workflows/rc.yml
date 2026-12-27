@@ -143,8 +143,15 @@ jobs:
           path: bin
       - run: cd bin && sha256sum -c *.tar.gz.sha256 && tar -xzf *.tar.gz alinkbackup
       - if: matrix.protocol == 's3'
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.24.13'
+          cache: false
+      - if: matrix.protocol == 's3'
+        name: Check retention against MinIO over HTTPS
         run: |
           bash .github/ci/linux-deps.sh
+          go install github.com/minio/minio@07c3a429bfed433e49018cb0f78a52145d4bedeb
           /usr/bin/python3 -B .github/ci/object_lock.py
       - if: matrix.protocol != 's3'
         run: bash .github/ci/nas.sh "${{ matrix.protocol }}"

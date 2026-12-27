@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -80,5 +81,29 @@ func TestNASChangeDuringIO(t *testing.T) {
 	must(t, e)
 	if string(b) != "data" {
 		t.Fatal("published object must remain available for verification")
+	}
+}
+
+func TestNASLinkPublication(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.Open(dir)
+	must(t, err)
+	defer root.Close()
+	fd := int(root.Fd())
+	for _, data := range []string{"original", "replacement"} {
+		tmp := filepath.Join(dir, ".tmp")
+		must(t, os.WriteFile(tmp, []byte(data), 0600))
+		e := linkObject(fd, ".tmp", "archive.bin")
+		if data == "original" {
+			must(t, e)
+		} else if !errors.Is(e, os.ErrExist) {
+			t.Fatal(e)
+		}
+		must(t, os.Remove(tmp))
+		b, e := os.ReadFile(filepath.Join(dir, "archive.bin"))
+		must(t, e)
+		if string(b) != "original" {
+			t.Fatal(string(b))
+		}
 	}
 }
