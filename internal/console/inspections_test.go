@@ -1,6 +1,7 @@
 package console
 
 import (
+	"alinkbackup/internal/backup"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -192,4 +193,131 @@ func TestInspectionSkipsBusyReplicaOnly(t *testing.T) {
 	if len(rows) != 2 || rows[0][0] != "2" || rows[1][0] != "2" {
 		t.Fatal(rows)
 	}
+}
+
+// An entire copy inspection can fit between two primary maintenance
+// passes. The old deadline must still be revoked by the operation itself.
+func TestReplicaInspectionRestartsPrimaryGrace(t *testing.T) {
+	for _, mode := range []string{"single", "batch", "scheduled"} {
+		t.Run(mode, func(t *testing.T) {
+			f, a, job, _ := replicaSetup(t)
+			c := f.c
+			rep := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+			copyOne := func() {
+				t.Helper()
+				ok, e := c.copyOne(t.Context())
+				must(t, e)
+				if !ok {
+					t.Fatal("no copy")
+				}
+			}
+			run := func() string {
+				t.Helper()
+				a.key = token()
+				v := a.post(t, "jobs/"+job+"/runs", "{}")
+				_, e := c.runOne(t.Context())
+				must(t, e)
+				copyOne()
+				return v
+			}
+			old, latest := run(), run()
+			at := time.Now().Truncate(time.Second).Add(time.Second)
+			policy := backup.Policy{Enabled: true, Zone: "UTC", Recent: 1}
+			plan, e := backup.Plan(c.db, job, policy, at)
+			must(t, e)
+			must(t, c.db.Transaction(func() error { return backup.Apply(c.db, job, policy, plan.Token, at) }))
+			due := at.Add(24 * time.Hour)
+			check := func(want int64) {
+				t.Helper()
+				rows, e := c.db.Query("SELECT expires FROM protection WHERE id=?", old)
+				must(t, e)
+				if len(rows) != 1 || rows[0][0] != stamp(want) {
+					t.Fatalf("old deadline %v, want %d", rows, want)
+				}
+			}
+			check(due.Unix())
+			path := "replicas/" + rep + "/inspections/"
+			switch mode {
+			case "single":
+				must(t, c.db.Exec(`CREATE TRIGGER fail_audit BEFORE INSERT ON activity
+ BEGIN SELECT RAISE(ABORT,'audit unavailable'); END`))
+				a.call(t, "POST", "copies/1/verify", "{}", 500)
+				check(due.Unix())
+				must(t, c.db.Exec("DROP TRIGGER fail_audit"))
+				a.call(t, "POST", "copies/1/verify", "{}", 200)
+				check(0)
+			case "batch":
+				a.call(t, "POST", path+"run", "{}", 200)
+				check(0)
+				copyOne()
+			case "scheduled":
+				a.post(t, path+"plan", `{"InspectionDays":1}`)
+				must(t, c.db.Exec("UPDATE copies SET checked=unixepoch()-86401 WHERE origin=?", old))
+			}
+			copyOne()
+			rows, e := c.db.Query("SELECT state FROM copies WHERE origin=?", old)
+			must(t, e)
+			if len(rows) != 1 || rows[0][0] != "succeeded" {
+				t.Fatal(rows)
+			}
+			check(0)
+			must(t, c.store.Maintain(t.Context(), due))
+			check(due.Add(24 * time.Hour).Unix())
+			must(t, c.store.Maintain(t.Context(), due.Add(24*time.Hour-time.Second)))
+			_, _, e = c.store.Verify(t.Context(), old)
+			must(t, e)
+			must(t, c.store.Maintain(t.Context(), due.Add(24*time.Hour)))
+			rows, e = c.db.Query("SELECT id FROM snapshots")
+			must(t, e)
+			if len(rows) != 1 || rows[0][0] != latest {
+				t.Fatal(rows)
+			}
+			_, _, e = c.store.Verify(t.Context(), latest)
+			must(t, e)
+		})
+	}
+}
+
+func TestUpgradeClearsOnlyPinnedDeadlines(t *testing.T) {
+	f, a, job, _ := replicaSetup(t)
+	rep := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	var versions []string
+	for range 3 {
+		a.key = token()
+		id := a.post(t, "jobs/"+job+"/runs", "{}")
+		versions = append(versions, id)
+		_, e := f.c.runOne(t.Context())
+		must(t, e)
+		_, e = f.c.copyOne(t.Context())
+		must(t, e)
+	}
+	must(t, f.c.db.Exec("UPDATE protection SET expires=12345 WHERE id IN (?,?)", versions[0], versions[1]))
+	// Simulate upgrading with a pending inspection and one independent
+	// primary deadline. Both had already entered grace before the upgrade.
+	must(t, f.c.db.Exec("DROP TRIGGER copy_pin_update"))
+	must(t, f.c.db.Exec("DROP TRIGGER copy_pin_insert"))
+	must(t, f.c.db.Exec("UPDATE copies SET state='queued' WHERE origin=?", versions[0]))
+	check := func(first, second string) {
+		t.Helper()
+		rows, e := f.c.db.Query("SELECT a.expires,b.expires FROM protection a, protection b WHERE a.id=? AND b.id=?", versions[0], versions[1])
+		must(t, e)
+		if len(rows) != 1 || rows[0][0] != first || rows[0][1] != second {
+			t.Fatal(rows)
+		}
+	}
+	check("12345", "12345")
+	for range 2 {
+		store := f.c.store
+		f.c.Close()
+		var e error
+		f.c, e = Open(t.Context(), f.state, f.path, store)
+		must(t, e)
+		check("0", "12345")
+	}
+	must(t, f.c.db.Exec("UPDATE copies SET state='failed' WHERE replica=? AND origin=?", rep, versions[1]))
+	check("0", "0")
+	// An insertion must protect the primary before a copy worker runs.
+	must(t, f.c.db.Exec("UPDATE protection SET expires=12345 WHERE id=?", versions[0]))
+	must(t, f.c.db.Exec("INSERT INTO copies(origin,data_time,digest,bytes,state) SELECT origin,data_time,digest,bytes,'waiting' FROM copies WHERE origin=?", versions[0]))
+	check("0", "0")
 }

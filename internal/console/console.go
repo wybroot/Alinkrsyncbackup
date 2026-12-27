@@ -106,6 +106,14 @@ func openDB(state string) (*catalog.DB, error) {
 			"CREATE INDEX IF NOT EXISTS cleanup_due ON replica_cleanup(state,due)",
 			"CREATE TABLE IF NOT EXISTS replica_freshness(replica TEXT PRIMARY KEY REFERENCES replicas(id) ON DELETE CASCADE,lag_hours INTEGER NOT NULL,max_hours INTEGER NOT NULL,revision TEXT NOT NULL)",
 			replicaDifferences,
+			// A short inspection can acquire and release its reference between
+			// maintenance ticks. Revoke the old deadline in the same write.
+			`CREATE TRIGGER IF NOT EXISTS copy_pin_insert AFTER INSERT ON copies
+ WHEN NEW.state NOT IN ('succeeded','abandoned','expired')
+ BEGIN UPDATE protection SET expires=0 WHERE id=NEW.origin AND expires<>0; END`,
+			`CREATE TRIGGER IF NOT EXISTS copy_pin_update AFTER UPDATE OF state ON copies
+ WHEN NEW.state NOT IN ('succeeded','abandoned','expired')
+ BEGIN UPDATE protection SET expires=0 WHERE id=NEW.origin AND expires<>0; END`,
 			"CREATE TABLE IF NOT EXISTS replica_retention(replica TEXT PRIMARY KEY REFERENCES replicas(id),enabled INTEGER NOT NULL,recent INTEGER NOT NULL,days INTEGER NOT NULL,warn_mib INTEGER NOT NULL,revision TEXT NOT NULL)",
 			`CREATE TABLE IF NOT EXISTS copy_attempts(
  copy INTEGER NOT NULL REFERENCES copies(id) ON DELETE CASCADE,
@@ -359,6 +367,11 @@ func Open(ctx context.Context, state, path string, store *backup.Store) (*Consol
 		if err := db.Exec(`UPDATE copy_attempts SET state='interrupted',result='服务中断，未确认结果',
  phase=coalesce((SELECT phase FROM copies WHERE id=copy_attempts.copy AND state='running'), phase)
  WHERE state='running'`); err != nil {
+			return err
+		}
+		// Outstanding references may predate installation of the triggers.
+		if err := db.Exec(`UPDATE protection SET expires=0 WHERE expires<>0 AND EXISTS (
+ SELECT 1 FROM copies c WHERE c.origin=protection.id AND c.state NOT IN ('succeeded','abandoned','expired'))`); err != nil {
 			return err
 		}
 		if err := db.Exec("UPDATE copies SET state='queued',phase='重启后重新核对' WHERE state='running'"); err != nil {
