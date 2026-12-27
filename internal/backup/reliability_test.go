@@ -181,12 +181,38 @@ func TestExportBatch(t *testing.T) {
 		t.Fatal("restored batch mismatch")
 	}
 	write("batch2", time.Minute, sum)
-	try(nil)
+	latest := try(nil)
 	rows, err = s.db.Query("SELECT message FROM alarms")
 	must(t, err)
 	if len(rows) != 0 {
 		t.Fatal(rows)
 	}
+	// If both indexes drift together, only the signed export can tell us
+	// that the version about to expire is actually the newest one.
+	at := time.Now()
+	policy := Policy{Zone: "UTC", Enabled: true}
+	view, err := Plan(s.db, "dumps", policy, at)
+	must(t, err)
+	if len(view.Versions) != 2 || view.Versions[0].ID != latest.ID || view.Versions[0].Reason != "最新健康版本" || view.Versions[1].Reason != "最近完整恢复" {
+		t.Fatal(view)
+	}
+	wrong := at.Add(-2 * time.Hour).Format(time.RFC3339Nano)
+	must(t, s.db.Exec("UPDATE protection SET data_time=? WHERE id=?", wrong, latest.ID))
+	must(t, s.db.Exec("UPDATE batches SET exported=? WHERE version=?", wrong, latest.ID))
+	view, err = Plan(s.db, "dumps", policy, at)
+	must(t, err)
+	if len(view.Versions) != 2 || view.Versions[1].ID != latest.ID || !view.Versions[1].Candidate {
+		t.Fatal(view)
+	}
+	must(t, s.db.Transaction(func() error { return Apply(s.db, "dumps", policy, view.Token, at) }))
+	must(t, s.Maintain(t.Context(), at.Add(25*time.Hour)))
+	rows, err = s.db.Query("SELECT status,expires FROM snapshots JOIN protection USING(id) WHERE id=?", latest.ID)
+	must(t, err)
+	if len(rows) != 1 || rows[0][0] != "suspect" || rows[0][1] != "0" {
+		t.Fatal(rows)
+	}
+	_, _, err = s.Verify(t.Context(), v.ID)
+	must(t, err)
 }
 
 func TestControlRecoveryAndTombstones(t *testing.T) {

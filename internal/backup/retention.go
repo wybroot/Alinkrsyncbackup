@@ -76,8 +76,13 @@ func Failure(err error) string {
 
 type point struct {
 	Decision
-	at                                time.Time
-	locked, drill, suspect, requested bool
+	at                                             time.Time
+	locked, drill, suspect, requested, invalidTime bool
+}
+
+func matchesDataTime(at time.Time, indexed string) bool {
+	t, err := time.Parse(time.RFC3339Nano, indexed)
+	return err == nil && t.Equal(at)
 }
 
 func (p Policy) Validate() (*time.Location, error) {
@@ -99,11 +104,12 @@ func Plan(db *catalog.DB, job string, p Policy, now time.Time) (Preview, error) 
 	if err != nil {
 		return result, err
 	}
-	rows, err := db.Query(`SELECT id,data_time,bytes,expires,locked,drill,status,requested,
+	rows, err := db.Query(`SELECT id,data_time,bytes,coalesce(expires,0),locked,drill,status,requested,
  EXISTS(SELECT 1 FROM copies c WHERE c.origin=runs.id AND c.state NOT IN ('succeeded','abandoned','expired')), EXISTS(SELECT 1 FROM deliveries d WHERE d.origin=runs.id AND d.state IN ('running','previewing','downloading')),
  EXISTS(SELECT 1 FROM deliveries d WHERE d.origin=runs.id AND d.state='preview'
- AND CAST(json_extract(d.request,'$.Expires') AS INTEGER)>CAST(? AS INTEGER))
- FROM protection JOIN snapshots USING(id) JOIN runs USING(id) WHERE job=?`, strconv.FormatInt(now.Unix(), 10), job)
+ AND CAST(json_extract(d.request,'$.Expires') AS INTEGER)>CAST(? AS INTEGER)),
+ coalesce((SELECT exported FROM batches WHERE version=runs.id),runs.started)
+ FROM snapshots JOIN runs USING(id) LEFT JOIN protection USING(id) WHERE job=?`, strconv.FormatInt(now.Unix(), 10), job)
 	if err != nil {
 		return result, err
 	}
@@ -114,10 +120,7 @@ func Plan(db *catalog.DB, job string, p Policy, now time.Time) (Preview, error) 
 	freeze := len(frozen) > 0
 	var points []point
 	for _, r := range rows {
-		t, err := time.Parse(time.RFC3339Nano, r[1])
-		if err != nil {
-			return result, err
-		}
+		t, parseErr := time.Parse(time.RFC3339Nano, r[1])
 		size, err := strconv.ParseInt(r[2], 10, 64)
 		if err != nil {
 			return result, err
@@ -126,7 +129,11 @@ func Plan(db *catalog.DB, job string, p Policy, now time.Time) (Preview, error) 
 		if err != nil {
 			return result, err
 		}
-		point := point{Decision{ID: r[0], Time: r[1], Bytes: size, Expires: expires}, t.In(loc), r[4] == "1", r[5] == "1", r[6] != "ready", r[7] == "1"}
+		point := point{
+			Decision: Decision{ID: r[0], Time: r[1], Bytes: size, Expires: expires},
+			at:       t.In(loc), locked: r[4] == "1", drill: r[5] == "1", suspect: r[6] != "ready", requested: r[7] == "1",
+			invalidTime: parseErr != nil || t.After(now) || !matchesDataTime(t, r[11]),
+		}
 		var references []string
 		for i, label := range []string{"待复制保护", "恢复读取保护", "恢复预览有效期内"} {
 			if r[8+i] == "1" {
@@ -134,7 +141,7 @@ func Plan(db *catalog.DB, job string, p Policy, now time.Time) (Preview, error) 
 			}
 		}
 		point.Reason = strings.Join(references, " · ")
-		if point.suspect || point.at.After(now) {
+		if point.suspect || point.invalidTime {
 			freeze = true
 		}
 		points = append(points, point)
@@ -145,14 +152,15 @@ func Plan(db *catalog.DB, job string, p Policy, now time.Time) (Preview, error) 
 		}
 		return points[i].at.After(points[j].at)
 	})
-	seen := map[[2]int]bool{}
+	seen := map[[2]int]time.Time{}
 	buckets := func(t time.Time) [4]int {
 		y, m, d := t.Date()
 		day := int(time.Date(y, m, d, 0, 0, 0, 0, time.UTC).Unix() / 86400)
 		return [4]int{day, day - (int(t.Weekday())+6)%7, y*12 + int(m), y}
 	}
 	current := buckets(now.In(loc))
-	healthy := 0
+	healthy, rank := 0, 0
+	var previous time.Time
 	for _, x := range points {
 		reasons := []string{}
 		if x.Reason != "" {
@@ -172,20 +180,30 @@ func Plan(db *catalog.DB, job string, p Policy, now time.Time) (Preview, error) 
 		}
 		if x.suspect {
 			reasons = append(reasons, "疑似损坏")
-		} else {
-			if healthy == 0 {
+		}
+		if x.invalidTime {
+			reasons = append(reasons, "数据时间异常")
+		}
+		if !x.suspect && !x.invalidTime {
+			// IDs only stabilize the preview. Keep every tie at a cutoff.
+			if healthy == 0 || !x.at.Equal(previous) {
+				rank, previous = healthy, x.at
+			}
+			if rank == 0 {
 				reasons = append(reasons, "最新健康版本")
 			}
-			if healthy < p.Recent {
+			if rank < p.Recent {
 				reasons = append(reasons, "最近份数")
 			}
 			healthy++
 			for i, n := range buckets(x.at) {
 				key := [2]int{i, n}
-				if !seen[key] && n <= current[i] && current[i]-n < [4]int{p.Days, p.Weeks * 7, p.Months, p.Years}[i] {
+				if _, ok := seen[key]; !ok {
+					seen[key] = x.at
+				}
+				if seen[key].Equal(x.at) && n <= current[i] && current[i]-n < [4]int{p.Days, p.Weeks * 7, p.Months, p.Years}[i] {
 					reasons = append(reasons, [4]string{"每日", "每周", "每月", "每年"}[i])
 				}
-				seen[key] = true
 			}
 		}
 		x.Reason = strings.Join(reasons, " · ")
@@ -223,10 +241,18 @@ func Apply(db *catalog.DB, job string, p Policy, token string, now time.Time) er
 	}
 	return stage(db, preview, now)
 }
+
+// CleanupDeadline rounds up to whole catalog seconds so neither primary
+// versions nor replicas can become eligible before the full 24 hours.
+func CleanupDeadline(now time.Time) int64 {
+	return now.Add(24*time.Hour + time.Second - time.Nanosecond).Unix()
+}
+
 func stage(db *catalog.DB, preview Preview, now time.Time) error {
+	deadline := strconv.FormatInt(CleanupDeadline(now), 10)
 	for _, d := range preview.Versions {
 		if d.Candidate && preview.Policy.Enabled {
-			if err := db.Exec("UPDATE protection SET expires=? WHERE id=? AND expires=0", strconv.FormatInt(now.Add(24*time.Hour).Unix(), 10), d.ID); err != nil {
+			if err := db.Exec("UPDATE protection SET expires=? WHERE id=? AND expires=0", deadline, d.ID); err != nil {
 				return err
 			}
 		} else if d.Expires != 0 {

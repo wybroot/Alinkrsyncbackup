@@ -56,13 +56,19 @@ func (s *Store) finish(v Version) error {
 	})
 }
 
+func (v Version) dataTime() string {
+	if v.Export != nil {
+		return v.Export.Exported
+	}
+	return v.Started
+}
+
 func (s *Store) register(v Version) error {
 	if err := s.db.Exec("INSERT INTO snapshots VALUES(?,?,?,?,'ready')", v.ID, v.Digest, strconv.Itoa(v.Entries), strconv.FormatInt(v.Bytes, 10)); err != nil {
 		return err
 	}
-	dataTime := v.Started
+	dataTime := v.dataTime()
 	if b := v.Export; b != nil {
-		dataTime = b.Exported
 		if err := s.db.Exec("INSERT INTO batches VALUES(?,?,?,?)", v.Job, b.ID, b.Exported, v.ID); err != nil {
 			return err
 		}
@@ -172,7 +178,7 @@ func (s *Store) verifyVersion(ctx context.Context, id string, report ProgressFun
 	if err := s.checkPrimary(s.location(id)); err != nil {
 		return Version{}, nil, errors.Join(poolFailure, err)
 	}
-	rows, err := s.db.Query("SELECT job,started,digest,status FROM runs JOIN snapshots USING(id) WHERE id=? AND id NOT IN (SELECT id FROM removals)", id)
+	rows, err := s.db.Query("SELECT job,started,digest,status,data_time FROM runs JOIN snapshots USING(id) LEFT JOIN protection USING(id) WHERE id=? AND id NOT IN (SELECT id FROM removals)", id)
 	if err != nil {
 		return Version{}, nil, err
 	}
@@ -180,8 +186,12 @@ func (s *Store) verifyVersion(ctx context.Context, id string, report ProgressFun
 		return Version{}, nil, errors.New("版本不存在或未提交")
 	}
 	v, entries, err := s.verifyTreeProgress(ctx, s.version(id), id, report)
-	if err == nil && (rows[0][0] != v.Job || rows[0][1] != v.Started || rows[0][2] != v.Digest) {
-		err = errors.New("版本与索引不一致")
+	if err == nil {
+		at, parseErr := time.Parse(time.RFC3339Nano, v.dataTime())
+		if rows[0][0] != v.Job || rows[0][1] != v.Started || rows[0][2] != v.Digest ||
+			parseErr != nil || !matchesDataTime(at, rows[0][4]) {
+			err = errors.New("版本与索引不一致")
+		}
 	}
 	if ctx.Err() != nil {
 		return Version{}, nil, ctx.Err()

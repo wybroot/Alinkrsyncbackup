@@ -45,7 +45,7 @@ func (c *Console) cleanupAction(s session, id, op string, in action) error {
 		}
 		label = "申请清理副本 · " + r[1] + " · " + reason
 		e = c.db.Exec(`INSERT INTO replica_cleanup(copy,ticket,state,due) VALUES(?,?,'waiting',?)
- ON CONFLICT(copy) DO UPDATE SET ticket=excluded.ticket,state='waiting',due=excluded.due,manifest='',detail=''`, r[0], token(), stamp(now()+86400))
+ ON CONFLICT(copy) DO UPDATE SET ticket=excluded.ticket,state='waiting',due=excluded.due,manifest='',detail=''`, r[0], token(), stamp(backup.CleanupDeadline(time.Now())))
 	}
 	if e != nil {
 		return e

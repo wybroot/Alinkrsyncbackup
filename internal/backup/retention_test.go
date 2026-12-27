@@ -136,7 +136,7 @@ func TestRetentionRestartsGraceAfterOutage(t *testing.T) {
 			must(t, err)
 			must(t, s.db.Exec("UPDATE protection SET expires=123 WHERE id=?", unrelated.ID))
 			must(t, os.Rename(path(off), path("away")))
-			due := at.Add(26 * time.Hour)
+			due := at.Truncate(time.Second).Add(26 * time.Hour)
 			if s.Maintain(ctx, due) == nil {
 				t.Fatal("offline pool accepted")
 			}
@@ -164,5 +164,124 @@ func TestRetentionRestartsGraceAfterOutage(t *testing.T) {
 			_, _, err = s.Verify(ctx, latest.ID)
 			must(t, err)
 		})
+	}
+}
+
+func TestRetentionChecksSignedDataTime(t *testing.T) {
+	s, src := setup(t)
+	old := save(t, s, src)
+	must(t, os.WriteFile(filepath.Join(src, "keep"), []byte("newest"), 0600))
+	current := save(t, s, src)
+	// A plausible but incorrect index date reverses the retention order.
+	// An age-only check or re-reading file contents cannot catch this.
+	at := time.Now().Truncate(time.Second).Add(time.Second)
+	must(t, s.db.Exec("UPDATE protection SET data_time=? WHERE id=?", at.Add(-24*time.Hour).Format(time.RFC3339Nano), current.ID))
+	view := enable(t, s, at)
+	must(t, s.Maintain(t.Context(), at.Add(25*time.Hour)))
+	for _, v := range []Version{old, current} {
+		if removed, err := s.removed(v.ID); err != nil || removed {
+			t.Fatalf("lost version %s after index date changed: %v", v.ID, err)
+		}
+	}
+	for _, d := range view.Versions {
+		if d.Candidate || !strings.Contains(d.Reason, "清理冻结") {
+			t.Fatal(d)
+		}
+	}
+	if _, _, err := s.Verify(t.Context(), current.ID); err == nil {
+		t.Fatal("accepted unsigned date change")
+	}
+	must(t, s.db.Exec("UPDATE protection SET data_time=? WHERE id=?", current.Started, current.ID))
+	for _, v := range []Version{old, current} {
+		_, _, err := s.Verify(t.Context(), v.ID)
+		must(t, err)
+	}
+	restart := at.Add(26 * time.Hour)
+	must(t, s.Maintain(t.Context(), restart))
+	must(t, s.Maintain(t.Context(), restart.Add(24*time.Hour-time.Second)))
+	_, _, err := s.Verify(t.Context(), old.ID)
+	must(t, err)
+	must(t, s.Maintain(t.Context(), restart.Add(24*time.Hour)))
+	if removed, err := s.removed(old.ID); err != nil || !removed {
+		t.Fatal("old version did not expire", err)
+	}
+	_, _, err = s.Verify(t.Context(), current.ID)
+	must(t, err)
+}
+
+func TestRetentionEqualInstantsAtBoundaries(t *testing.T) {
+	s, _ := setup(t)
+	for _, at := range []string{
+		"2025-12-31T15:59:59.999999998Z",
+		"2025-12-31T15:59:59.999999999Z", "2025-12-31T23:59:59.999999999+08:00",
+		"2026-01-01T00:00:00+08:00", "2025-12-31T16:00:00Z",
+	} {
+		v := Version{Job: "documents", ID: newID(), Repo: s.Repo, Started: at}
+		must(t, s.begin(v, "fixture"))
+		must(t, s.finish(v))
+	}
+	now := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
+	for _, p := range []Policy{{}, {Recent: 3}, {Days: 2}, {Months: 2}, {Years: 2}} {
+		p.Zone = "Asia/Shanghai"
+		plan, err := Plan(s.db, "documents", p, now)
+		must(t, err)
+		keep := 4
+		if p.Recent+p.Days+p.Months+p.Years == 0 {
+			keep = 2
+		}
+		if len(plan.Versions) != 5 {
+			t.Fatal(plan)
+		}
+		for i, d := range plan.Versions {
+			if d.Candidate != (i >= keep) {
+				t.Fatalf("policy %+v, position %d: %+v", p, i, d)
+			}
+		}
+	}
+}
+
+func TestRetentionMissingOrInvalidIndexResetsGrace(t *testing.T) {
+	s, src := setup(t)
+	old := save(t, s, src)
+	current := save(t, s, src)
+	at := time.Now().Truncate(time.Second).Add(time.Second)
+	for _, query := range []string{
+		"UPDATE protection SET data_time='invalid' WHERE id=?",
+		"DELETE FROM protection WHERE id=?",
+	} {
+		view := enable(t, s, at)
+		must(t, s.db.Exec(query, current.ID))
+		due := at.Add(25 * time.Hour)
+		must(t, s.Maintain(t.Context(), due))
+		view, err := Plan(s.db, "documents", view.Policy, due)
+		must(t, err)
+		if len(view.Versions) != 2 {
+			t.Fatal(view)
+		}
+		for _, d := range view.Versions {
+			if d.Candidate || d.Expires != 0 || !strings.Contains(d.Reason, "清理冻结") ||
+				(d.ID == current.ID && !strings.Contains(d.Reason, "数据时间异常")) {
+				t.Fatal(d)
+			}
+		}
+		_, _, err = s.Verify(t.Context(), old.ID)
+		must(t, err)
+		must(t, s.db.Exec("INSERT OR REPLACE INTO protection(id,data_time) VALUES(?,?)", current.ID, current.Started))
+	}
+}
+
+func TestRetentionGraceNeverRoundsDown(t *testing.T) {
+	s, src := setup(t)
+	old := save(t, s, src)
+	save(t, s, src)
+	at := time.Now().Truncate(time.Second).Add(1500 * time.Millisecond)
+	enable(t, s, at)
+	deadline := at.Add(24 * time.Hour)
+	must(t, s.Maintain(t.Context(), deadline.Add(-time.Nanosecond)))
+	_, _, err := s.Verify(t.Context(), old.ID)
+	must(t, err)
+	must(t, s.Maintain(t.Context(), deadline.Add(500*time.Millisecond)))
+	if removed, err := s.removed(old.ID); err != nil || !removed {
+		t.Fatal("deadline not honored", err)
 	}
 }

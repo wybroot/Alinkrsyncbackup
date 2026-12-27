@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestReplicaCleanup(t *testing.T) {
@@ -41,6 +42,7 @@ func TestReplicaCleanup(t *testing.T) {
 		a.call(t, "POST", path+"cleanup", string(b), 200)
 		a.call(t, "POST", path+"cleanup", string(b), 403)
 	}
+	earliest := time.Now().Add(24 * time.Hour)
 	request()
 	a.call(t, "POST", "copies/1/verify", "{}", 403)
 	var result record
@@ -53,7 +55,7 @@ func TestReplicaCleanup(t *testing.T) {
 	}
 	view := preview(action{})
 	point := view.Versions[1]
-	if point.Cleanup != "waiting" || point.Due < now()+86380 {
+	if point.Cleanup != "waiting" || time.Unix(point.Due, 0).Before(earliest) {
 		t.Fatal(point)
 	}
 	if more, e := f.c.cleanupOne(t.Context()); more || e != nil {
