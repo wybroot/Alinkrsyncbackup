@@ -19,7 +19,7 @@ function reportHTML(r,operation){
  <p>重名 ${esc(r.Conflicts)} 项 · 已写 ${esc(r.Written)} 项 · 跳过或属性差异 ${esc(r.Skipped)} 项</p>`;
  return `${summary}
  ${r.Rollback?"<small>回退记录 "+esc(r.Rollback)+"</small>":""}
- ${(r.Details||[]).length>=100?"<p class=hint>仅显示前 100 条提示，请同时核对冲突总数。</p>":""}
+ ${(r.Details||[]).length>=100?"<p class=hint>最多显示 100 条提示，请同时核对重名、跳过或属性差异的总数。</p>":""}
  <div class="scroll">${(r.Details||[]).map(x=>"<p>"+esc(x)+"</p>").join("")}</div>
  ${r.Error?"<p class=alert>"+esc(r.Error)+"</p>":""}`;
 }

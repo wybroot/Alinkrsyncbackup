@@ -45,8 +45,10 @@ type DeliveryReport struct {
 	Details                            []string
 }
 
+const deliveryDetailLimit = 100
+
 func (r *DeliveryReport) note(s string) {
-	if len(r.Details) < 100 {
+	if len(r.Details) < deliveryDetailLimit {
 		r.Details = append(r.Details, s)
 	}
 }

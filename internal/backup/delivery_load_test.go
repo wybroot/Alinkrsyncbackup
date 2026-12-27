@@ -1,10 +1,12 @@
 package backup
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -186,4 +188,36 @@ func TestConcurrentComparisonEviction(t *testing.T) {
 	}
 	sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
 	t.Logf("clients=%d manifests=%d entries=%d queries=%d p95=%s max=%s", clients, len(versions), count, len(latencies), latencies[(len(latencies)*95+99)/100-1], latencies[len(latencies)-1])
+}
+
+func TestDeliveryWarningPriority(t *testing.T) {
+	report := &DeliveryReport{}
+	op := installation{result: report, Delivery: Delivery{Policy: "skip"}}
+	root, err := os.Open(t.TempDir())
+	must(t, err)
+	defer root.Close()
+	op.root = int(root.Fd())
+	var entries []Entry
+	for n := range 105 {
+		name := fmt.Sprintf("report-%03d", n)
+		must(t, os.WriteFile(filepath.Join(root.Name(), name), []byte("live"), 0600))
+		entries = append(entries, Entry{Path: []byte(name), Mode: 0100600})
+	}
+	must(t, op.plan(entries))
+	if report.Conflicts != 105 || report.Skipped != 105 || len(report.Details) != 100 || !strings.Contains(report.Details[0], "report-000") {
+		t.Fatal(report)
+	}
+	for n := range 103 {
+		name := fmt.Sprintf("资料-%03d", n)
+		op.warn(name, errors.New("属主不符"))
+		if n < 100 && !strings.Contains(report.Details[n], name) {
+			t.Fatalf("missing attribute warning for %s", name)
+		}
+		if n == 0 && !strings.Contains(report.Details[1], "report-000") {
+			t.Fatal("lost first conflict")
+		}
+	}
+	if report.Conflicts != 105 || report.Skipped != 208 || len(report.Details) != 100 || !strings.Contains(report.Details[99], "资料-099") {
+		t.Fatal(report)
+	}
 }

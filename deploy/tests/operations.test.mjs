@@ -1474,3 +1474,16 @@ test("interrupted previews cannot roll back and replay reports only actual chang
  assert.match(run('reportHTML({Rollback:"work",Items:3,Written:1,Unchanged:2},"rollback")'),/本次回退 1 项 · 已是原状 2 项/);
  assert.doesNotMatch(run('reportHTML({Rollback:"work",Items:3,Written:3},"rollback")'),/已是原状/);
 });
+
+test("restore details keep attribute warnings visible and escape names at the display limit",()=>{
+ const {run}=consoleUI();
+ const report={Items:106,Conflicts:105,Written:1,Skipped:106,Bytes:10,Free:2048,
+  Details:['"资料/<b>" 属性差异 · 预期 0750 8:9，实际 0700 4:5',...Array(99).fill('重名 · 跳过')]};
+ const html=run('reportHTML('+JSON.stringify(report)+',"apply")');
+ assert.match(html,/重名 105 项 · 已写 1 项 · 跳过或属性差异 106 项/);
+ assert.match(html,/最多显示 100 条提示/);
+ assert.match(html,/资料\/&lt;b&gt;.*属性差异 · 预期 0750 8:9，实际 0700 4:5/);
+ assert.doesNotMatch(html,/<b>/);
+ report.Details.pop();
+ assert.doesNotMatch(run('reportHTML('+JSON.stringify(report)+',"apply")'),/最多显示/);
+});

@@ -35,6 +35,7 @@ type installation struct {
 	dir         string
 	result      *DeliveryReport
 	moves       []move
+	warnings    int
 }
 
 var changed = errors.New("目标有变动，已停止，请核对已写项并重新预览")
@@ -315,8 +316,17 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 	return nil
 }
 func (i *installation) warn(name string, err error) {
-	i.result.Skipped++
-	i.result.note(fmt.Sprintf("%q 属性差异 · %s", name, err))
+	r := i.result
+	r.Skipped++
+	// Plan notes may already fill the report. Keep the first attribute
+	// warnings ahead of them, including when a later write fails.
+	if i.warnings >= deliveryDetailLimit {
+		return
+	}
+	r.note("")
+	copy(r.Details[i.warnings+1:], r.Details[i.warnings:])
+	r.Details[i.warnings] = fmt.Sprintf("%q 属性差异 · %s", name, err)
+	i.warnings++
 }
 func dirMeta(root int, m move, owners bool) error {
 	fd, err := directory(root, m.Name)
