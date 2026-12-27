@@ -34,6 +34,8 @@ func (c *Console) finish(id, state, msg string) error {
 	return auditResult(c.db, "@worker", state, id, state)
 }
 
+var errTriggerBlocked = errors.New("任务或前置备份正在取消，或前置备份未成功，请等待当前任务结束后重试")
+
 // Caller holds mu and a short control transaction.
 func (c *Console) enqueue(job, actor, request string) (string, error) {
 	return c.enqueueAttempt(job, actor, request, false)
@@ -48,12 +50,30 @@ func (c *Console) enqueueAttempt(job, actor, request string, retry bool) (string
 			return rows[0][0], nil
 		}
 	}
-	rows, err := c.db.Query("SELECT id FROM queue WHERE job=? AND state IN ('queued','running','canceling')", job)
+	rows, err := c.db.Query("SELECT id,state FROM queue WHERE job=? AND state IN ('queued','running','canceling')", job)
 	if err != nil {
 		return "", err
 	}
 	id, action := token(), "加入队列"
 	if len(rows) > 0 {
+		switch rows[0][1] {
+		case "canceling":
+			return "", errTriggerBlocked
+		case "queued":
+			// A queued descendant is still bound to its original attempts,
+			// even after a different attempt of the prerequisite starts.
+			blocked, err := c.db.Query(`WITH RECURSIVE deps(id) AS (
+              SELECT previous FROM run_flows WHERE run=?
+              UNION SELECT previous FROM run_flows JOIN deps ON run=deps.id)
+              SELECT 1 FROM deps JOIN queue USING(id)
+              WHERE state IN ('canceling','canceled','failed') LIMIT 1`, rows[0][0])
+			if err != nil {
+				return "", err
+			}
+			if len(blocked) > 0 {
+				return "", errTriggerBlocked
+			}
+		}
 		id, action = rows[0][0], "合并触发"
 	} else {
 		if err = c.db.Exec("INSERT INTO queue(id,job,actor,created,state,phase) VALUES(?,?,?,unixepoch(),'queued','等待执行')", id, job, actor); err != nil {
@@ -113,6 +133,7 @@ func (c *Console) due(at int64, job string) error {
 	if err != nil || len(rows) == 0 {
 		return err
 	}
+	queued := false
 	for _, r := range rows {
 		p, err := parsePlan(r[1], r[2])
 		if err != nil {
@@ -130,16 +151,32 @@ func (c *Console) due(at int64, job string) error {
 				return err
 			}
 		}
+		// A prerequisite can reject a new trigger after descendants were
+		// inserted. Keep this slot due and let independent jobs proceed.
+		if err = c.db.Exec("SAVEPOINT due_slot"); err != nil {
+			return err
+		}
 		id, err := c.enqueue(r[0], "@timer", "")
+		deferred := errors.Is(err, errTriggerBlocked)
+		if deferred {
+			err = c.db.Exec("ROLLBACK TO due_slot")
+		}
 		if err != nil {
 			return err
 		}
-		// A running attempt already covers a merged slot. A queued one
-		// must still start, even if the queue entry is later canceled.
-		if err = c.db.Exec(`UPDATE plan_freshness SET pending_due=? WHERE job=? AND pending_due=0
- AND EXISTS(SELECT 1 FROM queue WHERE id=? AND started IS NULL)`, r[3], r[0], id); err != nil {
+		if err = c.db.Exec("RELEASE due_slot"); err != nil {
 			return err
 		}
+		// Deferred and queued slots both count toward the start deadline.
+		// Only a merge into an already running backup covers the slot.
+		if err = c.db.Exec(`UPDATE plan_freshness SET pending_due=? WHERE job=? AND pending_due=0
+ AND NOT EXISTS(SELECT 1 FROM queue WHERE id=? AND started IS NOT NULL)`, r[3], r[0], id); err != nil {
+			return err
+		}
+		if deferred {
+			continue
+		}
+		queued = true
 		if n > 1 {
 			if err = c.event(id, fmt.Sprintf("合并 %d 个到期时段", n)); err != nil {
 				return err
@@ -149,7 +186,9 @@ func (c *Console) due(at int64, job string) error {
 			return err
 		}
 	}
-	c.notify()
+	if queued {
+		c.notify()
+	}
 	return nil
 }
 

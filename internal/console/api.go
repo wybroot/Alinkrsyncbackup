@@ -452,7 +452,7 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, bad.Error())
 	case errors.Is(err, errCopyFilter), errors.Is(err, errAuditFilter), errors.Is(err, errDiagnosticID), errors.Is(err, errIncidentFilter), errors.Is(err, errReportFilter), errors.Is(err, errPlan), errors.Is(err, errFilter), errors.Is(err, errLogFilter), errors.Is(err, errDrillPlan):
 		fail(w, 400, err.Error())
-	case errors.Is(err, backup.ErrPolicy):
+	case errors.Is(err, backup.ErrPolicy), errors.Is(err, errTriggerBlocked):
 		fail(w, 409, err.Error())
 	case strings.Contains(err.Error(), "UNIQUE constraint"):
 		fail(w, 409, "名称或来源已登记")
@@ -629,6 +629,7 @@ func (c *Console) change(s session, pattern, id, req string, in action) (any, fu
 		switch rows[0][0] {
 		case "queued":
 			err = c.finish(id, "canceled", "排队时取消")
+			after = c.notify
 		case "running":
 			if rows[0][1] == "发布" || c.cancel == nil {
 				return deny("已进入发布，无法取消")

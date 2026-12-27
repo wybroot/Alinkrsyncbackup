@@ -135,3 +135,130 @@ func TestQueueRecoveryAlarm(t *testing.T) {
 	must(t, e)
 	check(late, "failed", "")
 }
+
+func TestCancelingTriggerIsolation(t *testing.T) {
+	f := setup(t)
+	c := f.c
+	a := f.login(t, "owner", "admin", "")
+	parent := a.job(t)
+	a.post(t, "hosts", `{"Name":"DB","Host":"db"}`)
+	job := func(name string) string {
+		return a.post(t, "jobs", `{"Name":"`+name+`","Host":"db","Cron":"*/5 * * * *","Zone":"UTC"}`)
+	}
+	middle, child, independent := job("中间"), job("下游"), job("独立")
+	writeFlow(t, a, middle, flowRule{Before: parent}, 200)
+	writeFlow(t, a, child, flowRule{Before: middle}, 200)
+	path := "jobs/" + parent + "/runs"
+	old := a.post(t, path, "{}")
+	must(t, c.db.Exec("UPDATE queue SET state='running',started=unixepoch() WHERE id=?", old))
+	c.cancel = func() {}
+	a.post(t, "runs/"+old+"/cancel", "{}")
+	if got := a.post(t, path, "{}"); got != old {
+		t.Fatal(got)
+	}
+	a.key = token()
+	for _, id := range []string{parent, child} {
+		if body := a.call(t, "POST", "jobs/"+id+"/runs", "{}", 409); !strings.Contains(body, "正在取消") {
+			t.Fatal(body)
+		}
+	}
+	at := time.Now().Truncate(5*time.Minute).Unix() + 300
+	due := stamp(at - 300)
+	must(t, c.db.Exec("UPDATE plans SET due=? WHERE id<>?", due, middle))
+	for range 2 {
+		must(t, c.schedule(at))
+	}
+	rows, e := c.db.Query(`SELECT (SELECT count(*) FROM queue),
+ (SELECT count(*) FROM queue WHERE job=? AND state='queued'),
+ (SELECT count(*) FROM plans WHERE due=?),
+ (SELECT count(*) FROM requests),(SELECT count(*) FROM run_flows),
+ (SELECT count(*) FROM activity WHERE action='合并触发')`, independent, due)
+	must(t, e)
+	if strings.Join(rows[0], ",") != "2,1,2,1,0,0" {
+		t.Fatal(rows)
+	}
+	must(t, c.db.Transaction(func() error {
+		if err := c.due(at, parent); err != nil {
+			return err
+		}
+		return c.finish(old, "canceled", "已取消")
+	}))
+	for range 2 {
+		must(t, c.schedule(at))
+	}
+	retry := a.post(t, path, "{}")
+	if retry == old {
+		t.Fatal("new key bound to canceled attempt")
+	}
+	rows, e = c.db.Query(`SELECT count(*),count(DISTINCT q.job),sum(p.due=?),sum(f.pending_due=?)
+ FROM queue q JOIN plans p ON p.id=q.job JOIN plan_freshness f ON f.job=q.job WHERE q.state='queued'`, stamp(at+300), due)
+	must(t, e)
+	if strings.Join(rows[0], ",") != "4,4,3,3" {
+		t.Fatal(rows)
+	}
+	for range 4 {
+		ran, e := c.runOne(t.Context())
+		must(t, e)
+		if !ran {
+			t.Fatal("missing run")
+		}
+	}
+	rows, e = c.db.Query(`SELECT q.job FROM queue q JOIN snapshots s ON s.id=q.id WHERE q.state='succeeded' AND s.status='ready' ORDER BY q.rowid`)
+	must(t, e)
+	if len(rows) != 4 || rows[0][0] != independent {
+		t.Fatal(rows)
+	}
+}
+
+func TestDueBehindCanceledDependency(t *testing.T) {
+	f := setup(t)
+	c := f.c
+	a := f.login(t, "owner", "admin", "")
+	first := a.job(t)
+	middle := a.post(t, "jobs", strings.Replace(planBody, "文档备份", "中间", 1))
+	last := a.post(t, "jobs", strings.Replace(planBody, "文档备份", "后置", 1))
+	writeFlow(t, a, middle, flowRule{Before: first}, 200)
+	writeFlow(t, a, last, flowRule{Before: middle}, 200)
+	path := "jobs/" + last + "/runs"
+	old := a.post(t, path, "{}")
+	parent := a.post(t, "jobs/"+first+"/runs", "{}")
+	select {
+	case <-c.wake:
+	default:
+		t.Fatal("missing enqueue notification")
+	}
+	a.post(t, "runs/"+parent+"/cancel", "{}")
+	select {
+	case <-c.wake:
+	default:
+		t.Fatal("waiting descendants not notified")
+	}
+	a.key = token()
+	a.call(t, "POST", path, "{}", 409)
+	at := time.Now().Truncate(5*time.Minute).Unix() + 300
+	must(t, c.db.Exec("UPDATE plans SET due=? WHERE id=?", stamp(at), last))
+	must(t, c.schedule(at))
+	rows, e := c.db.Query("SELECT p.due,f.pending_due FROM plans p JOIN plan_freshness f ON f.job=p.id WHERE p.id=?", last)
+	must(t, e)
+	if len(rows) != 1 || rows[0][0] != stamp(at) || rows[0][1] != stamp(at) {
+		t.Fatal(rows)
+	}
+	// The original chain must fail against its own canceled prerequisite.
+	for range 2 {
+		ready, err := c.readyRun(time.Now())
+		must(t, err)
+		if ready != nil {
+			t.Fatal(ready)
+		}
+	}
+	must(t, c.schedule(at))
+	next := a.post(t, path, "{}")
+	if next == old {
+		t.Fatal("slot lost to failed chain")
+	}
+	rows, e = c.db.Query("SELECT state,count(*) FROM queue GROUP BY state ORDER BY state")
+	must(t, e)
+	if len(rows) != 3 || rows[0][0] != "canceled" || rows[0][1] != "1" || rows[1][0] != "failed" || rows[1][1] != "2" || rows[2][0] != "queued" || rows[2][1] != "3" {
+		t.Fatal(rows)
+	}
+}
