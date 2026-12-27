@@ -426,6 +426,10 @@ func (t Target) probe(ctx context.Context, init bool, primary, reserved string, 
 		}
 	}
 	if init && !preview {
+		// Confirm directory fsync support before creating a persistent marker.
+		if err = t.sftpBarrier(ctx, nil, receipt{}, nil); err != nil {
+			return report, err
+		}
 		putErr := o.put(marker, []byte(report.ID))
 		if t.ObjectLockMode != "" && putErr != nil {
 			return report, putErr
@@ -434,7 +438,13 @@ func (t Target) probe(ctx context.Context, init bool, primary, reserved string, 
 			return report, fmt.Errorf("初始化目标池失败: %w", errors.Join(putErr, err))
 		}
 	}
+	if err = t.sftpBarrier(ctx, &report, receipt{}, nil); err != nil {
+		return report, err
+	}
 	if f, ok := o.(*fileObjects); ok {
+		if err = f.dir.Sync(); err != nil {
+			return report, err
+		}
 		var stat unix.Statfs_t
 		if unix.Fstatfs(int(f.dir.Fd()), &stat) == nil {
 			free := stat.Bavail * uint64(stat.Bsize)

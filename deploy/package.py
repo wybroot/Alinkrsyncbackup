@@ -36,7 +36,7 @@ with tarfile.open(package, "w:gz") as archive:
                  "targets.example.json", "check_pools.py", "setup.py", "check_setup.py", "check_recovery.py"):
         archive.add(root / "deploy" / name, name)
     # Only explicitly listed public files belong in a distributable archive.
-    for name in ("LICENSE", "LICENSE-Go", "assets/console.png"):
+    for name in ("LICENSE", "LICENSE-Go", "LICENSE-SFTP", "assets/console.png"):
         archive.add(root / name, name, recursive=False)
     # The package keeps example configurations at its root.
     readme = (root / "README.md").read_text(encoding="utf-8")

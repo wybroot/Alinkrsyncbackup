@@ -143,6 +143,9 @@ func (c *Console) probeTarget(w http.ResponseWriter, r *http.Request, s session,
 	msg := "目标读写及清理测试通过"
 	if err != nil {
 		msg = "目标探测失败，请核对连接、池标识和读写权限"
+		if failure := backup.RemoteFailure(err); failure != nil {
+			msg = failure.Error()
+		}
 	} else if register {
 		msg = "目标池登记及读回测试通过"
 	}

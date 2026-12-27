@@ -33,7 +33,7 @@ var (
 
 // RemoteFailure returns a fixed public message without vendor or transport details.
 func RemoteFailure(err error) error {
-	for _, kind := range []error{ErrSFTPHostKey, ErrSFTPPending, ErrS3Throttle, ErrS3Denied, ErrS3Unavailable, ErrS3Transport} {
+	for _, kind := range []error{ErrSFTPHostKey, ErrSFTPPending, ErrSFTPSync, ErrS3Throttle, ErrS3Denied, ErrS3Unavailable, ErrS3Transport} {
 		if errors.Is(err, kind) {
 			return kind
 		}

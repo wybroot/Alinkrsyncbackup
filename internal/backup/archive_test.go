@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -186,9 +187,17 @@ func TestOpenSSHTransfer(t *testing.T) {
 		t.Skip("no local SFTP subsystem")
 	}
 	s, src := setup(t)
-	target := Target{Driver: "sftp", Root: t.TempDir(), ID: newID()}
+	_, ssh, _, _, _ := sshFixture(t, func(ctx context.Context, kind, value string) *exec.Cmd {
+		if kind != "subsystem" || value != "sftp" {
+			return nil
+		}
+		return exec.CommandContext(ctx, server)
+	})
+	target := Target{Driver: "sftp", Root: t.TempDir(), ID: newID(), Host: ssh.Host, Port: ssh.Port, User: ssh.User, Identity: ssh.Identity, KnownHosts: ssh.KnownHosts}
 	local := func(ctx context.Context) objects {
-		return &remoteObjects{ctx: ctx, target: target, args: []string{"-q", "-b", "-", "-D", server}}
+		o, err := target.open(ctx)
+		must(t, err)
+		return o
 	}
 	o := local(t.Context())
 	must(t, o.put(marker, []byte(target.ID)))
@@ -253,4 +262,45 @@ func TestReconcileCopyIdentity(t *testing.T) {
 	check(v.Job, v.Digest, false, true)
 	must(t, os.Remove(filepath.Join(target.Root, marker)))
 	check(v.Job, v.Digest, false, true)
+}
+
+func TestArchiveReservesIndexAndReceipt(t *testing.T) {
+	s, src := setup(t)
+	target := archiveTarget(t, s)
+	v := save(t, s, src)
+	_, entries, err := s.Verify(t.Context(), v.ID)
+	must(t, err)
+	o, err := target.open(t.Context())
+	must(t, err)
+	defer o.close()
+	// Enough for the payload alone. Neither the index nor the receipt should
+	// be written. The verified part is available to the next attempt.
+	free := uint64(v.Bytes)
+	_, err = s.publishArchive(t.Context(), target, o, ProbeResult{Free: &free}, v, entries, nil)
+	if err == nil || err.Error() != "目标可用空间不足" || free != 0 {
+		t.Fatal("missing capacity failure", err, free)
+	}
+	for _, suffix := range []string{".commit", ".index"} {
+		paths, err := filepath.Glob(filepath.Join(target.Root, "*"+suffix))
+		must(t, err)
+		if len(paths) != 0 {
+			t.Fatal("unexpected metadata", paths)
+		}
+	}
+	free = 1 << 20
+	_, err = s.publishArchive(t.Context(), target, o, ProbeResult{Free: &free}, v, entries, nil)
+	must(t, err)
+	for _, suffix := range []string{".commit", ".index"} {
+		paths, err := filepath.Glob(filepath.Join(target.Root, "*"+suffix))
+		must(t, err)
+		if len(paths) != 1 {
+			t.Fatal(paths)
+		}
+		st, err := os.Stat(paths[0])
+		must(t, err)
+		free += uint64(st.Size())
+	}
+	if free != 1<<20 {
+		t.Fatal("incorrect charge for metadata or reused part", free)
+	}
 }

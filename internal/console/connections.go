@@ -313,7 +313,11 @@ func (c *Console) connectionAction(w http.ResponseWriter, r *http.Request) {
 		err = c.store.Probe(ctx, v.src)
 	}
 	if err != nil || ctx.Err() != nil {
-		fail(w, 422, "连接测试失败，请检查目录、挂载、服务及凭据权限。新本地池需使用空目录")
+		message := "连接测试失败，请检查目录、挂载、服务及凭据权限。新本地池需使用空目录"
+		if failure := backup.RemoteFailure(err); failure != nil {
+			message = failure.Error()
+		}
+		fail(w, 422, message)
 		return
 	}
 	c.mu.Lock()

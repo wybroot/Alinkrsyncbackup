@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+
+	"github.com/pkg/sftp"
 )
 
 func TestSFTPArchiveRecovery(t *testing.T) {
@@ -164,5 +166,101 @@ func TestSFTPInterruptedUpload(t *testing.T) {
 				t.Fatal("expected partial file", stat.Size())
 			}
 		}
+	}
+}
+
+func TestSFTPCapacity(t *testing.T) {
+	for _, v := range []sftp.StatVFS{
+		{Blocks: 5}, {Frsize: 10}, {Blocks: 5, Frsize: 2, Bavail: 6},
+		{Blocks: 1 << 63, Frsize: 2, Bavail: 1},
+	} {
+		var p ProbeResult
+		p.sftpCapacity(&v)
+		if p.Free != nil || p.Total != nil {
+			t.Fatal("invalid statvfs reported as valid", v)
+		}
+	}
+	for _, available := range []uint64{0, 3} {
+		var p ProbeResult
+		p.sftpCapacity(&sftp.StatVFS{Blocks: 10, Bsize: 4096, Frsize: 1024, Bfree: 7, Bavail: available})
+		if p.Total == nil || *p.Total != 10240 || p.Free == nil || *p.Free != available*1024 {
+			t.Fatal("expected non-root available space in fragment units", p)
+		}
+	}
+}
+
+func TestSFTPCommitRequiresSync(t *testing.T) {
+	const server = "/usr/lib/openssh/sftp-server"
+	for _, path := range []string{server, "/usr/bin/sftp", "/usr/bin/ssh"} {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			t.Skip(path + " unavailable")
+		}
+	}
+	s, src := setup(t)
+	v := save(t, s, src)
+	root := t.TempDir()
+	var deny atomic.Value
+	deny.Store("fsync")
+	ctx, ssh, _, _, _ := sshFixture(t, func(ctx context.Context, kind, value string) *exec.Cmd {
+		if kind != "subsystem" || value != "sftp" {
+			return nil
+		}
+		args := []string{"-d", root}
+		if request := deny.Load().(string); request != "" {
+			args = append(args, "-P", request)
+		}
+		return exec.CommandContext(ctx, server, args...)
+	})
+	target := Target{Driver: "sftp", Root: root, Host: ssh.Host, Port: ssh.Port, User: ssh.User, Identity: ssh.Identity, KnownHosts: ssh.KnownHosts}
+	if _, err := target.Probe(ctx, true, s.Pool); !errors.Is(err, ErrSFTPSync) {
+		t.Fatal("missing fsync must prevent initialization", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, marker)); !os.IsNotExist(err) {
+		t.Fatal("unexpected marker", err)
+	}
+	deny.Store("statvfs")
+	probe, err := target.Probe(ctx, true, s.Pool)
+	must(t, err)
+	if probe.Total != nil || probe.Free != nil {
+		t.Fatal("statvfs unavailable", probe)
+	}
+	target.ID = probe.ID
+	deny.Store("")
+	probe, err = target.Probe(ctx, false, s.Pool)
+	must(t, err)
+	if probe.Total == nil || probe.Free == nil || *probe.Total == 0 || *probe.Free > *probe.Total {
+		t.Fatal("missing or invalid capacity", probe)
+	}
+	// The hard link can succeed even when the server stops supporting fsync.
+	_, err = s.CopyPinned(ctx, target, v.Job, v.copyPoint(), func(p CopyProgress) {
+		if p.Phase == "发布" {
+			deny.Store("fsync")
+		}
+	})
+	if !errors.Is(err, ErrSFTPSync) {
+		t.Fatal("accepted commit without sync", err)
+	}
+	path := filepath.Join(root, v.ID+".commit")
+	before, err := os.Stat(path)
+	must(t, err)
+	if ok, err := target.ReconcileCopy(ctx, s.Config, v.Job, v.copyPoint(), nil); ok || !errors.Is(err, ErrSFTPSync) {
+		t.Fatal("reconciled without sync", ok, err)
+	}
+	must(t, target.Recheck(ctx, s.Config, v.Job, v.copyPoint(), nil))
+	dest := filepath.Join(t.TempDir(), "out")
+	_, err = target.ReadArchive(ctx, filepath.Join(s.state, "config.json"), v.ID, dest, false)
+	must(t, err)
+	b, err := os.ReadFile(filepath.Join(dest, "keep"))
+	must(t, err)
+	if string(b) != "keep" {
+		t.Fatal("read-only recovery failed")
+	}
+	deny.Store("")
+	ok, err := target.ReconcileCopy(ctx, s.Config, v.Job, v.copyPoint(), nil)
+	must(t, err)
+	after, err := os.Stat(path)
+	must(t, err)
+	if !ok || !os.SameFile(before, after) {
+		t.Fatal("expected original receipt after retry")
 	}
 }

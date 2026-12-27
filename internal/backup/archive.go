@@ -70,6 +70,18 @@ type archiveWriter struct {
 	progress ProgressFunc
 }
 
+// Charge only fresh writes, including the index and receipt. Probe values are
+// estimates, so the caller must also handle errors from the actual write.
+func (w *archiveWriter) reserve(size int) error {
+	if w.free != nil {
+		if *w.free < uint64(size) {
+			return errors.New("目标可用空间不足")
+		}
+		*w.free -= uint64(size)
+	}
+	return nil
+}
+
 func (w *archiveWriter) flush() error {
 	if len(w.buf) == 0 {
 		return nil
@@ -102,11 +114,8 @@ func (w *archiveWriter) flush() error {
 			part.Tag = newID()
 			key = w.r.part(n, part.Tag)
 		}
-		if w.free != nil {
-			if *w.free < uint64(len(w.buf)) {
-				return errors.New("目标可用空间不足")
-			}
-			*w.free -= uint64(len(w.buf))
+		if err := w.reserve(len(w.buf)); err != nil {
+			return err
 		}
 		if err := w.o.put(key, w.buf); err != nil {
 			return fmt.Errorf("分卷 %d 写入失败: %w", n+1, err)
@@ -425,6 +434,9 @@ func (s *Store) publishArchive(ctx context.Context, t Target, o objects, report 
 		if err = proof.verify(t, idx, true, p); err != nil {
 			return empty, err
 		}
+		if err = t.confirmPublication(ctx, o, prior, idx, p); err != nil {
+			return empty, err
+		}
 		return v, checkID(o, t.ID)
 	}
 	if !errors.Is(err, os.ErrNotExist) {
@@ -462,6 +474,14 @@ func (s *Store) publishArchive(ctx context.Context, t Target, o objects, report 
 		return empty, errors.New("目标索引超过 256 MiB")
 	}
 	r.Index = digest(raw)
+	r.Signature = ed25519.Sign(priv, r.message())
+	data, err := json.Marshal(r)
+	if err != nil {
+		return empty, err
+	}
+	if err = writer.reserve(len(raw) + len(data)); err != nil {
+		return empty, err
+	}
 	if err = o.put(r.index(), raw); err != nil {
 		return empty, err
 	}
@@ -487,8 +507,6 @@ func (s *Store) publishArchive(ctx context.Context, t Target, o objects, report 
 		return empty, err
 	}
 	p.emit("发布", v.Bytes, v.Entries, v)
-	r.Signature = ed25519.Sign(priv, r.message())
-	data, _ := json.Marshal(r)
 	putErr := o.put(r.key(), data)
 	got, err := readReceipt(o, t, s.Config, v.ID)
 	if err != nil {
@@ -500,7 +518,28 @@ func (s *Store) publishArchive(ctx context.Context, t Target, o objects, report 
 	if err = proof.verify(t, fetched, true, p); err != nil {
 		return empty, err
 	}
+	if err = t.confirmPublication(ctx, o, r, fetched, p); err != nil {
+		return empty, err
+	}
 	return v, checkID(o, t.ID)
+}
+
+// A visible receipt can follow a lost acknowledgement or a failed directory
+// sync. Confirm it again before accepting a retry, even without the primary.
+func (t Target) confirmPublication(ctx context.Context, o objects, r receipt, idx *archiveIndex, p ProgressFunc) error {
+	if t.Driver == "sftp" {
+		if p != nil {
+			p(CopyProgress{Phase: "确认 SFTP 文件和目录落盘"})
+		}
+		return t.sftpBarrier(ctx, nil, r, idx)
+	}
+	if paced, ok := o.(pacedStore); ok {
+		o = paced.objects
+	}
+	if f, ok := o.(*fileObjects); ok {
+		return f.dir.Sync()
+	}
+	return nil
 }
 
 // ReadArchive verifies and optionally restores without opening the primary pool.
@@ -512,7 +551,7 @@ func (t Target) ReadArchiveFrom(ctx context.Context, file, key, id, dest string,
 	if err != nil {
 		return nil, err
 	}
-	return t.readArchive(ctx, cfg, id, dest, owners, nil, false)
+	return t.readArchive(ctx, cfg, id, dest, owners, nil, archiveRead)
 }
 
 var errNoReceipt = errors.New("目标尚无发布记录")
@@ -521,7 +560,10 @@ var errNoReceipt = errors.New("目标尚无发布记录")
 // independently. Only absence of the receipt permits another upload. Missing
 // indexes, parts, or pool markers must not trigger writes.
 func (t Target) ReconcileCopy(ctx context.Context, cfg Config, job string, point CopyPoint, p ProgressFunc) (bool, error) {
-	err := t.Recheck(ctx, cfg, job, point, p)
+	result, err := t.readArchive(ctx, cfg, point.ID, "", false, p, archiveReconcile)
+	if err == nil {
+		err = point.check(job, result.(Version))
+	}
 	if errors.Is(err, errNoReceipt) {
 		return false, nil
 	}
@@ -530,13 +572,23 @@ func (t Target) ReconcileCopy(ctx context.Context, cfg Config, job string, point
 
 // Recheck needs only the trusted public configuration, even after primary expiry.
 func (t Target) Recheck(ctx context.Context, cfg Config, job string, point CopyPoint, p ProgressFunc) error {
-	result, err := t.readArchive(ctx, cfg, point.ID, "", false, p, true)
+	result, err := t.readArchive(ctx, cfg, point.ID, "", false, p, archiveRecheck)
 	if err != nil {
 		return err
 	}
 	return point.check(job, result.(Version))
 }
-func (t Target) readArchive(ctx context.Context, cfg Config, id, dest string, owners bool, p ProgressFunc, checkLock bool) (any, error) {
+
+type archiveMode uint8
+
+const (
+	archiveRead archiveMode = iota
+	archiveRecheck
+	archiveReconcile
+)
+
+func (t Target) readArchive(ctx context.Context, cfg Config, id, dest string, owners bool, p ProgressFunc, mode archiveMode) (any, error) {
+	checkLock := mode != archiveRead
 	o, err := t.open(ctx)
 	if err != nil {
 		return nil, err
@@ -572,6 +624,11 @@ func (t Target) readArchive(ctx context.Context, cfg Config, id, dest string, ow
 		}
 		if err = proof.verify(t, idx, true, p); err != nil {
 			return nil, err
+		}
+		if mode == archiveReconcile {
+			if err = t.confirmPublication(ctx, o, r, idx, p); err != nil {
+				return nil, err
+			}
 		}
 		return idx.Source.Version, checkID(o, t.ID)
 	}

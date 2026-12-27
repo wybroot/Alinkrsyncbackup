@@ -162,7 +162,7 @@ func TestScheduledReplicaPauseResume(t *testing.T) {
 }
 
 func TestCopyRemoteErrors(t *testing.T) {
-	for _, failure := range []error{backup.ErrSFTPHostKey, backup.ErrSFTPPending, backup.ErrS3Throttle, backup.ErrS3Denied, backup.ErrS3Unavailable, backup.ErrS3Transport, backup.ErrObjectLock} {
+	for _, failure := range []error{backup.ErrSFTPHostKey, backup.ErrSFTPPending, backup.ErrSFTPSync, backup.ErrS3Throttle, backup.ErrS3Denied, backup.ErrS3Unavailable, backup.ErrS3Transport, backup.ErrObjectLock} {
 		if got := copyError(fmt.Errorf("分卷 7 读取失败: private detail %w", failure)); got != failure.Error() {
 			t.Fatal(got)
 		}
