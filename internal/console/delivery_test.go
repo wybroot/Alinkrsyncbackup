@@ -66,6 +66,9 @@ func TestWebRestoreAuthorizationAndRollback(t *testing.T) {
 		t.Fatal(view)
 	}
 	confirm := `{"ID":"` + id + `","Confirm":"original"}`
+	must(t, f.c.db.Exec("UPDATE deliveries SET state='interrupted' WHERE id=?", id))
+	ops.call(t, "POST", "restores/rollback", confirm, 403)
+	must(t, f.c.db.Exec("UPDATE deliveries SET state='preview' WHERE id=?", id))
 	owner.call(t, "POST", "restores/apply", confirm, 403)
 	ops.call(t, "POST", "restores/apply", `{"ID":"`+id+`"}`, 403)
 	ops.call(t, "POST", "restores/apply", confirm, 200)
@@ -78,10 +81,24 @@ func TestWebRestoreAuthorizationAndRollback(t *testing.T) {
 		}
 	}
 	check("secret file")
-	ops.call(t, "POST", "restores/rollback", confirm, 200)
+	must(t, os.Rename(file, file+".saved"))
+	must(t, os.WriteFile(file, []byte("newer"), 0600))
+	ops.call(t, "POST", "restores/rollback", confirm, 409)
+	check("newer")
+	must(t, os.Rename(file+".saved", file))
+	var reverted struct{ Report backup.DeliveryReport }
+	must(t, json.Unmarshal([]byte(ops.call(t, "POST", "restores/rollback", confirm, 200)), &reverted))
+	if reverted.Report.Written != 1 || reverted.Report.State != "reverted" {
+		t.Fatal(reverted)
+	}
+	rows, err := f.c.db.Query("SELECT outcome FROM activity WHERE action LIKE '恢复 rollback %' AND target=? ORDER BY seq", id+" "+version)
+	must(t, err)
+	if len(rows) != 4 || rows[0][0] != "recorded" || rows[1][0] != "failed" || rows[2][0] != "recorded" || rows[3][0] != "succeeded" {
+		t.Fatal(rows)
+	}
 	check("live")
 	got := ops.call(t, "GET", "dashboard", "", 200)
-	if !strings.Contains(got, "reverted") || !strings.Contains(got, "rollback reverted") {
+	if !strings.Contains(got, `"operation":"rollback"`) || !strings.Contains(got, "reverted") || !strings.Contains(got, "rollback reverted") {
 		t.Fatal(got)
 	}
 	other := f.login(t, "viewer", "restorer", "db")

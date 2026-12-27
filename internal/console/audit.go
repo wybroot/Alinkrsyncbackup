@@ -46,6 +46,8 @@ func auditSchema(db *catalog.DB) error {
 func auditResult(db *catalog.DB, actor, action, target, state string) error {
 	switch state {
 	case "failed", "succeeded", "partial", "canceled":
+	case "reverted":
+		state = "succeeded"
 	case "stopped":
 		state = "canceled"
 	case "interrupted":

@@ -2,15 +2,22 @@
 function deliveryTable(){
  return table("我的恢复记录",["创建时间 / 恢复 ID","目标 / 源版本","状态","进度或结果","操作"],(data.deliveries||[]).map(r=>{
   const report=JSON.parse(r.result||"{}");
-  const rollback=r.policy==="replace"&&["succeeded","partial","failed","interrupted"].includes(r.state);
+  const rollback=r.policy==="replace"&&["apply","rollback"].includes(r.operation)&&["succeeded","partial","failed","interrupted"].includes(r.state);
+  const counts=rollbackCounts(report,r.operation);
   return [when(r.created)+"<small>"+esc(r.id)+"</small>",esc(r.target)+"<small>"+esc(r.origin)+"</small>",badge(r.state),
-   r.phase?progress(r):esc("已写 "+(report.Written||0)+" 项 · 重名 "+(report.Conflicts||0)+" 项"),
+   r.phase?progress(r)+(counts?"<small>"+counts+"</small>":""):counts||esc("已写 "+(report.Written||0)+" 项 · 重名 "+(report.Conflicts||0)+" 项"),
    button("details","详情",r.id)+(rollback?button("rollback","回退覆盖",r.id):"")];
  }));
 }
-function reportHTML(r){
- return `<p>共 ${esc(r.Items)} 项 · ${size(r.Bytes)} · 可用 ${size(r.Free)}</p>
- <p>重名 ${esc(r.Conflicts)} 项 · 已写 ${esc(r.Written)} 项 · 跳过或属性差异 ${esc(r.Skipped)} 项</p>
+function rollbackCounts(r,operation){
+ if(operation!=="rollback"||!r.Rollback||r.Unchanged==null)return "";
+ return esc("本次回退 "+r.Written+" 项 · 已是原状 "+r.Unchanged+" 项");
+}
+function reportHTML(r,operation){
+ const counts=rollbackCounts(r,operation);
+ const summary=counts?"<p>计划覆盖 "+esc(r.Items)+" 项 · "+counts+"</p>":`<p>共 ${esc(r.Items)} 项 · ${size(r.Bytes)} · 可用 ${size(r.Free)}</p>
+ <p>重名 ${esc(r.Conflicts)} 项 · 已写 ${esc(r.Written)} 项 · 跳过或属性差异 ${esc(r.Skipped)} 项</p>`;
+ return `${summary}
  ${r.Rollback?"<small>回退记录 "+esc(r.Rollback)+"</small>":""}
  ${(r.Details||[]).length>=100?"<p class=hint>仅显示前 100 条提示，请同时核对冲突总数。</p>":""}
  <div class="scroll">${(r.Details||[]).map(x=>"<p>"+esc(x)+"</p>").join("")}</div>

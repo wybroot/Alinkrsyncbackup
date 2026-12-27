@@ -761,8 +761,8 @@ document.addEventListener("click",async e=>{
   if(op==="restore"){restoreEditor(id);return}
   if(op==="details"||op==="rollback"){
    const r=data.deliveries.find(x=>x.id===id);
-   if(op==="details")show("恢复详情 · "+r.target,r.result?reportHTML(JSON.parse(r.result)):esc(r.phase));
-   else confirmDelivery(id,r.target,true,true,"<p>仅回退本次覆盖的文件。新增文件会保留，已变更的文件将阻止回退。</p>");
+   if(op==="details")show("恢复详情 · "+r.target,r.result?reportHTML(JSON.parse(r.result),r.operation):esc(r.phase));
+   else confirmDelivery(id,r.target,true,true,"<p>回退前会核对所有覆盖项，保留新增文件。请先暂停业务写入，执行中发生变化可能导致部分回退。</p>");
    return;
   }
   if(op==="replica-filter"){focusList=focusList==="replica-alert"?"":"replica-alert";render();return}

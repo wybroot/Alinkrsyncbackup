@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
@@ -29,10 +30,11 @@ type move struct {
 type installation struct {
 	AgentPolicy
 	Delivery
-	root   int
-	dir    string
-	result *DeliveryReport
-	moves  []move
+	root        int
+	previewRoot fileState
+	dir         string
+	result      *DeliveryReport
+	moves       []move
 }
 
 var changed = errors.New("目标有变动，已停止，请核对已写项并重新预览")
@@ -163,12 +165,24 @@ func (i *installation) plan(entries []Entry) error {
 	}
 	r.Items = len(i.moves)
 	r.Rollback = i.dir
-	raw, err := json.Marshal([]any{i.AgentPolicy, root, i.moves})
+	i.previewRoot = root
+	r.Before, err = planDigest(i.AgentPolicy, root, i.moves, i.Policy)
+	return err
+}
+
+// Bind the new journal format to the signed preview. A missing Root in a
+// current record must never silently downgrade it to RC1 validation.
+const rollbackPrefix = "r2:"
+
+func planDigest(policy AgentPolicy, root fileState, moves []move, action string) (string, error) {
+	raw, err := json.Marshal([]any{policy, root, moves})
 	if err != nil {
-		return err
+		return "", err
 	}
-	r.Before = digest(raw)
-	return nil
+	if action == "replace" {
+		return rollbackPrefix + digest(raw), nil
+	}
+	return digest(raw), nil
 }
 func (i *installation) apply(ctx context.Context, in io.Reader) error {
 	if err := os.Mkdir(i.dir, 0700); err != nil {
@@ -206,13 +220,14 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 			i.warn(m.Name, err)
 		}
 		m.New, err = stateAt(fd, slot)
-		if err != nil || m.New.Hash != m.Entry.SHA256 {
+		if err != nil ||
+			m.New.Hash != m.Entry.SHA256 {
 			return errors.New("暂存内容无法读回")
 		}
 	}
 	// Persist the full intended exchange before making any business change.
 	// After a crash the two inode/hash pairs unambiguously identify its outcome.
-	raw, err := json.Marshal(journal{i.Delivery, i.moves})
+	raw, err := json.Marshal(journal{Request: i.Delivery, Moves: i.moves, Root: &i.previewRoot})
 	if err != nil {
 		return err
 	}
@@ -255,7 +270,7 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 		case "skip", "merge":
 			continue
 		}
-		if err = installOne(dest, fd, n, m, false); err != nil {
+		if _, err = installOne(dest, fd, n, m, install); err != nil {
 			return fmt.Errorf("写入 %q 失败，已写 %d 项: %w", m.Name, i.result.Written, err)
 		}
 		i.result.Written++
@@ -331,26 +346,36 @@ func dirMeta(root int, m move, owners bool) error {
 	}
 	return unix.Fsync(fd)
 }
-func installOne(root, stage, n int, m move, rollback bool) error {
+
+type installMode int
+
+const (
+	install installMode = iota
+	checkRollback
+	undoInstall
+)
+
+// The boolean reports a completed write, excluding checks and idempotent retries.
+func installOne(root, stage, n int, m move, mode installMode) (bool, error) {
 	parent, err := directory(root, filepath.Dir(m.Name))
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer unix.Close(parent)
 	base := filepath.Base(m.Name)
 	slot := fmt.Sprint(n)
 	current, err := stateAt(parent, base)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if m.Entry.Mode&unix.S_IFMT == unix.S_IFDIR {
 		if current.Inode != 0 {
-			return changed
+			return false, changed
 		}
 		if err = unix.Mkdirat(parent, base, 0700); err != nil {
-			return err
+			return false, err
 		}
-		return unix.Fsync(parent)
+		return true, unix.Fsync(parent)
 	}
 	before, after := m.Old, m.New
 	flags := uint(unix.RENAME_EXCHANGE)
@@ -358,25 +383,28 @@ func installOne(root, stage, n int, m move, rollback bool) error {
 		before = fileState{}
 		flags = unix.RENAME_NOREPLACE
 	}
-	if rollback {
+	if mode != install {
 		before, after = after, before
 	}
 	saved, err := stateAt(stage, slot)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if rollback && current == after && saved == before {
-		return nil
+	if mode != install && current == after && saved == before {
+		return false, nil
 	}
 	if current != before || saved != after {
-		return changed
+		return false, changed
+	}
+	if mode == checkRollback {
+		return false, nil
 	}
 	if err = unix.Renameat2(stage, slot, parent, base, flags); err != nil {
-		return err
+		return false, err
 	}
 	actual, err := stateAt(parent, base)
 	if err != nil || actual != after {
-		return changed
+		return false, changed
 	}
 	if flags == unix.RENAME_EXCHANGE {
 		previous, err := stateAt(stage, slot)
@@ -385,34 +413,89 @@ func installOne(root, stage, n int, m move, rollback bool) error {
 			// Keep its bytes, and undo only while the installed inode is still ours.
 			if s, e := stateAt(parent, base); e == nil && s == after {
 				if e = unix.Renameat2(stage, slot, parent, base, unix.RENAME_EXCHANGE); e != nil {
-					return errors.Join(changed, e)
+					return false, errors.Join(changed, e)
 				}
 			}
-			return changed
+			return false, changed
 		}
 	}
-	return errors.Join(unix.Fsync(parent), unix.Fsync(stage))
+	return true, errors.Join(unix.Fsync(parent), unix.Fsync(stage))
 }
 
 type journal struct {
 	Request Delivery
 	Moves   []move
+	Root    *fileState `json:",omitempty"`
 }
 
-func (i *installation) rollback(ctx context.Context) error {
-	raw, err := readRegular(filepath.Join(i.dir, "journal.json"))
+func (i *installation) matches(j journal) bool {
+	q := j.Request
+	if len(j.Moves) == 0 || q.Operation != "apply" || q.Policy != "replace" ||
+		q.ID != i.ID || q.Target != i.Target || q.Actor != i.Actor || q.Version != i.Version ||
+		q.Job != i.Job || q.Digest != i.Digest || q.Before == "" || q.Before != i.Before ||
+		q.Path != i.Path || q.Isolated != i.Isolated || q.Owners != i.Delivery.Owners {
+		return false
+	}
+	for _, m := range j.Moves {
+		if m.Name != string(m.Entry.Path) || !filepath.IsLocal(m.Name) || filepath.Clean(m.Name) != m.Name || m.Name == "." {
+			return false
+		}
+		switch m.Action {
+		case "replace":
+			if q.Isolated || m.Entry.Mode&unix.S_IFMT != unix.S_IFREG ||
+				m.Old.Mode&unix.S_IFMT != unix.S_IFREG || m.New.Mode&unix.S_IFMT != unix.S_IFREG ||
+				m.New.Hash != m.Entry.SHA256 || m.Old.Inode == 0 || m.New.Inode == 0 {
+				return false
+			}
+		case "create", "merge", "skip":
+			if m.Old.Mode&unix.S_IFMT == unix.S_IFREG && m.Entry.Mode&unix.S_IFMT == unix.S_IFREG {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	// RC1 journals predate the root snapshot. Both formats still require
+	// matching live and saved file states before each exchange.
+	if j.Root == nil {
+		return !strings.HasPrefix(i.Before, rollbackPrefix) && len(i.Before) == sha256.Size*2
+	}
+	root, err := stateAt(i.root, ".")
+	if err != nil || root.Device != j.Root.Device || root.Inode != j.Root.Inode {
+		return false
+	}
+	// Only New is populated after preview. Rebuild the signed request's
+	// preview digest to detect a damaged or incomplete list of moves.
+	planned := make([]move, len(j.Moves))
+	for n, m := range j.Moves {
+		m.New = fileState{}
+		planned[n] = m
+	}
+	before, err := planDigest(i.AgentPolicy, *j.Root, planned, q.Policy)
+	return err == nil && before == i.Before
+}
+
+func (i *installation) rollback(ctx context.Context, work int) error {
+	missing := errors.New("未找到可核对的回退记录")
+	stage, err := directory(work, i.ID)
 	if err != nil {
-		return errors.New("未找到可核对的回退记录")
+		return missing
+	}
+	defer unix.Close(stage)
+	fd, err := beneath(stage, "journal.json", unix.O_RDONLY|unix.O_NONBLOCK)
+	if err != nil {
+		return missing
+	}
+	file := os.NewFile(uintptr(fd), "journal.json")
+	defer file.Close()
+	if info, e := file.Stat(); e != nil || !info.Mode().IsRegular() {
+		return missing
 	}
 	var j journal
-	if json.Unmarshal(raw, &j) != nil || j.Request.Target != i.Target || j.Request.ID != i.ID || j.Request.Version != i.Version || j.Request.Before != i.Before || j.Request.Actor != i.Actor || j.Request.Policy != "replace" {
+	dec := json.NewDecoder(file)
+	if dec.Decode(&j) != nil || dec.Decode(new(any)) != io.EOF || !i.matches(j) {
 		return errors.New("回退记录与原计划不符")
 	}
-	stage, err := os.Open(i.dir)
-	if err != nil {
-		return err
-	}
-	defer stage.Close()
 	i.result.Rollback = i.dir
 	for _, m := range j.Moves {
 		if m.Action == "replace" {
@@ -420,18 +503,27 @@ func (i *installation) rollback(ctx context.Context) error {
 		}
 	}
 	i.result.Items = i.result.Conflicts
-	for n := len(j.Moves) - 1; n >= 0; n-- {
-		if err = ctx.Err(); err != nil {
-			return err
+	// Refuse known conflicts before touching any file. Check again during
+	// the reverse pass because business writers do not hold our work lock.
+	for _, mode := range []installMode{checkRollback, undoInstall} {
+		for n := len(j.Moves) - 1; n >= 0; n-- {
+			if err = ctx.Err(); err != nil {
+				return err
+			}
+			m := j.Moves[n]
+			if m.Action != "replace" {
+				continue
+			}
+			written, err := installOne(i.root, stage, n, m, mode)
+			if written {
+				i.result.Written++
+			} else if mode == undoInstall && err == nil {
+				i.result.Unchanged++
+			}
+			if err != nil {
+				return fmt.Errorf("回退 %q 失败: %w", m.Name, err)
+			}
 		}
-		m := j.Moves[n]
-		if m.Action != "replace" {
-			continue
-		}
-		if err = installOne(i.root, int(stage.Fd()), n, m, true); err != nil {
-			return fmt.Errorf("回退 %q 失败: %w", m.Name, err)
-		}
-		i.result.Written++
 	}
 	i.result.State = "succeeded"
 	return nil

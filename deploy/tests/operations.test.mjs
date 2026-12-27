@@ -1461,3 +1461,16 @@ test("capacity charts exclude future and invalid readings and explain forecast r
  assert.match(report,/文件系统已变更&lt;img&gt; · 从 .* 重新统计/);
  assert.doesNotMatch(report,/<img>|约 \d+ 天/);
 });
+
+test("interrupted previews cannot roll back and replay reports only actual changes",()=>{
+ const {run}=consoleUI();
+ run('data.deliveries=[{id:"r",operation:"preview",policy:"replace",state:"interrupted",phase:"服务中断"}]');
+ assert.doesNotMatch(run("deliveryTable()"),/回退覆盖/);
+ run('data.deliveries[0].operation="apply"');
+ assert.match(run("deliveryTable()"),/回退覆盖/);
+ run('Object.assign(data.deliveries[0],{operation:"rollback",state:"reverted",phase:"",result:JSON.stringify({Rollback:"work",Items:3,Written:0,Unchanged:3})})');
+ assert.match(run("deliveryTable()"),/本次回退 0 项 · 已是原状 3 项/);
+ assert.doesNotMatch(run("deliveryTable()"),/回退覆盖/);
+ assert.match(run('reportHTML({Rollback:"work",Items:3,Written:1,Unchanged:2},"rollback")'),/本次回退 1 项 · 已是原状 2 项/);
+ assert.doesNotMatch(run('reportHTML({Rollback:"work",Items:3,Written:3},"rollback")'),/已是原状/);
+});

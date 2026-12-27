@@ -152,7 +152,7 @@ func (c *Console) deliveryView(s session, out map[string]any) error {
 	}
 	out["destinations"] = ds
 	rawDenied, _ := json.Marshal(denied)
-	rows, err := c.records("id origin target state phase result created policy", `SELECT id,origin,target,state,phase,result,created,json_extract(request,'$.Policy') FROM deliveries WHERE actor=? AND `+deliveryScopeSQL+` AND target<>'' AND target NOT IN (SELECT value FROM json_each(?) WHERE value IS NOT NULL) AND coalesce(json_extract(request,'$.Role'),?)=? ORDER BY rowid DESC LIMIT 100`, s.Name, s.Scope, s.Scope, s.Scope, string(rawDenied), s.Role, s.Role)
+	rows, err := c.records("id origin target state phase result created policy operation", `SELECT id,origin,target,state,phase,result,created,json_extract(request,'$.Policy'),json_extract(request,'$.Operation') FROM deliveries WHERE actor=? AND `+deliveryScopeSQL+` AND target<>'' AND target NOT IN (SELECT value FROM json_each(?) WHERE value IS NOT NULL) AND coalesce(json_extract(request,'$.Role'),?)=? ORDER BY rowid DESC LIMIT 100`, s.Name, s.Scope, s.Scope, s.Scope, string(rawDenied), s.Role, s.Role)
 	out["deliveries"] = rows
 	return err
 }
@@ -254,7 +254,7 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 				}
 				state = "running"
 			} else {
-				if q.Policy != "replace" || !slices.Contains([]string{"succeeded", "partial", "interrupted", "failed"}, rows[0][1]) || q.Before == "" {
+				if (q.Operation != "apply" && q.Operation != "rollback") || q.Policy != "replace" || !slices.Contains([]string{"succeeded", "partial", "interrupted", "failed"}, rows[0][1]) || q.Before == "" {
 					return denied
 				}
 				q.Expires = now() + 600

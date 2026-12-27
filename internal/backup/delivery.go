@@ -42,6 +42,7 @@ type DeliveryReport struct {
 	Bytes                              int64
 	Free                               uint64
 	Conflicts, Skipped, Written, Items int
+	Unchanged                          int
 	Details                            []string
 }
 
@@ -350,7 +351,7 @@ func receive(ctx context.Context, p AgentPolicy, pub ed25519.PublicKey, in io.Re
 	defer root.Close()
 	op := installation{AgentPolicy: p, Delivery: q, root: int(root.Fd()), dir: filepath.Join(p.Work, q.ID), result: &result}
 	if q.Operation == "rollback" {
-		err = op.rollback(ctx)
+		err = op.rollback(ctx, int(work.Fd()))
 		return result, err
 	}
 	if q.Operation != "preview" && q.Operation != "apply" {
