@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"golang.org/x/sys/unix"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,5 +103,25 @@ func TestRsyncExitObservation(t *testing.T) {
 	stop()
 	if runRsync(canceled, []string{"--version"}, nil) == nil || len(stages) != 2 {
 		t.Fatal("invented exit code")
+	}
+}
+
+func TestLocalSenderMetadata(t *testing.T) {
+	s, dir := setup(t)
+	name := "文档 ' $HOME ; &"
+	folder := filepath.Join(dir, name)
+	must(t, os.Mkdir(folder, 0700))
+	file := filepath.Join(folder, "合同")
+	must(t, os.WriteFile(file, []byte("original"), 0640))
+	// A user-supplied rsync xattr must not replace native ownership or mode.
+	must(t, unix.Setxattr(file, "user.rsync.%stat", []byte("100777 0,0 54123:54321"), 0))
+	src := Source{Local: folder}
+	must(t, s.Probe(t.Context(), src))
+	v, err := s.Backup(t.Context(), "local", src)
+	must(t, err)
+	_, entries, err := s.Verify(t.Context(), v.ID)
+	must(t, err)
+	if len(entries) != 1 || entries[0].Mode&0777 != 0640 || entries[0].UID != uint32(os.Getuid()) || entries[0].GID != uint32(os.Getgid()) {
+		t.Fatal(entries)
 	}
 }

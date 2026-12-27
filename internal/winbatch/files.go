@@ -168,6 +168,20 @@ func (m Manifest) Write(dir string) (string, error) {
 	return Hash(raw), errors.Join(err, f.Close())
 }
 
+// Compare resolved paths after expanding Windows short components. Using
+// the same spelling on both sides also catches nested output via an alias.
+func stageDirectory(path string) (string, error) {
+	expanded, err := expandDirectory(path)
+	if err != nil {
+		return "", err
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil || !strings.EqualFold(real, expanded) {
+		return "", ErrUnsafe
+	}
+	return real, nil
+}
+
 func stage(src, to string, fn func(string, string) error) error {
 	if src == "" || to == "" {
 		return ErrUnsafe
@@ -180,12 +194,15 @@ func stage(src, to string, fn func(string, string) error) error {
 	if err != nil {
 		return err
 	}
-	for _, p := range []string{src, filepath.Dir(to)} {
-		real, err := filepath.EvalSymlinks(p)
-		if err != nil || !strings.EqualFold(real, p) {
-			return ErrUnsafe
-		}
+	src, err = stageDirectory(src)
+	if err != nil {
+		return ErrUnsafe
 	}
+	parent, err := stageDirectory(filepath.Dir(to))
+	if err != nil {
+		return ErrUnsafe
+	}
+	to = filepath.Join(parent, filepath.Base(to))
 	rel, err := filepath.Rel(strings.ToUpper(src), strings.ToUpper(to))
 	if err == nil && filepath.IsLocal(rel) {
 		return ErrUnsafe

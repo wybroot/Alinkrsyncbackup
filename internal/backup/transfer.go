@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -73,7 +74,7 @@ func (s *Store) source(src Source) (string, []string, error) {
 			}
 			return p + "/", []string{"--no-owner", "--no-group", "--chmod=Du=rwx,Dgo=,Fu=rw,Fgo="}, nil
 		}
-		return p + "/", []string{"-M--fake-super"}, nil
+		return p + "/", nil, nil
 	}
 	if !sshName.MatchString(src.Host) || !sshName.MatchString(src.User) || src.Port < 1 || src.Port > 65535 {
 		return "", nil, errors.New("SSH 主机、用户或端口无效")
@@ -169,6 +170,15 @@ func (b *limitedError) Write(p []byte) (int, error) {
 
 func (s *Store) transfer(ctx context.Context, source string, flags []string, basis, tree string) error {
 	args := []string{"-rlptog", "--numeric-ids", "--checksum", "--modify-window=-1", "--one-file-system", "--timeout=300", "--stats"}
+	if strings.HasPrefix(source, "/") && !slices.Contains(flags, "--no-owner") {
+		// Keep fake-super on the receiver only. In local mode rsync 3.2.8
+		// can lose its destination argument with -M--fake-super. Start a
+		// local sender over pipes instead. The fixed dummy host becomes
+		// sh's $0. File names are sent over the pipe, never as shell code.
+		source = "local:" + source
+		args = append(args, "--whole-file", "--fake-super", "--secluded-args",
+			"--rsync-path=/usr/bin/rsync", "-e", `/bin/sh -c 'exec "$@"'`)
+	}
 	args = append(args, flags...)
 	if basis != "" {
 		args = append(args, "--link-dest="+basis)
