@@ -47,6 +47,30 @@ func deliveryRequest(s session, q backup.Delivery) string {
 	return string(raw)
 }
 
+// Called in the startup transaction. A lost acknowledgement leaves the
+// receiver's actual state unknown, even if it completed the exchange.
+func (c *Console) recoverDeliveries() error {
+	rows, err := c.db.Query(`SELECT id,origin,actor,CASE state
+		WHEN 'running' THEN 'apply' WHEN 'reverting' THEN 'rollback'
+		WHEN 'previewing' THEN 'preview' WHEN 'downloading' THEN 'download' END
+		FROM deliveries WHERE state IN ('running','reverting','previewing','downloading')
+		ORDER BY rowid`)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if err := auditResult(c.db, row[2], "恢复 "+row[3]+" interrupted", row[0]+" "+row[1], "interrupted"); err != nil {
+			return err
+		}
+	}
+	// Completed previews also expire on restart, but have no unfinished operation.
+	return c.db.Exec(`UPDATE deliveries SET state='interrupted',phase=CASE
+		WHEN state IN ('preview','previewing') THEN '服务重启，请重新预览'
+		WHEN state='downloading' THEN '服务中断，请核对下载文件'
+		ELSE '服务中断，未确认结果，请核对恢复目标' END
+		WHERE state IN ('running','previewing','downloading','reverting','preview')`)
+}
+
 func (c *Console) ConfigureDestinations(path string) error {
 	if path == "" {
 		return nil

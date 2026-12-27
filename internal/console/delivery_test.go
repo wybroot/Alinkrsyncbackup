@@ -66,6 +66,12 @@ func TestWebRestoreAuthorizationAndRollback(t *testing.T) {
 		t.Fatal(view)
 	}
 	confirm := `{"ID":"` + id + `","Confirm":"original"}`
+	must(t, f.c.db.Exec("UPDATE deliveries SET request=json_set(request,'$.Expires',unixepoch()) WHERE id=?", id))
+	ops.call(t, "POST", "restores/apply", confirm, 403)
+	if _, err := os.Stat(filepath.Join(work, id)); !os.IsNotExist(err) {
+		t.Fatal("expired preview reached the receiver", err)
+	}
+	must(t, f.c.db.Exec("UPDATE deliveries SET request=json_set(request,'$.Expires',unixepoch()+600) WHERE id=?", id))
 	must(t, f.c.db.Exec("UPDATE deliveries SET state='interrupted' WHERE id=?", id))
 	ops.call(t, "POST", "restores/rollback", confirm, 403)
 	must(t, f.c.db.Exec("UPDATE deliveries SET state='preview' WHERE id=?", id))
@@ -104,4 +110,135 @@ func TestWebRestoreAuthorizationAndRollback(t *testing.T) {
 	other := f.login(t, "viewer", "restorer", "db")
 	other.call(t, "POST", "restores/download", input, 403)
 	other.call(t, "POST", "restores/browse", input, 403)
+}
+
+func TestInterruptedDeliveryAudit(t *testing.T) {
+	f := setup(t)
+	states := map[string]string{
+		"running": "apply", "reverting": "rollback", "previewing": "preview", "downloading": "download",
+		"preview": "", "succeeded": "", "interrupted": "",
+	}
+	for state := range states {
+		must(t, f.c.db.Exec("INSERT INTO deliveries(id,origin,actor,host,target,config,request,state) VALUES(?,?,'writer','web','original','','{}',?)", state, "version-"+state, state))
+	}
+	// Fail after the audit inserts. Neither the events nor any state changes
+	// may survive a failed startup transaction.
+	must(t, f.c.db.Exec(`CREATE TRIGGER stop_delivery_recovery BEFORE UPDATE OF state ON deliveries
+		WHEN NEW.state='interrupted' BEGIN SELECT RAISE(ABORT,'interrupted recovery'); END`))
+	if c, err := Open(t.Context(), f.state, f.path, f.c.store); err == nil {
+		c.Close()
+		t.Fatal("expected startup rollback")
+	}
+	must(t, f.c.db.Exec("DROP TRIGGER stop_delivery_recovery"))
+	rows, err := f.c.db.Query(`SELECT count(*),(SELECT count(*) FROM activity WHERE actor='writer')
+		FROM deliveries WHERE state<>id`)
+	must(t, err)
+	if len(rows) != 1 || rows[0][0] != "0" || rows[0][1] != "0" {
+		t.Fatal("partial recovery persisted", rows)
+	}
+	reopen := func() {
+		t.Helper()
+		f.c.Close()
+		c, err := Open(t.Context(), f.state, f.path, f.c.store)
+		must(t, err)
+		f.c = c
+		f.handler = c.Handler()
+	}
+	reopen()
+	reopen()
+	for state, op := range states {
+		rows, err := f.c.db.Query("SELECT state FROM deliveries WHERE id=?", state)
+		must(t, err)
+		want := "interrupted"
+		if state == "succeeded" {
+			want = state
+		}
+		if len(rows) != 1 || rows[0][0] != want {
+			t.Fatalf("%s after restart: %v", state, rows)
+		}
+		events, err := f.c.db.Query("SELECT actor,action,outcome FROM activity WHERE target=?", state+" version-"+state)
+		must(t, err)
+		if op == "" {
+			if len(events) != 0 {
+				t.Fatalf("unexpected event for %s: %v", state, events)
+			}
+			continue
+		}
+		if len(events) != 1 || events[0][0] != "writer" || events[0][1] != "恢复 "+op+" interrupted" || events[0][2] != "failed" {
+			t.Fatalf("missing or duplicate event for %s: %v", state, events)
+		}
+	}
+}
+
+// Simulate the controller losing its final commit after the receiver has
+// exchanged files. Only receiver state tells us whether a retry must write.
+func TestRestoreRestartAfterExchange(t *testing.T) {
+	f := setup(t)
+	a := f.login(t, "writer", "admin", "")
+	job := a.job(t)
+	version := a.post(t, "jobs/"+job+"/runs", "{}")
+	ran, err := f.c.runOne(t.Context())
+	must(t, err)
+	if !ran {
+		t.Fatal("missing source backup")
+	}
+	work := t.TempDir()
+	must(t, os.Chmod(work, 0700))
+	dest := backup.Destination{Root: f.src, Original: "web", Work: work, Allow: []string{"writer"}, Replace: []string{"writer"}}
+	cfg := filepath.Join(t.TempDir(), "destinations.json")
+	raw, err := json.Marshal(map[string]backup.Destination{"original": dest})
+	must(t, err)
+	must(t, os.WriteFile(cfg, raw, 0600))
+	must(t, f.c.ConfigureDestinations(cfg))
+	file := filepath.Join(f.src, "报告")
+	must(t, os.WriteFile(file, []byte("business"), 0600))
+	initial, err := os.Stat(file)
+	must(t, err)
+	var preview struct{ ID string }
+	must(t, json.Unmarshal([]byte(a.call(t, "POST", "restores/preview", `{"Version":"`+version+`","Target":"original","Policy":"replace"}`, 200)), &preview))
+	id := preview.ID
+	confirm := `{"ID":"` + id + `","Confirm":"original"}`
+	loseCommit := func(op, want string) {
+		t.Helper()
+		must(t, f.c.db.Exec(`CREATE TRIGGER reject_delivery_result BEFORE INSERT ON activity
+			WHEN NEW.action IN ('恢复 apply succeeded','恢复 rollback reverted')
+			BEGIN SELECT RAISE(ABORT,'lost result'); END`))
+		a.call(t, "POST", "restores/"+op, confirm, 500)
+		must(t, f.c.db.Exec("DROP TRIGGER reject_delivery_result"))
+		data, err := os.ReadFile(file)
+		must(t, err)
+		if string(data) != want {
+			t.Fatalf("%s: receiver has %q", op, data)
+		}
+		f.c.Close()
+		c, err := Open(t.Context(), f.state, f.path, f.c.store)
+		must(t, err)
+		f.c = c
+		f.handler = c.Handler()
+		must(t, c.ConfigureDestinations(cfg))
+		a.call(t, "POST", "sessions", `{"Name":"writer","Password":"test-password"}`, 200)
+		a.call(t, "POST", "restores/apply", confirm, 403)
+		var dashboard struct{ Deliveries, Audit []record }
+		must(t, json.Unmarshal([]byte(a.call(t, "GET", "dashboard?audit=1&target="+id+"&outcome=failed", "", 200)), &dashboard))
+		if len(dashboard.Deliveries) != 1 || dashboard.Deliveries[0]["state"] != "interrupted" || dashboard.Deliveries[0]["operation"] != op ||
+			len(dashboard.Audit) == 0 || dashboard.Audit[0]["action"] != "恢复 "+op+" interrupted" {
+			t.Fatalf("lost %s result: %+v", op, dashboard)
+		}
+	}
+	loseCommit("apply", "secret file")
+	extra := filepath.Join(f.src, "new")
+	must(t, os.WriteFile(extra, []byte("keep"), 0600))
+	loseCommit("rollback", "business")
+	var result struct{ Report backup.DeliveryReport }
+	must(t, json.Unmarshal([]byte(a.call(t, "POST", "restores/rollback", confirm, 200)), &result))
+	if result.Report.State != "reverted" || result.Report.Written != 0 || result.Report.Unchanged != 1 {
+		t.Fatal(result.Report)
+	}
+	current, err := os.Stat(file)
+	must(t, err)
+	data, err := os.ReadFile(extra)
+	must(t, err)
+	if !os.SameFile(initial, current) || string(data) != "keep" {
+		t.Fatal("business files changed on retry")
+	}
 }

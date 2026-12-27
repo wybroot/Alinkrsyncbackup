@@ -351,7 +351,7 @@ func Open(ctx context.Context, state, path string, store *backup.Store) (*Consol
 		if e = c.recoverDrills(); e != nil {
 			return e
 		}
-		if err := db.Exec("UPDATE deliveries SET state='interrupted',phase='服务中断，核对目标后处理' WHERE state IN ('running','previewing','downloading','reverting','preview')"); err != nil {
+		if err := c.recoverDeliveries(); err != nil {
 			return err
 		}
 		// Close orphan attempts before requeueing. A restored control
