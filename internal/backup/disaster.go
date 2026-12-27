@@ -625,11 +625,11 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 				return err
 			}
 			if existing[v.ID] {
-				rows, err := s.db.Query("SELECT job,started,digest,data_time FROM snapshots JOIN runs USING(id) JOIN protection USING(id) WHERE id=?", v.ID)
+				match, err := s.matchesIndex(v)
 				if err != nil {
 					return err
 				}
-				if len(rows) != 1 || !v.matchesIndex(rows[0][0], rows[0][1], rows[0][2], rows[0][3]) {
+				if !match {
 					return fmt.Errorf("控制库与签名冲突 %s", v.ID)
 				}
 				if err := s.db.Exec("UPDATE snapshots SET status='ready' WHERE id=?", v.ID); err != nil {

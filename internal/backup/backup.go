@@ -63,9 +63,28 @@ func (v Version) dataTime() string {
 	return v.Started
 }
 
-func (v Version) matchesIndex(job, started, digest, dataTime string) bool {
+// Both online verification and control recovery run this check inside the
+// transaction that marks a version ready, after the slow filesystem read.
+func (s *Store) matchesIndex(v Version) (bool, error) {
+	rows, err := s.db.Query(`SELECT p.data_time,b.version,b.job,b.batch,b.exported
+ FROM runs r JOIN snapshots s ON s.id=r.id JOIN protection p ON p.id=r.id
+ LEFT JOIN batches b ON b.version=r.id
+ WHERE r.id=? AND r.job=? AND r.started=? AND r.state='succeeded'
+ AND s.digest=? AND s.entries=? AND s.bytes=?
+ AND NOT EXISTS (SELECT 1 FROM removals WHERE id=r.id)`,
+		v.ID, v.Job, v.Started, v.Digest, strconv.Itoa(v.Entries), strconv.FormatInt(v.Bytes, 10))
+	if err != nil || len(rows) != 1 {
+		return false, err
+	}
+	row := rows[0]
 	at, err := time.Parse(time.RFC3339Nano, v.dataTime())
-	return err == nil && job == v.Job && started == v.Started && digest == v.Digest && matchesDataTime(at, dataTime)
+	if err != nil || !matchesDataTime(at, row[0]) {
+		return false, nil
+	}
+	if v.Export == nil {
+		return row[1] == "", nil
+	}
+	return row[1] == v.ID && row[2] == v.Job && row[3] == v.Export.ID && row[4] == v.Export.Exported, nil
 }
 
 func (s *Store) register(v Version) error {
@@ -183,7 +202,7 @@ func (s *Store) verifyVersion(ctx context.Context, id string, report ProgressFun
 	if err := s.checkPrimary(s.location(id)); err != nil {
 		return Version{}, nil, errors.Join(poolFailure, err)
 	}
-	rows, err := s.db.Query("SELECT job,started,digest,status,data_time FROM runs JOIN snapshots USING(id) LEFT JOIN protection USING(id) WHERE id=? AND id NOT IN (SELECT id FROM removals)", id)
+	rows, err := s.db.Query("SELECT job,status FROM runs JOIN snapshots USING(id) WHERE id=? AND id NOT IN (SELECT id FROM removals)", id)
 	if err != nil {
 		return Version{}, nil, err
 	}
@@ -191,20 +210,26 @@ func (s *Store) verifyVersion(ctx context.Context, id string, report ProgressFun
 		return Version{}, nil, errors.New("版本不存在或未提交")
 	}
 	v, entries, err := s.verifyTreeProgress(ctx, s.version(id), id, report)
-	if err == nil && !v.matchesIndex(rows[0][0], rows[0][1], rows[0][2], rows[0][4]) {
-		err = errors.New("版本与索引不一致")
-	}
 	if ctx.Err() != nil {
 		return Version{}, nil, ctx.Err()
 	}
 	if poolErr := s.checkPrimary(s.location(id)); poolErr != nil {
 		return Version{}, nil, errors.Join(poolFailure, poolErr)
 	}
-	status := "ready"
-	if err != nil {
-		status = "suspect"
-	}
 	dbErr := s.db.Transaction(func() error {
+		if err == nil {
+			match, e := s.matchesIndex(v)
+			if e != nil {
+				return e
+			}
+			if !match {
+				err = errors.New("版本与索引不一致")
+			}
+		}
+		status := "ready"
+		if err != nil {
+			status = "suspect"
+		}
 		if err := s.db.Exec("UPDATE snapshots SET status=? WHERE id=?", status, id); err != nil {
 			return err
 		}
@@ -214,7 +239,7 @@ func (s *Store) verifyVersion(ctx context.Context, id string, report ProgressFun
 		if status == "suspect" {
 			// Other versions can share the same inode. Schedule one pass when
 			// damage is first detected, without repeatedly requeuing suspects.
-			if rows[0][3] == "ready" {
+			if rows[0][1] == "ready" {
 				if err := s.db.Exec("UPDATE protection SET requested=1 WHERE id IN (SELECT id FROM runs JOIN snapshots USING(id) WHERE job=? AND status='ready')", rows[0][0]); err != nil {
 					return err
 				}
