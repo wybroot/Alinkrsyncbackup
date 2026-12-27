@@ -163,6 +163,12 @@ func TestReplicaChronologyAndDrillSelection(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
+	setTime(2, "2020-05-01T00:00:00.999999998Z")
+	tied, e := c.replicaRetention(admin, rep, action{ReplicaPolicy: &replicaPolicy{Enabled: true, Recent: 2}})
+	must(t, e)
+	if got := tied.(replicaPreview); got.Candidates != 0 || got.Versions[2].Reason != "最近份数" {
+		t.Fatal("split equal times at cutoff", got)
+	}
 	setTime(2, "2020-05-01T00:00:00Z")
 	setTime(1, "2020-05-01T08:00:00.999999999+08:00")
 	if got := preview(); got.Candidates != 1 || got.Versions[1].Candidate || got.Versions[2].Keeper == "" {

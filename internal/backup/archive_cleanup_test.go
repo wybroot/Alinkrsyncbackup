@@ -2,9 +2,11 @@ package backup
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestArchiveCleanupResume(t *testing.T) {
@@ -13,11 +15,35 @@ func TestArchiveCleanupResume(t *testing.T) {
 	v := save(t, s, src)
 	_, e := s.Replicate(t.Context(), target, v.ID, nil)
 	must(t, e)
-	manifest, e := target.PrepareRemoval(t.Context(), s.Config, v.ID, v.Job, v.Digest)
+	must(t, os.WriteFile(filepath.Join(src, "keep"), []byte("latest"), 0600))
+	latest := save(t, s, src)
+	_, e = s.Replicate(t.Context(), target, latest.ID, nil)
+	must(t, e)
+	other := archiveTarget(t, s)
+	// Leave only the independent target and a public trust file available.
+	trust := filepath.Join(t.TempDir(), "config.json")
+	public := Config{Repo: s.Repo, Public: s.Public, Pool: s.Pool}
+	cfg, e := json.Marshal(public)
+	must(t, e)
+	must(t, os.WriteFile(trust, cfg, 0600))
+	s.Close()
+	for _, dir := range []string{s.Pool, src, s.state} {
+		must(t, os.Rename(dir, dir+".offline"))
+	}
+	old := RemovalPoint{v.ID, v.Digest, v.Started}
+	keep := RemovalPoint{latest.ID, latest.Digest, latest.Started}
+	for _, pair := range [][2]RemovalPoint{{keep, old}, {keep, keep}, {old, {keep.ID, keep.Digest, old.DataTime}}} {
+		if _, err := target.PrepareRemoval(t.Context(), public, v.Job, pair[0], pair[1]); !errors.Is(err, ErrRemovalTime) {
+			t.Fatal("unsafe retention order", err)
+		}
+	}
+	at, e := time.Parse(time.RFC3339Nano, keep.DataTime)
+	must(t, e)
+	keep.DataTime = at.In(time.FixedZone("UTC+8", 8*3600)).Format(time.RFC3339Nano)
+	manifest, e := target.PrepareRemoval(t.Context(), public, v.Job, old, keep)
 	must(t, e)
 	var m archiveRemoval
 	must(t, json.Unmarshal([]byte(manifest), &m))
-	other := archiveTarget(t, s)
 	if other.FinishRemoval(t.Context(), v.ID, manifest) == nil {
 		t.Fatal("wrong pool accepted")
 	}
@@ -53,5 +79,13 @@ func TestArchiveCleanupResume(t *testing.T) {
 	must(t, e)
 	if string(data) != "keep" {
 		t.Fatal("unrelated file changed")
+	}
+	dest := filepath.Join(t.TempDir(), "recovered")
+	_, e = target.ReadArchive(t.Context(), trust, latest.ID, dest, false)
+	must(t, e)
+	got, e := os.ReadFile(filepath.Join(dest, "keep"))
+	must(t, e)
+	if string(got) != "latest" {
+		t.Fatal("newest archive no longer recoverable")
 	}
 }

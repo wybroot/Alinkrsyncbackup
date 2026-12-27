@@ -65,7 +65,8 @@ func cleanupCandidate(v replicaPreview, origin string) (string, bool) {
 
 type cleanupWork struct {
 	copy, replica, ticket, origin, job, sum, manifest string
-	keeper, keeperSum, preview                        string
+	preview                                           string
+	candidate, keeper                                 backup.RemovalPoint
 	target                                            backup.Target
 }
 
@@ -82,16 +83,22 @@ func (c *Console) validateCleanup(w *cleanupWork) error {
 	if !ok || w.preview != "" && w.preview != v.Token {
 		return problem("保留条件已变化")
 	}
-	rows, e := c.db.Query(`SELECT k.digest FROM copies k JOIN replicas r ON r.id=k.replica
- JOIN replica_cleanup x ON x.copy=? WHERE k.replica=? AND k.origin=? AND r.enabled=1
- AND x.ticket=? AND x.state='waiting' AND x.due<=unixepoch()`, w.copy, w.replica, keeper, w.ticket)
+	rows, e := c.db.Query(`SELECT k.digest,k.data_time,c.data_time FROM copies k JOIN replicas r ON r.id=k.replica
+ JOIN copies c ON c.id=? AND c.replica=k.replica AND c.origin=? AND c.digest=?
+ JOIN replica_cleanup x ON x.copy=c.id WHERE k.replica=? AND k.origin=? AND r.enabled=1
+ AND x.ticket=? AND x.state='waiting' AND x.due<=unixepoch()`, w.copy, w.origin, w.sum, w.replica, keeper, w.ticket)
 	if e != nil {
 		return e
 	}
 	if len(rows) != 1 {
 		return problem("清理申请已变化或复制任务暂停")
 	}
-	w.preview, w.keeper, w.keeperSum = v.Token, keeper, rows[0][0]
+	candidate := backup.RemovalPoint{ID: w.origin, Digest: w.sum, DataTime: rows[0][2]}
+	retained := backup.RemovalPoint{ID: keeper, Digest: rows[0][0], DataTime: rows[0][1]}
+	if w.preview != "" && (w.candidate != candidate || w.keeper != retained) {
+		return problem("副本记录已变化")
+	}
+	w.preview, w.candidate, w.keeper = v.Token, candidate, retained
 	return nil
 }
 
@@ -131,10 +138,7 @@ func (c *Console) cleanupOne(parent context.Context) (bool, error) {
 	ctx = backup.WithBandwidth(ctx, settings.CopyKiB)
 	if w.manifest == "" && err == nil {
 		var manifest string
-		err = w.target.Recheck(ctx, c.store.Config, w.keeper, w.job, w.keeperSum, nil)
-		if err == nil {
-			manifest, err = w.target.PrepareRemoval(ctx, c.store.Config, w.origin, w.job, w.sum)
-		}
+		manifest, err = w.target.PrepareRemoval(ctx, c.store.Config, w.job, w.candidate, w.keeper)
 		if err == nil && ctx.Err() == nil {
 			c.mu.Lock()
 			err = c.db.Transaction(func() error {
@@ -170,7 +174,9 @@ func (c *Console) cleanupOne(parent context.Context) (bool, error) {
 		var bad problem
 		if err != nil && w.manifest == "" {
 			msg := "副本读回或目标校验失败，请检查后重新申请"
-			if errors.As(err, &bad) {
+			if errors.Is(err, backup.ErrRemovalTime) {
+				msg = backup.ErrRemovalTime.Error()
+			} else if errors.As(err, &bad) {
 				msg = bad.Error()
 			}
 			active, e := c.db.Query("SELECT 1 FROM replica_cleanup WHERE copy=? AND ticket=? AND state='waiting'", w.copy, w.ticket)

@@ -114,7 +114,7 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 	}
 	healthy := 0
 	var keeper string
-	var keeperAt time.Time
+	var keeperAt, cutoff time.Time
 	for pos, v := range copies {
 		d := replicaPoint{Origin: v[0], State: v[1], DataTime: v[2], Cleanup: v[11], Ticket: v[12], Detail: v[13]}
 		if d.Due, err = strconv.ParseInt(v[14], 10, 64); err != nil {
@@ -145,7 +145,10 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 			reasons = append(reasons, "未完成或待核对")
 		} else {
 			healthy++
-			if healthy <= p.Recent {
+			if healthy == p.Recent {
+				cutoff = times[pos]
+			}
+			if healthy <= p.Recent || times[pos].Equal(cutoff) {
 				reasons = append(reasons, "最近份数")
 			}
 			if at-d.Published < int64(p.Days)*86400 {

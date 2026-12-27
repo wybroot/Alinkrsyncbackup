@@ -99,6 +99,29 @@ func TestReplicaCleanup(t *testing.T) {
 		t.Fatal(e)
 	}
 	updateTime(original)
+	// A plausible timestamp can agree in both tables and preserve the
+	// apparent order, but still disagree with the signed remote record.
+	for _, i := range []int{0, 1} {
+		d := preview(action{}).Versions[i]
+		request()
+		when, e := time.Parse(time.RFC3339Nano, d.DataTime)
+		must(t, e)
+		change := func(value string) {
+			must(t, f.c.db.Exec("UPDATE protection SET data_time=? WHERE id=?", value, d.Origin))
+			must(t, f.c.db.Exec("UPDATE copies SET data_time=? WHERE origin=?", value, d.Origin))
+		}
+		change(when.Add(-time.Nanosecond).Format(time.RFC3339Nano))
+		due()
+		after := preview(action{})
+		if len(after.Versions) != 2 || after.Versions[1].Cleanup != "blocked" || !strings.Contains(after.Versions[1].Detail, "时间") {
+			t.Fatal("signed time mismatch accepted", i, after)
+		}
+		for _, id := range []string{old, newest} {
+			_, e = os.Stat(filepath.Join(target.Root, id+".commit"))
+			must(t, e)
+		}
+		change(d.DataTime)
+	}
 	request()
 	keep := filepath.Join(target.Root, newest+".commit")
 	must(t, os.Rename(keep, keep+".offline"))
