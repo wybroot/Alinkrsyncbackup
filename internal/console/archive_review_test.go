@@ -17,7 +17,7 @@ func TestArchiveReview(t *testing.T) {
 	must(t, os.Chmod(work, 0700))
 	d := backup.Destination{Root: root, Work: work, Isolated: true, Allow: []string{"boss", "other"}}
 	c.destinations = map[string]backup.Destination{"safe": d}
-	a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	replicaID := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
 	must(t, os.WriteFile(filepath.Join(f.src, "跳过"), []byte("unused"), 0600))
 	a.post(t, "jobs/"+job+"/runs", "{}")
 	_, err := c.runOne(t.Context())
@@ -35,6 +35,7 @@ func TestArchiveReview(t *testing.T) {
 	other.call(t, "POST", start, "{}", 403)
 	const base = "restore-reviews/"
 	key := a.post(t, start, "{}")
+	checkBusyReplica(t, a, replicaID)
 	other.call(t, "GET", base+key, "", 403)
 	other.call(t, "POST", base+key+"/cancel", "{}", 403)
 	a.call(t, "POST", start, "{}", 403)

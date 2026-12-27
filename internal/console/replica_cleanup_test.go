@@ -42,6 +42,15 @@ func TestReplicaCleanup(t *testing.T) {
 		a.call(t, "POST", path+"cleanup", string(b), 403)
 	}
 	request()
+	a.call(t, "POST", "copies/1/verify", "{}", 403)
+	var result record
+	must(t, json.Unmarshal([]byte(a.call(t, "POST", path+"inspections/run", "{}", 200)), &result))
+	if result["count"] != "1" || result["skipped"] != "1" {
+		t.Fatal(result)
+	}
+	if more, e := f.c.copyOne(t.Context()); e != nil || !more {
+		t.Fatal(more, e)
+	}
 	view := preview(action{})
 	point := view.Versions[1]
 	if point.Cleanup != "waiting" || point.Due < now()+86380 {

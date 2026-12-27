@@ -12,7 +12,7 @@ import (
 func TestArchiveRestoreIndependent(t *testing.T) {
 	f, a, job, target := replicaSetup(t)
 	c := f.c
-	a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	replicaID := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
 	origin := a.post(t, "jobs/"+job+"/runs", "{}")
 	_, err := c.runOne(t.Context())
 	must(t, err)
@@ -70,6 +70,7 @@ func TestArchiveRestoreIndependent(t *testing.T) {
 	rest.call(t, "POST", base+"apply", key, 403)
 	rest.call(t, "POST", base+"preview", input, 403)
 	a.call(t, "POST", "copies/"+copyID+"/verify", "{}", 403)
+	checkBusyReplica(t, a, replicaID)
 	cancel := "archive-restores/" + canceled + "/cancel"
 	a.call(t, "POST", cancel, "{}", 403)
 	rest.call(t, "POST", cancel, "{}", 200)

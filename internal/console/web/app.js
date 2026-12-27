@@ -452,6 +452,7 @@ function runDetailHTML({run:r,attempts,stages=[],latest}){
 }
 function copyRowAction(c){
  if(c.enabled==="0"&&["queued","waiting","failed","succeeded"].includes(c.state))return "<small>复制任务已暂停</small>";
+ if(c.state==="succeeded"&&c.busy==="1")return "<small>副本占用中，暂不能复核</small>";
  if(c.state==="succeeded")return button("recheck","复核副本",c.id);
  if(c.state==="waiting")return button("retry","立即复制",c.id);
  if(c.state==="failed")return button("retry",Number(c.checked)?"重试复核":"重试原版本",c.id);

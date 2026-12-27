@@ -26,9 +26,7 @@ func (c *Console) incidentCopy(s session, id string) (record, error) {
 	rows, err := c.records("copy target origin dataTime bytes checked state phase attempts enabled closed revision busy",
 		`SELECT c.id,r.target,c.origin,c.data_time,c.bytes,c.checked,c.state,c.phase,c.attempts,r.enabled,i.closed,
  (SELECT max(seq) FROM incident_events WHERE incident=i.id),
- EXISTS(SELECT 1 FROM archive_checks WHERE copy=c.id AND state IN ('queued','running','canceling'))
- OR EXISTS(SELECT 1 FROM replica_restores WHERE copy=c.id AND state IN ('queued','running'))
- OR EXISTS(SELECT 1 FROM replica_cleanup WHERE copy=c.id AND state IN ('waiting','deleting'))
+ `+replicaCheckBusy+`
  FROM incidents i JOIN copies c ON c.id=CAST(substr(i.kind,10) AS INTEGER) AND i.kind='readback-'||c.id
  JOIN replicas r ON r.id=c.replica AND r.job=i.job JOIN plans p ON p.id=r.job
  WHERE i.id=? AND (?='*' OR p.host=?)`, id, s.Scope, s.Scope)

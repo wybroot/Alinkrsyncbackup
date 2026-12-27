@@ -95,6 +95,7 @@ func openDB(state string) (*catalog.DB, error) {
 			"CREATE INDEX IF NOT EXISTS restore_retry_parent ON replica_restore_retries(parent)",
 			`CREATE TABLE IF NOT EXISTS replica_restore_sources(run TEXT PRIMARY KEY REFERENCES replica_restores(id) ON DELETE CASCADE,reference INTEGER NOT NULL REFERENCES copies(id))`,
 			`CREATE TABLE IF NOT EXISTS replica_restore_details(run TEXT PRIMARY KEY REFERENCES replica_restores(id) ON DELETE CASCADE,scope TEXT NOT NULL,report TEXT NOT NULL DEFAULT '')`,
+			"CREATE INDEX IF NOT EXISTS replica_restore_copy_run ON replica_restores(copy,id)",
 			"CREATE UNIQUE INDEX IF NOT EXISTS replica_restore_active ON replica_restores(copy) WHERE state IN ('queued','running')",
 			"CREATE INDEX IF NOT EXISTS replica_restore_history ON replica_restores(actor,created)",
 			`CREATE TABLE IF NOT EXISTS backfills(id INTEGER PRIMARY KEY,replica TEXT NOT NULL REFERENCES replicas(id),actor TEXT NOT NULL,created INTEGER NOT NULL,mode TEXT NOT NULL)`,

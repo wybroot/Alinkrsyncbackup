@@ -345,6 +345,8 @@ test("inspection roles, filtering, progress and incident controls",()=>{
  data.inspections=[{job:"first",name:"<demo>",origin:"abc",state:"running",done:"50",bytes:"100",phase:"读回"}];render()`);
  assert.equal(run("historyPath()"),"dashboard?inspections=1&job=first");
  assert.match(html(),/全量巡检/);
+ assert.match(run('inspectionSummary({count:"3",skipped:"2"})'),/队列 3 份，跳过占用中的副本 2 份/);
+ assert.doesNotMatch(run('inspectionSummary({count:"1",skipped:"0"})'),/跳过/);
  assert.match(html(),/调整周期/);
  assert.match(html(),/50%/);
  assert.match(html(),/重新校验/);
@@ -1413,6 +1415,9 @@ test("paused replication blocks work in the list and preserves existing actions"
  assert.match(html(),/立即复制/);
  assert.match(html(),/重试原版本/);
  assert.match(html(),/复核副本/);
+ run('data.copies[2].busy="1";render()');
+ assert.match(html(),/副本占用中/);
+ assert.doesNotMatch(html(),/data-do="recheck"/);
 });
 
 test("copy retry distinguishes a failed upload from a failed recheck",()=>{

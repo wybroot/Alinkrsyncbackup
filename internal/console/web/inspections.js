@@ -51,6 +51,10 @@ function inspectionReport(r){
  };
 }
 
+function inspectionSummary(result){
+ return "新加入巡检队列 "+result.count+" 份"+(Number(result.skipped)>0?"，跳过占用中的副本 "+result.skipped+" 份，相关操作结束后可重新申请":"");
+}
+
 async function inspectionCommand(op,id){
  if(op==="inspection-report"){
   const r=data.inspections.find(x=>x.id===id);
@@ -60,9 +64,9 @@ async function inspectionCommand(op,id){
  const p=data.inspectionPlans.find(x=>inspectionKey(x)===id);
  const location=p.name+" · "+inspectionLocation(p);
  if(op==="inspection-run"){
-  if(!confirm("确认全量巡检「"+location+"」？共 "+p.total+" 份，逻辑大小 "+size(p.bytes)+"。重复申请合并，已失败的副本需单独重试。"))return;
+  if(!confirm("确认全量巡检「"+location+"」？共 "+p.total+" 份，逻辑大小 "+size(p.bytes)+"。重复申请合并，已失败的副本需单独重试。"+(p.replica?"恢复、目录复查、批量读回或清理中的副本会跳过。":"")))return;
   const result=await api(id+"/inspections/run","POST",{});
-  await refresh();toast("新加入巡检队列 "+result.count+" 份");return;
+  await refresh();toast(inspectionSummary(result));return;
  }
  show("调整巡检周期 · "+location,'<form id="inspectionPlan"><label>间隔天数'+(p.replica?"（0 关闭定期复核）":"")+
   '<input type="number" required min="'+(p.replica?0:1)+'" max="365" name="Days" value="'+esc(p.days)+'"></label>'+

@@ -19,7 +19,7 @@ func TestArchiveCheckBatch(t *testing.T) {
 	root, work := t.TempDir(), t.TempDir()
 	must(t, os.Chmod(work, 0700))
 	c.destinations = map[string]backup.Destination{"safe": {Root: root, Work: work, Isolated: true, Allow: []string{"boss", "other", "wrong"}}}
-	a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	replicaID := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
 	must(t, os.Mkdir(filepath.Join(f.src, "dir"), 0700))
 	must(t, os.WriteFile(filepath.Join(f.src, "dir", "empty"), nil, 0600))
 	must(t, os.WriteFile(filepath.Join(f.src, "data"), make([]byte, 16384), 0600))
@@ -94,6 +94,7 @@ func TestArchiveCheckBatch(t *testing.T) {
 	other.call(t, "GET", "archive-checks/"+id, "", 403)
 	other.call(t, "POST", "archive-checks/"+id+"/cancel", "{}", 403)
 	a.call(t, "POST", "copies/1/verify", "{}", 403)
+	checkBusyReplica(t, a, replicaID)
 	a.call(t, "POST", "archive-checks/"+id+"/cancel", "{}", 200)
 	if report(id).Run["state"] != "canceled" {
 		t.Fatal(report(id))

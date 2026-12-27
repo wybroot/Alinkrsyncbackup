@@ -118,3 +118,78 @@ func TestInterruptedInspection(t *testing.T) {
 		t.Fatal(v)
 	}
 }
+
+func checkBusyReplica(t *testing.T, a *client, rep string) {
+	t.Helper()
+	var result record
+	must(t, json.Unmarshal([]byte(a.call(t, "POST", "replicas/"+rep+"/inspections/run", "{}", 200)), &result))
+	if result["count"] != "0" || result["skipped"] != "1" {
+		t.Fatal(result)
+	}
+	rows, e := a.f.c.db.Query("SELECT state FROM copies WHERE replica=? AND id=1", rep)
+	must(t, e)
+	if len(rows) != 1 || rows[0][0] != "succeeded" {
+		t.Fatal(rows)
+	}
+	a.call(t, "POST", "copies/1/verify", "{}", 403)
+	var view struct{ Copies []record }
+	must(t, json.Unmarshal([]byte(a.call(t, "GET", "dashboard?copyState=verified", "", 200)), &view))
+	if len(view.Copies) != 1 || view.Copies[0]["busy"] != "1" {
+		t.Fatal(view)
+	}
+}
+
+func TestInspectionSkipsBusyReplicaOnly(t *testing.T) {
+	f, a, job, _ := replicaSetup(t)
+	rep := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault","Recheck":true}`)
+	c := f.c
+	for range 2 {
+		a.key = token()
+		a.post(t, "jobs/"+job+"/runs", "{}")
+		_, e := c.runOne(t.Context())
+		must(t, e)
+		_, e = c.copyOne(t.Context())
+		must(t, e)
+	}
+	must(t, c.db.Exec("UPDATE copies SET checked=unixepoch()-86400*31 WHERE id=1"))
+	must(t, c.db.Exec(`INSERT INTO replica_restores(id,copy,actor,revision,destination,binding,created,state,phase) VALUES('restore',1,'boss','revision','dest','binding',1,'succeeded','finished')`))
+	must(t, c.db.Exec(`INSERT INTO restore_reviews(id,run,revision,state,created,phase) VALUES('review','restore','revision','queued',1,'waiting')`))
+	run := func(want bool) {
+		t.Helper()
+		more, e := c.copyOne(t.Context())
+		must(t, e)
+		if more != want {
+			t.Fatalf("ran=%v expected %v", more, want)
+		}
+	}
+	run(false)
+	preview := func() replicaPreview {
+		x, e := c.replicaRetention(session{Role: "admin"}, rep, action{ReplicaPolicy: &replicaPolicy{Enabled: true, Recent: 1}})
+		must(t, e)
+		return x.(replicaPreview)
+	}
+	if v := preview(); v.Candidates != 0 {
+		t.Fatal(v)
+	}
+	var result record
+	must(t, json.Unmarshal([]byte(a.call(t, "POST", "replicas/"+rep+"/inspections/run", "{}", 200)), &result))
+	if result["count"] != "1" || result["skipped"] != "1" {
+		t.Fatal(result)
+	}
+	run(true)
+	for _, state := range []string{"running", "canceling"} {
+		must(t, c.db.Exec("UPDATE restore_reviews SET state=?", state))
+		run(false)
+	}
+	must(t, c.db.Exec("UPDATE restore_reviews SET state='canceled'"))
+	if v := preview(); v.Candidates != 1 {
+		t.Fatal(v)
+	}
+	run(true)
+	run(false)
+	rows, e := c.db.Query("SELECT attempts FROM copies ORDER BY id")
+	must(t, e)
+	if len(rows) != 2 || rows[0][0] != "2" || rows[1][0] != "2" {
+		t.Fatal(rows)
+	}
+}

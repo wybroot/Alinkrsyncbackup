@@ -132,8 +132,15 @@ func (c *Console) inspectionAction(s session, id, op string, days *int, copyPlan
 		if rows[0][2] != "1" {
 			return nil, problem("复制计划已暂停，请先恢复复制")
 		}
+		skipped := "0"
 		if copyPlan {
-			err = c.db.Exec("UPDATE copies SET state='queued',phase='已申请副本复核' WHERE replica=? AND checked>0 AND state='succeeded'", id)
+			const eligible = `c.replica=? AND c.checked>0 AND c.state='succeeded'`
+			busy, e := c.db.Query("SELECT count(*) FROM copies c WHERE "+eligible+" AND "+replicaCheckBusy, id)
+			if e != nil {
+				return nil, e
+			}
+			skipped = busy[0][0]
+			err = c.db.Exec("UPDATE copies AS c SET state='queued',phase='已申请副本复核' WHERE "+eligible+" AND NOT "+replicaCheckBusy, id)
 		} else {
 			err = c.db.Exec(`UPDATE protection SET requested=1,expires=0 WHERE requested=0
  AND id IN (SELECT id FROM runs WHERE job=?) AND id NOT IN (SELECT id FROM removals)
@@ -147,10 +154,13 @@ func (c *Console) inspectionAction(s session, id, op string, days *int, copyPlan
 			return nil, e
 		}
 		label = "申请全量巡检 " + count[0][0] + " 个版本"
+		if skipped != "0" {
+			label += "，跳过占用中的副本 " + skipped + " 份"
+		}
 		if e = audit(c.db, s.Name, label, id); e != nil {
 			return nil, e
 		}
-		return record{"id": id, "count": count[0][0]}, nil
+		return record{"id": id, "count": count[0][0], "skipped": skipped}, nil
 	default:
 		return nil, problem("未知巡检操作")
 	}
