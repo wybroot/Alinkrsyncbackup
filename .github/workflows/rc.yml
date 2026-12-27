@@ -88,6 +88,27 @@ jobs:
       - name: Concurrent queue and audit
         run: go test -race -count=1 ./internal/console -run 'TestConcurrentAuditGrowth|TestConcurrentManualAndScheduledRuns|TestCancelingTriggerIsolation|TestDueBehindCanceledDependency'
 
+  notifications:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.24.13'
+      - name: Verify SMTP inbox and retry after lost HTTPS acknowledgement
+        run: |
+          mkdir -p "$RUNNER_TEMP/mailbox"
+          cd "$RUNNER_TEMP/mailbox"
+          curl -fsSL --retry 3 --max-time 120 -o mailpit.tar.gz https://github.com/axllent/mailpit/releases/download/v1.35.1/mailpit-linux-amd64.tar.gz
+          echo 'f4c0d62fcb32faa9747037990dc7667a255224055c9ed482511448fd85e94e20  mailpit.tar.gz' | sha256sum -c -
+          tar -xzf mailpit.tar.gz mailpit
+          cd "$GITHUB_WORKSPACE"
+          go test -tags mailpit -c -o "$RUNNER_TEMP/mailbox/console.test" ./internal/console
+          python3 -B .github/ci/mailbox.py "$RUNNER_TEMP/mailbox/console.test" "$RUNNER_TEMP/mailbox/mailpit"
+
   windows:
     strategy:
       fail-fast: false
