@@ -139,7 +139,7 @@ func TestPrimaryReadIsolation(t *testing.T) {
 		}
 		_, e = s.Restore(ctx, good.ID, "", path("restored-"+good.ID), false)
 		must(t, e)
-		_, e = s.CopyPinned(ctx, target, good.ID, good.Job, good.Digest, nil)
+		_, e = s.CopyPinned(ctx, target, good.Job, good.copyPoint(), nil)
 		must(t, e)
 		if _, err = s.Browse(req(bad), 0); err == nil {
 			t.Fatal("offline cache hit")

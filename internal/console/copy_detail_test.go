@@ -250,3 +250,133 @@ func TestCopyRestartAfterTargetPublication(t *testing.T) {
 		t.Fatal(string(data))
 	}
 }
+
+// Two agreeing indexes are not independent evidence of the backup time.
+// Test initial publication, recovery after a lost receipt and offline recheck.
+func TestCopySignedTime(t *testing.T) {
+	for _, mode := range []string{"publish", "reconcile", "recheck"} {
+		t.Run(mode, func(t *testing.T) {
+			f, a, job, target := replicaSetup(t)
+			a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+			origin := a.post(t, "jobs/"+job+"/runs", "{}")
+			_, e := f.c.runOne(t.Context())
+			must(t, e)
+			rows, e := f.c.db.Query("SELECT id,data_time FROM copies WHERE origin=?", origin)
+			must(t, e)
+			id, original := rows[0][0], rows[0][1]
+			at, e := time.Parse(time.RFC3339Nano, original)
+			must(t, e)
+			setTime := func(value string) {
+				t.Helper()
+				must(t, f.c.db.Exec("UPDATE copies SET data_time=? WHERE id=?", value, id))
+				must(t, f.c.db.Exec("UPDATE protection SET data_time=? WHERE id=?", value, origin))
+			}
+			run := func() {
+				t.Helper()
+				ok, e := f.c.copyOne(t.Context())
+				must(t, e)
+				if !ok {
+					t.Fatal("not dispatched")
+				}
+			}
+			path := "copies/" + id + "/"
+			receipt := filepath.Join(target.Root, origin+".commit")
+			var previous os.FileInfo
+			switch mode {
+			case "reconcile":
+				must(t, f.c.db.Exec(`CREATE TRIGGER lose_ack BEFORE UPDATE OF state ON copies WHEN NEW.state='succeeded' BEGIN SELECT RAISE(ABORT,'lost receipt'); END`))
+				if _, e = f.c.copyOne(t.Context()); e == nil || !strings.Contains(e.Error(), "lost receipt") {
+					t.Fatal(e)
+				}
+				must(t, f.c.db.Exec("DROP TRIGGER lose_ack"))
+				store := f.c.store
+				f.c.Close()
+				f.c, e = Open(t.Context(), f.state, f.path, store)
+				must(t, e)
+				f.c.targets = map[string]backup.Target{"vault": target}
+				f.handler = f.c.Handler()
+				a = f.login(t, "owner", "admin", "")
+			case "recheck":
+				run()
+				a.call(t, "POST", path+"verify", "{}", 200)
+			}
+			if mode != "publish" {
+				previous, e = os.Stat(receipt)
+				must(t, e)
+				pool := f.c.store.Pool
+				must(t, os.Rename(pool, pool+".offline"))
+				defer func() { must(t, os.Rename(pool+".offline", pool)) }()
+			}
+			must(t, os.Rename(f.src, f.src+".offline"))
+			setTime(at.Add(-time.Nanosecond).Format(time.RFC3339Nano))
+			run()
+			d := readCopyDetail(t, a, id)
+			if d.Copy["state"] != "failed" || !strings.Contains(d.Copy["phase"], "时间") || d.Attempts[0]["state"] != "failed" {
+				t.Fatalf("time mismatch accepted: %s %s", d.Copy["state"], d.Copy["phase"])
+			}
+			if mode == "publish" {
+				if _, e := os.Stat(receipt); !os.IsNotExist(e) {
+					t.Fatal("misdated receipt published", e)
+				}
+			}
+			setTime(at.In(time.FixedZone("UTC+8", 8*3600)).Format(time.RFC3339Nano))
+			a.call(t, "POST", path+"retry", "{}", 200)
+			run()
+			d = readCopyDetail(t, a, id)
+			if d.Copy["state"] != "succeeded" || d.Attempts[0]["state"] != "succeeded" {
+				t.Fatal(d.Copy["phase"])
+			}
+			after, e := os.Stat(receipt)
+			must(t, e)
+			if previous != nil && (!os.SameFile(previous, after) || !previous.ModTime().Equal(after.ModTime())) {
+				t.Fatal("existing receipt replaced")
+			}
+		})
+	}
+}
+
+func TestCopyChangedDuringTransfer(t *testing.T) {
+	f, a, job, target := replicaSetup(t)
+	a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	origin := a.post(t, "jobs/"+job+"/runs", "{}")
+	_, e := f.c.runOne(t.Context())
+	must(t, e)
+	// Change both records after the worker has already read the pinned
+	// point. The remote receipt is valid, the altered local record is not.
+	must(t, f.c.db.Exec(`CREATE TRIGGER drift AFTER UPDATE OF state ON copies
+	WHEN NEW.state='running' BEGIN
+	 UPDATE copies SET bytes=bytes+1 WHERE id=NEW.id;
+	 UPDATE snapshots SET bytes=bytes+1 WHERE id=NEW.origin;
+	END`))
+	_, e = f.c.copyOne(t.Context())
+	must(t, e)
+	must(t, f.c.db.Exec("DROP TRIGGER drift"))
+	info, e := os.Stat(filepath.Join(target.Root, origin+".commit"))
+	must(t, e)
+	rows, e := f.c.db.Query("SELECT id,state,checked,(SELECT count(*) FROM replica_copy_facts) FROM copies")
+	must(t, e)
+	if len(rows) != 1 || strings.Join(rows[0][1:], ",") != "failed,0,0" {
+		t.Fatal(rows)
+	}
+	id := rows[0][0]
+	retry := func() copyDetailResponse {
+		t.Helper()
+		a.call(t, "POST", "copies/"+id+"/retry", "{}", 200)
+		_, err := f.c.copyOne(t.Context())
+		must(t, err)
+		return readCopyDetail(t, a, id)
+	}
+	if d := retry(); d.Copy["state"] != "failed" || !strings.Contains(d.Copy["phase"], "字节数") {
+		t.Fatal(d.Copy["state"], d.Copy["phase"])
+	}
+	must(t, f.c.db.Exec("UPDATE copies SET bytes=bytes-1 WHERE id=?", id))
+	must(t, f.c.db.Exec("UPDATE snapshots SET bytes=bytes-1 WHERE id=?", origin))
+	if d := retry(); d.Copy["state"] != "succeeded" || len(d.Attempts) != 3 {
+		t.Fatal(d.Copy["state"], len(d.Attempts))
+	}
+	after, e := os.Stat(filepath.Join(target.Root, origin+".commit"))
+	must(t, e)
+	if !os.SameFile(info, after) || !info.ModTime().Equal(after.ModTime()) {
+		t.Fatal("retry overwrote published archive")
+	}
+}

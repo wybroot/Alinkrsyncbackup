@@ -177,14 +177,14 @@ func TestS3ArchiveRecovery(t *testing.T) {
 	})
 	target.ID = id
 	replicate := func() error {
-		_, err := s.CopyPinned(t.Context(), target, v.ID, v.Job, v.Digest, nil)
+		_, err := s.CopyPinned(t.Context(), target, v.Job, v.copyPoint(), nil)
 		return err
 	}
 	err := replicate()
 	if !errors.Is(err, ErrS3Transport) || !interrupted.Load() || commits.Load() != 0 || writes.Load() != 1 {
 		t.Fatal("incomplete copy", err, commits.Load(), writes.Load())
 	}
-	if ok, err := target.ReconcileCopy(t.Context(), s.Config, v.ID, v.Job, v.Digest, nil); err != nil || ok {
+	if ok, err := target.ReconcileCopy(t.Context(), s.Config, v.Job, v.copyPoint(), nil); err != nil || ok {
 		t.Fatal("incomplete upload accepted", ok, err)
 	}
 	must(t, replicate())
@@ -193,7 +193,12 @@ func TestS3ArchiveRecovery(t *testing.T) {
 	}
 	must(t, os.Rename(s.Pool, s.Pool+"-offline"))
 	must(t, os.Rename(src, src+"-offline"))
-	ok, err := target.ReconcileCopy(t.Context(), s.Config, v.ID, v.Job, v.Digest, nil)
+	wrong := v.copyPoint()
+	wrong.DataTime = "2000-01-01T00:00:00Z"
+	if ok, err := target.ReconcileCopy(t.Context(), s.Config, v.Job, wrong, nil); ok || !errors.Is(err, ErrCopyTime) {
+		t.Fatal("offline receipt accepted with the wrong time", ok, err)
+	}
+	ok, err := target.ReconcileCopy(t.Context(), s.Config, v.Job, v.copyPoint(), nil)
 	if err != nil || !ok {
 		t.Fatal("offline receipt reconciliation", ok, err)
 	}

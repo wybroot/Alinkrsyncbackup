@@ -30,11 +30,18 @@ func TestArchiveCleanupResume(t *testing.T) {
 	for _, dir := range []string{s.Pool, src, s.state} {
 		must(t, os.Rename(dir, dir+".offline"))
 	}
-	old := RemovalPoint{v.ID, v.Digest, v.Started}
-	keep := RemovalPoint{latest.ID, latest.Digest, latest.Started}
-	for _, pair := range [][2]RemovalPoint{{keep, old}, {keep, keep}, {old, {keep.ID, keep.Digest, old.DataTime}}} {
+	old := v.copyPoint()
+	keep := latest.copyPoint()
+	for _, pair := range [][2]CopyPoint{{keep, old}, {keep, keep}, {old, {keep.ID, keep.Digest, old.DataTime, keep.Bytes}}} {
 		if _, err := target.PrepareRemoval(t.Context(), public, v.Job, pair[0], pair[1]); !errors.Is(err, ErrRemovalTime) {
 			t.Fatal("unsafe retention order", err)
+		}
+	}
+	for i := range 2 {
+		pair := [2]CopyPoint{old, keep}
+		pair[i].Bytes++
+		if manifest, err := target.PrepareRemoval(t.Context(), public, v.Job, pair[0], pair[1]); err == nil || manifest != "" {
+			t.Fatal("cleanup approved with incorrect byte count", i)
 		}
 	}
 	at, e := time.Parse(time.RFC3339Nano, keep.DataTime)

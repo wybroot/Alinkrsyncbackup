@@ -35,15 +35,11 @@ func (t Target) cleanupFiles(ctx context.Context) (*fileObjects, error) {
 	return o.(*fileObjects), nil
 }
 
-type RemovalPoint struct {
-	ID, Digest, DataTime string
-}
-
 var ErrRemovalTime = errors.New("副本数据时间与签名记录不符或保留副本不够新，请核对后重新申请")
 
 // Recheck both signed times before journaling a deletion. Either archive can
 // outlive its primary, so this cannot depend on the primary being online.
-func (t Target) PrepareRemoval(ctx context.Context, cfg Config, job string, candidate, keeper RemovalPoint) (string, error) {
+func (t Target) PrepareRemoval(ctx context.Context, cfg Config, job string, candidate, keeper CopyPoint) (string, error) {
 	if t.Driver != "local" && t.Driver != "nas" {
 		return "", errors.New("仅支持本地盘和 NAS 清理")
 	}
@@ -52,16 +48,8 @@ func (t Target) PrepareRemoval(ctx context.Context, cfg Config, job string, cand
 	if e1 != nil || e2 != nil || candidate.ID == keeper.ID || !newer.After(older) || newer.After(time.Now()) {
 		return "", ErrRemovalTime
 	}
-	result, err := t.readArchive(ctx, cfg, keeper.ID, "", false, nil, true)
-	if err != nil {
+	if err := t.Recheck(ctx, cfg, job, keeper, nil); err != nil {
 		return "", err
-	}
-	retained := result.(Version)
-	if retained.Job != job || retained.Digest != keeper.Digest {
-		return "", errors.New("保留副本身份不符")
-	}
-	if !matchesDataTime(newer, retained.dataTime()) {
-		return "", ErrRemovalTime
 	}
 	id := candidate.ID
 	f, err := t.cleanupFiles(ctx)
@@ -78,12 +66,11 @@ func (t Target) PrepareRemoval(ctx context.Context, cfg Config, job string, cand
 	if err != nil {
 		return "", err
 	}
-	v := idx.Source.Version
-	if v.Job != job || v.Digest != candidate.Digest || idx.Lock != nil {
-		return "", errors.New("副本身份不符或包含保留策略")
+	if idx.Lock != nil {
+		return "", errors.New("副本包含保留策略")
 	}
-	if !matchesDataTime(older, v.dataTime()) {
-		return "", ErrRemovalTime
+	if err := candidate.check(job, idx.Source.Version); err != nil {
+		return "", err
 	}
 	reader := archiveReader{ctx: ctx, o: o, r: r, idx: idx}
 	if err = reader.verify(); err != nil {

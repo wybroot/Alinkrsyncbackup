@@ -4,6 +4,7 @@ import (
 	"alinkbackup/internal/backup"
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -66,7 +67,7 @@ func cleanupCandidate(v replicaPreview, origin string) (string, bool) {
 type cleanupWork struct {
 	copy, replica, ticket, origin, job, sum, manifest string
 	preview                                           string
-	candidate, keeper                                 backup.RemovalPoint
+	candidate, keeper                                 backup.CopyPoint
 	target                                            backup.Target
 }
 
@@ -83,7 +84,7 @@ func (c *Console) validateCleanup(w *cleanupWork) error {
 	if !ok || w.preview != "" && w.preview != v.Token {
 		return problem("保留条件已变化")
 	}
-	rows, e := c.db.Query(`SELECT k.digest,k.data_time,c.data_time FROM copies k JOIN replicas r ON r.id=k.replica
+	rows, e := c.db.Query(`SELECT k.digest,k.data_time,c.data_time,k.bytes,c.bytes FROM copies k JOIN replicas r ON r.id=k.replica
  JOIN copies c ON c.id=? AND c.replica=k.replica AND c.origin=? AND c.digest=?
  JOIN replica_cleanup x ON x.copy=c.id WHERE k.replica=? AND k.origin=? AND r.enabled=1
  AND x.ticket=? AND x.state='waiting' AND x.due<=unixepoch()`, w.copy, w.origin, w.sum, w.replica, keeper, w.ticket)
@@ -93,8 +94,13 @@ func (c *Console) validateCleanup(w *cleanupWork) error {
 	if len(rows) != 1 {
 		return problem("清理申请已变化或复制任务暂停")
 	}
-	candidate := backup.RemovalPoint{ID: w.origin, Digest: w.sum, DataTime: rows[0][2]}
-	retained := backup.RemovalPoint{ID: keeper, Digest: rows[0][0], DataTime: rows[0][1]}
+	keepSize, e1 := strconv.ParseInt(rows[0][3], 10, 64)
+	removeSize, e2 := strconv.ParseInt(rows[0][4], 10, 64)
+	if e1 != nil || e2 != nil || keepSize < 0 || removeSize < 0 {
+		return problem("副本字节数异常")
+	}
+	candidate := backup.CopyPoint{ID: w.origin, Digest: w.sum, DataTime: rows[0][2], Bytes: removeSize}
+	retained := backup.CopyPoint{ID: keeper, Digest: rows[0][0], DataTime: rows[0][1], Bytes: keepSize}
 	if w.preview != "" && (w.candidate != candidate || w.keeper != retained) {
 		return problem("副本记录已变化")
 	}
@@ -174,7 +180,7 @@ func (c *Console) cleanupOne(parent context.Context) (bool, error) {
 		var bad problem
 		if err != nil && w.manifest == "" {
 			msg := "副本读回或目标校验失败，请检查后重新申请"
-			if errors.Is(err, backup.ErrRemovalTime) {
+			if errors.Is(err, backup.ErrRemovalTime) || errors.Is(err, backup.ErrCopyTime) {
 				msg = backup.ErrRemovalTime.Error()
 			} else if errors.As(err, &bad) {
 				msg = bad.Error()

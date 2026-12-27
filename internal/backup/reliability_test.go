@@ -159,6 +159,16 @@ func TestExportBatch(t *testing.T) {
 	try(ErrMismatch)
 	write("batch1", time.Hour, sum)
 	v := try(nil)
+	target := archiveTarget(t, s)
+	point := v.copyPoint()
+	point.DataTime = v.Started
+	if _, err := s.CopyPinned(t.Context(), target, v.Job, point, nil); !errors.Is(err, ErrCopyTime) {
+		t.Fatal("backup start time accepted as export time", err)
+	}
+	point.DataTime = v.Export.Exported
+	_, e := s.CopyPinned(t.Context(), target, v.Job, point, nil)
+	must(t, e)
+	must(t, target.Recheck(t.Context(), s.Config, v.Job, point, nil))
 	try(ErrDuplicate)
 	write("batch1", time.Minute, sum)
 	try(ErrDuplicate)

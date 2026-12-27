@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -487,7 +488,7 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 		c.mu.Unlock()
 		return false, err
 	}
-	rows, err := c.db.Query(`SELECT c.id,c.origin,r.job,c.digest,r.target,r.config,b.status,b.digest,c.checked,c.replica,c.bytes,c.state,EXISTS(SELECT 1 FROM replica_differences WHERE id=c.id),c.attempts
+	rows, err := c.db.Query(`SELECT c.id,c.origin,r.job,c.digest,r.target,r.config,b.status,b.digest,c.checked,c.replica,c.bytes,c.state,EXISTS(SELECT 1 FROM replica_differences WHERE id=c.id),c.attempts,c.data_time
  FROM copies c JOIN replicas r ON r.id=c.replica LEFT JOIN snapshots b ON b.id=c.origin
  WHERE r.enabled=1 AND NOT `+replicaCheckBusy+` AND (c.state='queued' OR (r.recheck=1 AND c.state='succeeded' AND c.checked<=unixepoch()-86400*coalesce((SELECT days FROM inspection_plans WHERE job=r.job AND replica=r.id),30))) `+filter+` ORDER BY c.state='queued' DESC,c.checked,c.id LIMIT 1`, args...)
 	if err != nil || len(rows) == 0 {
@@ -555,23 +556,25 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 		}
 	}
 	recovered := false
+	size, sizeErr := strconv.ParseInt(row[10], 10, 64)
+	point := backup.CopyPoint{ID: origin, Digest: row[3], DataTime: row[14], Bytes: size}
 	switch {
 	case !ok || t.Fingerprint() != row[5]:
 		err = errors.New("目标配置已变更")
-	case row[12] == "1":
+	case row[12] == "1" || sizeErr != nil || size < 0:
 		err = errors.New("源版本与复制记录不一致")
 	case row[8] != "0":
-		err = t.Recheck(ctx, c.store.Config, origin, job, row[3], progress)
+		err = t.Recheck(ctx, c.store.Config, job, point, progress)
 	case row[6] != "ready" || row[7] != row[3]:
 		err = errors.New("源版本已不可用")
 	default:
 		// A committed receipt can outlive the worker that uploaded it.
 		if row[13] != "0" {
 			progress(backup.CopyProgress{Phase: "核对目标发布记录"})
-			recovered, err = t.ReconcileCopy(ctx, c.store.Config, origin, job, row[3], progress)
+			recovered, err = t.ReconcileCopy(ctx, c.store.Config, job, point, progress)
 		}
 		if err == nil && !recovered {
-			_, err = c.store.CopyPinned(ctx, t, origin, job, row[3], progress)
+			_, err = c.store.CopyPinned(ctx, t, job, point, progress)
 		}
 	}
 	c.mu.Lock()
@@ -579,26 +582,41 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 	if progressErr != nil {
 		return false, progressErr
 	}
-	state, msg, checked := "succeeded", "目标逐文件读回通过，已发布", stamp(now())
-	if recovered {
-		msg = "目标已有副本，签名和逐文件读回通过，已补记成功"
-	} else if row[8] != "0" {
-		msg = "副本复核通过"
-	}
-	if err == nil && t.ObjectLockMode != "" && strings.HasPrefix(phase, "Object Lock ") {
-		msg += " · " + phase
-	}
-	if err != nil {
-		state, msg, checked = "failed", copyError(err), row[8]
-		if checked != "0" {
-			msg = "副本复核失败，" + msg
-		}
-		delete(c.probes, target)
-		if parent.Err() != nil {
-			state, msg = "queued", "服务停止，重启后核对"
-		}
-	}
 	return true, c.db.Transaction(func() error {
+		// I/O runs outside the writer transaction. Only acknowledge the exact
+		// queue entry and target whose signed data was checked above.
+		if err == nil {
+			valid, e := c.db.Query(`SELECT 1 FROM copies c JOIN replicas r ON r.id=c.replica
+ WHERE c.id=? AND c.state='running' AND c.origin=? AND c.digest=? AND c.data_time=? AND c.bytes=?
+ AND c.replica=? AND r.job=? AND r.target=? AND r.config=? AND r.pool=?
+ AND NOT EXISTS (SELECT 1 FROM replica_differences d WHERE d.id=c.id)`,
+				id, point.ID, point.Digest, point.DataTime, row[10], row[9], job, target, row[5], t.ID)
+			if e != nil {
+				return e
+			}
+			if len(valid) != 1 {
+				err = errors.New("源版本或复制记录在传输期间发生变化，请核对后重试")
+			}
+		}
+		state, msg, checked := "succeeded", "目标逐文件读回通过，已发布", stamp(now())
+		if recovered {
+			msg = "目标已有副本，签名和逐文件读回通过，已补记成功"
+		} else if row[8] != "0" {
+			msg = "副本复核通过"
+		}
+		if err == nil && t.ObjectLockMode != "" && strings.HasPrefix(phase, "Object Lock ") {
+			msg += " · " + phase
+		}
+		if err != nil {
+			state, msg, checked = "failed", copyError(err), row[8]
+			if checked != "0" {
+				msg = "副本复核失败，" + msg
+			}
+			delete(c.probes, target)
+			if parent.Err() != nil {
+				state, msg = "queued", "服务停止，重启后核对"
+			}
+		}
 		attemptState := state
 		if state == "queued" {
 			attemptState = "interrupted"

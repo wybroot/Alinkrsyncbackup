@@ -229,7 +229,9 @@ func TestReconcileCopyIdentity(t *testing.T) {
 	target := archiveTarget(t, s)
 	check := func(job, sum string, want, fail bool) {
 		t.Helper()
-		ok, e := target.ReconcileCopy(t.Context(), s.Config, v.ID, job, sum, nil)
+		point := v.copyPoint()
+		point.Digest = sum
+		ok, e := target.ReconcileCopy(t.Context(), s.Config, job, point, nil)
 		if ok != want || (e != nil) != fail {
 			t.Fatal(ok, e)
 		}

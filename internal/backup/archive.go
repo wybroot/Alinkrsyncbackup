@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -334,9 +335,37 @@ func (s *Store) Replicate(ctx context.Context, t Target, id string, p ProgressFu
 	return s.sendArchive(ctx, t, v, files, p)
 }
 
+// CopyPoint binds a queue entry to the same signed version even after the
+// source pool has gone offline or the primary has expired.
+type CopyPoint struct {
+	ID, Digest, DataTime string
+	Bytes                int64
+}
+
+func (v Version) copyPoint() CopyPoint {
+	return CopyPoint{v.ID, v.Digest, v.dataTime(), v.Bytes}
+}
+
+func (point CopyPoint) check(job string, v Version) error {
+	if v.ID != point.ID || v.Job != job || v.Digest != point.Digest {
+		return errors.New("源版本标识或摘要不同")
+	}
+	if v.Bytes != point.Bytes {
+		return errors.New("源版本字节数与签名记录不符")
+	}
+	at, err := time.Parse(time.RFC3339Nano, point.DataTime)
+	if err != nil || !matchesDataTime(at, v.dataTime()) {
+		return ErrCopyTime
+	}
+	return nil
+}
+
+var ErrCopyTime = errors.New("源版本数据时间与签名记录不符")
+
 // CopyPinned is used by the dedicated copy worker. Its durable queue row
 // protects the snapshot while the main worker owns the catalog connection.
-func (s *Store) CopyPinned(ctx context.Context, t Target, id, job, sum string, p ProgressFunc) (Version, error) {
+func (s *Store) CopyPinned(ctx context.Context, t Target, job string, point CopyPoint, p ProgressFunc) (Version, error) {
+	id := point.ID
 	if !idPattern.MatchString(id) {
 		return Version{}, errors.New("无效版本标识")
 	}
@@ -348,8 +377,11 @@ func (s *Store) CopyPinned(ctx context.Context, t Target, id, job, sum string, p
 	}
 	p.emit("读取源版本", 0, 0, Version{})
 	v, files, err := s.verifyTree(ctx, s.version(id), id)
-	if err != nil || v.Job != job || v.Digest != sum {
+	if err != nil {
 		return Version{}, errors.New("源版本签名或读回校验失败")
+	}
+	if err := point.check(job, v); err != nil {
+		return Version{}, err
 	}
 	return s.sendArchive(ctx, t, v, files, p)
 }
@@ -383,6 +415,9 @@ func (s *Store) publishArchive(ctx context.Context, t Target, o objects, report 
 		if err != nil {
 			return empty, err
 		}
+		if err := v.copyPoint().check(v.Job, idx.Source.Version); err != nil {
+			return empty, err
+		}
 		a := archiveReader{ctx: ctx, o: o, r: prior, idx: idx, progress: p}
 		if err = a.verify(); err != nil {
 			return empty, err
@@ -408,6 +443,9 @@ func (s *Store) publishArchive(ctx context.Context, t Target, o objects, report 
 		idx.Lock = &objectRetention{Mode: t.ObjectLockMode, Days: t.ObjectLockDays, Until: proof.deadline}
 	}
 	if err = json.Unmarshal(source, &idx.Source); err != nil {
+		return empty, err
+	}
+	if err := v.copyPoint().check(v.Job, idx.Source.Version); err != nil {
 		return empty, err
 	}
 	r := receipt{Pool: t.ID, Origin: v.ID, Attempt: newID()}
@@ -482,8 +520,8 @@ var errNoReceipt = errors.New("目标尚无发布记录")
 // ReconcileCopy accepts a previously committed upload only after verifying it
 // independently. Only absence of the receipt permits another upload. Missing
 // indexes, parts, or pool markers must not trigger writes.
-func (t Target) ReconcileCopy(ctx context.Context, cfg Config, id, job, sum string, p ProgressFunc) (bool, error) {
-	err := t.Recheck(ctx, cfg, id, job, sum, p)
+func (t Target) ReconcileCopy(ctx context.Context, cfg Config, job string, point CopyPoint, p ProgressFunc) (bool, error) {
+	err := t.Recheck(ctx, cfg, job, point, p)
 	if errors.Is(err, errNoReceipt) {
 		return false, nil
 	}
@@ -491,16 +529,12 @@ func (t Target) ReconcileCopy(ctx context.Context, cfg Config, id, job, sum stri
 }
 
 // Recheck needs only the trusted public configuration, even after primary expiry.
-func (t Target) Recheck(ctx context.Context, cfg Config, id, job, sum string, p ProgressFunc) error {
-	result, err := t.readArchive(ctx, cfg, id, "", false, p, true)
+func (t Target) Recheck(ctx context.Context, cfg Config, job string, point CopyPoint, p ProgressFunc) error {
+	result, err := t.readArchive(ctx, cfg, point.ID, "", false, p, true)
 	if err != nil {
 		return err
 	}
-	v := result.(Version)
-	if v.Job != job || v.Digest != sum {
-		return errors.New("源版本标识或摘要不同")
-	}
-	return nil
+	return point.check(job, result.(Version))
 }
 func (t Target) readArchive(ctx context.Context, cfg Config, id, dest string, owners bool, p ProgressFunc, checkLock bool) (any, error) {
 	o, err := t.open(ctx)

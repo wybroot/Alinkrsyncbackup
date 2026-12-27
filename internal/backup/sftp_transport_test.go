@@ -40,7 +40,7 @@ func TestSFTPArchiveRecovery(t *testing.T) {
 	p, err := target.Probe(ctx, true, s.Pool)
 	must(t, err)
 	target.ID = p.ID
-	_, err = s.CopyPinned(ctx, target, v.ID, v.Job, v.Digest, func(p CopyProgress) {
+	_, err = s.CopyPinned(ctx, target, v.Job, v.copyPoint(), func(p CopyProgress) {
 		if p.Phase == "目标读回校验" {
 			interrupt.Store(true)
 		}
@@ -58,7 +58,7 @@ func TestSFTPArchiveRecovery(t *testing.T) {
 	}
 	prev, err := os.Stat(parts[0])
 	must(t, err)
-	_, err = s.CopyPinned(ctx, target, v.ID, v.Job, v.Digest, nil)
+	_, err = s.CopyPinned(ctx, target, v.Job, v.copyPoint(), nil)
 	must(t, err)
 	current, err := os.Stat(parts[0])
 	must(t, err)
@@ -67,7 +67,12 @@ func TestSFTPArchiveRecovery(t *testing.T) {
 	}
 	must(t, os.Rename(s.Pool, s.Pool+"-offline"))
 	must(t, os.Rename(src, src+"-offline"))
-	ok, err := target.ReconcileCopy(ctx, s.Config, v.ID, v.Job, v.Digest, nil)
+	wrong := v.copyPoint()
+	wrong.DataTime = "2000-01-01T00:00:00Z"
+	if ok, err := target.ReconcileCopy(ctx, s.Config, v.Job, wrong, nil); ok || !errors.Is(err, ErrCopyTime) {
+		t.Fatal("offline receipt accepted with the wrong time", ok, err)
+	}
+	ok, err := target.ReconcileCopy(ctx, s.Config, v.Job, v.copyPoint(), nil)
 	if err != nil || !ok {
 		t.Fatal("offline receipt reconciliation", ok, err)
 	}
