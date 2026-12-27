@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type replicaPolicy struct {
@@ -20,6 +21,7 @@ type replicaPoint struct {
 	Origin, State, DataTime, Reason          string
 	Bytes, Published, Checked, LockedThrough int64
 	Candidate, ReadbackWarning               bool
+	Keeper                                   string `json:",omitempty"`
 }
 
 type replicaPreview struct {
@@ -28,6 +30,7 @@ type replicaPreview struct {
 	Token, Target, Mode           string
 	Used, Pending, CandidateBytes int64
 	Candidates                    int
+	TimeInvalid                   bool `json:",omitempty"`
 	Versions                      []replicaPoint
 }
 
@@ -91,13 +94,29 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
  OR EXISTS(SELECT 1 FROM archive_checks z WHERE z.copy=c.id AND z.state IN ('queued','running','canceling'))
  OR EXISTS(SELECT 1 FROM replica_restores z WHERE z.copy=c.id AND z.state IN ('queued','running')),x.state,x.ticket,x.detail,coalesce(x.due,0),EXISTS(SELECT 1 FROM readback_warnings WHERE copy=c.id)
  FROM copies c LEFT JOIN replica_cleanup x ON x.copy=c.id LEFT JOIN replica_copy_facts g ON g.copy=c.id LEFT JOIN protection k ON k.id=c.origin
- LEFT JOIN snapshots b ON b.id=c.origin WHERE c.replica=? AND c.state<>'expired' ORDER BY c.data_time DESC,c.id DESC`, id)
+ LEFT JOIN snapshots b ON b.id=c.origin WHERE c.replica=? AND c.state<>'expired' ORDER BY `+dataTimeKey("c.data_time")+` DESC,c.id DESC`, id)
 	if err != nil {
 		return nil, err
 	}
-	at := now()
+	instant := time.Now()
+	at := instant.Unix()
+	// Unknown chronology must not displace a healthy keeper, even when
+	// the primary is gone and its catalog record can no longer be compared.
+	times := make([]time.Time, len(copies))
+	for i, v := range copies {
+		if v[1] == "abandoned" {
+			continue
+		}
+		times[i], err = time.Parse(time.RFC3339Nano, v[2])
+		if err != nil || times[i].After(instant) {
+			view.TimeInvalid = true
+			break
+		}
+	}
 	healthy := 0
-	for _, v := range copies {
+	var keeper string
+	var keeperAt time.Time
+	for pos, v := range copies {
 		d := replicaPoint{Origin: v[0], State: v[1], DataTime: v[2], Cleanup: v[11], Ticket: v[12], Detail: v[13]}
 		if d.Due, err = strconv.ParseInt(v[14], 10, 64); err != nil {
 			return nil, err
@@ -113,13 +132,17 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 			view.Pending += d.Bytes
 		}
 		reasons := []string{}
+		if view.TimeInvalid {
+			reasons = append(reasons, "副本数据时间异常，清理冻结")
+		}
 		if !p.Enabled {
 			reasons = append(reasons, "保留全部")
 		}
 		d.ReadbackWarning = v[15] == "1"
+		verified := d.State == "succeeded" && d.Checked > 0 && d.Checked <= at && d.Published > 0 && d.Published <= at
 		if d.ReadbackWarning {
 			reasons = append(reasons, "文件读回失败，待整版复核")
-		} else if d.State != "succeeded" || d.Checked <= 0 || d.Published <= 0 || d.Published > at || d.Checked > at {
+		} else if !verified {
 			reasons = append(reasons, "未完成或待核对")
 		} else {
 			healthy++
@@ -144,11 +167,21 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 		} else if view.Mode != "" && d.LockedThrough <= 0 {
 			reasons = append(reasons, "对象锁期限未知")
 		}
+		when := times[pos]
+		// A tie is not evidence of a newer recovery point. Never count a
+		// point awaiting removal or with uncertain verification as the keeper.
+		if len(reasons) == 0 && (keeper == "" || !keeperAt.After(when)) {
+			reasons = append(reasons, "没有时间更晚的健康保留副本")
+		}
 		if len(reasons) == 0 {
+			d.Keeper = keeper
 			d.Candidate = true
 			reasons = append(reasons, "超出保留范围")
 			view.Candidates++
 			view.CandidateBytes += d.Bytes
+		}
+		if keeper == "" && !d.Candidate && !view.TimeInvalid && !d.ReadbackWarning && verified && d.Cleanup != "waiting" && d.Cleanup != "deleting" {
+			keeper, keeperAt = d.Origin, when
 		}
 		d.Reason = strings.Join(reasons, " · ")
 		view.Versions = append(view.Versions, d)

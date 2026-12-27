@@ -91,8 +91,7 @@ func TestArchiveCheckWarningLifecycle(t *testing.T) {
 		if v.Versions[0].ReadbackWarning != warn {
 			t.Fatal(v)
 		}
-		v.Versions = append(v.Versions, replicaPoint{Origin: "old", Candidate: true})
-		if _, ok := cleanupCandidate(v, "old"); ok == warn {
+		if warn && (!strings.Contains(v.Versions[0].Reason, "读回失败") || v.Versions[0].Candidate) {
 			t.Fatal(v)
 		}
 		cov, e := c.replicaCoverage(admin, replica, "", "")

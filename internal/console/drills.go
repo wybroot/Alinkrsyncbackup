@@ -159,7 +159,12 @@ func (c *Console) runDrillLane(parent context.Context, lane int) (bool, error) {
 		table, firstPhase, hours = "replica_drills", "全量校验副本版本", c.settings.Values.CopyHours
 		query = `SELECT d.id,r.job,d.samples,d.mib,c.origin,r.target,r.config,c.digest,r.pool
  FROM replica_drills d JOIN replicas r ON r.id=d.replica
- LEFT JOIN copies c ON c.id=(SELECT id FROM copies WHERE replica=r.id AND state='succeeded' AND checked>0 ORDER BY data_time DESC,id DESC LIMIT 1)
+ LEFT JOIN copies c ON c.id=(SELECT v.id FROM copies v WHERE v.replica=r.id AND v.state='succeeded' AND v.checked>0
+ AND NOT EXISTS(SELECT 1 FROM replica_differences WHERE id=v.id)
+ AND NOT EXISTS(SELECT 1 FROM readback_warnings WHERE copy=v.id)
+ AND NOT EXISTS(SELECT 1 FROM replica_cleanup WHERE copy=v.id AND state IN ('waiting','deleting'))
+ AND unixepoch(v.data_time) IS NOT NULL
+ ORDER BY ` + dataTimeKey("v.data_time") + ` DESC,v.id DESC LIMIT 1)
  WHERE d.state='queued'`
 	}
 	filter, args, err := c.maintenanceFilter(now(), true, lane == copyLane)

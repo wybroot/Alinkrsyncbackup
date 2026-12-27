@@ -23,6 +23,7 @@ type archiveTimeline struct {
 // Read one extra point to classify the oldest visible row on this page.
 // Use data time rather than insertion order because copies can be backfilled.
 func (c *Console) pathPoints(s session, p archivePreview, before string) ([]archivePreview, error) {
+	key := dataTimeKey("c.data_time")
 	where := ""
 	args := []string{s.Scope, p.replica}
 	if before != "" {
@@ -30,11 +31,15 @@ func (c *Console) pathPoints(s session, p archivePreview, before string) ([]arch
 		if e != nil || prev.replica != p.replica {
 			return nil, problem("路径历史分页已失效")
 		}
-		where = " AND (julianday(c.data_time),c.id)<(julianday(?),CAST(? AS INTEGER))"
-		args = append(args, prev.Time, before)
+		at, e := time.Parse(time.RFC3339Nano, prev.Time)
+		if e != nil {
+			return nil, problem("路径历史数据时间无效")
+		}
+		where = " AND (" + key + ",c.id)<(?,CAST(? AS INTEGER))"
+		args = append(args, at.UTC().Format("2006-01-02T15:04:05.000000000Z"), before)
 	}
 	rows, err := c.db.Query("SELECT c.id"+archiveEligible+` AND c.replica=? AND julianday(c.data_time) IS NOT NULL`+where+
-		" ORDER BY julianday(c.data_time) DESC,c.id DESC LIMIT "+stamp(archivePathLimit+1), args...)
+		" ORDER BY "+key+" DESC,c.id DESC LIMIT "+stamp(archivePathLimit+1), args...)
 	if err != nil {
 		return nil, err
 	}

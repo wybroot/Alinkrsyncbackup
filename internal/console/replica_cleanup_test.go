@@ -69,6 +69,26 @@ func TestReplicaCleanup(t *testing.T) {
 	}
 	guardAction(t, a, old, "unlock", 0, 200)
 	request()
+	// Both ledger records agree, but an invalid timestamp after approval
+	// must still block deletion and require a new application.
+	updateTime := func(value string) {
+		t.Helper()
+		must(t, f.c.db.Exec("UPDATE protection SET data_time=? WHERE id=?", value, newest))
+		must(t, f.c.db.Exec("UPDATE copies SET data_time=? WHERE origin=?", value, newest))
+	}
+	original := preview(action{}).Versions[0].DataTime
+	updateTime("invalid")
+	due()
+	for _, d := range preview(action{}).Versions {
+		if d.Candidate || d.Origin == old && (d.Cleanup != "blocked" || !strings.Contains(d.Detail, "时间异常")) {
+			t.Fatal(d)
+		}
+	}
+	if _, e := os.Stat(filepath.Join(target.Root, old+".commit")); e != nil {
+		t.Fatal(e)
+	}
+	updateTime(original)
+	request()
 	keep := filepath.Join(target.Root, newest+".commit")
 	must(t, os.Rename(keep, keep+".offline"))
 	due()

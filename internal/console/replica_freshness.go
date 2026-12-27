@@ -11,10 +11,10 @@ type replicaLimits struct {
 }
 
 // Use the same ordering for the displayed primary, initial copy and manual catch-up.
-const latestPrimary = `SELECT a.id FROM runs a JOIN snapshots b USING(id) JOIN protection k USING(id)
+var latestPrimary = `SELECT a.id FROM runs a JOIN snapshots b USING(id) JOIN protection k USING(id)
  WHERE a.job=r.job AND a.state='succeeded' AND b.status='ready'
  AND a.id NOT IN (SELECT id FROM removals) AND unixepoch(k.data_time) IS NOT NULL
- ORDER BY unixepoch(k.data_time) DESC,a.rowid DESC LIMIT 1`
+ ORDER BY ` + dataTimeKey("k.data_time") + ` DESC,a.rowid DESC LIMIT 1`
 
 func (c *Console) queueLatest(id, state string) error {
 	return c.db.Exec(`INSERT INTO copies(replica,origin,data_time,digest,bytes,state)
@@ -51,7 +51,7 @@ func (c *Console) replicaOverview(scope, id string, at int64) ([]record, error) 
  (v.state IN ('queued','running') AND NOT EXISTS(SELECT 1 FROM incidents WHERE job=r.job AND kind='copy-'||v.id AND closed IS NULL)))
  AND NOT EXISTS(SELECT 1 FROM replica_differences d WHERE d.id=v.id)
  AND NOT EXISTS(SELECT 1 FROM readback_warnings w WHERE w.copy=v.id)
- ORDER BY unixepoch(v.data_time) DESC,v.id DESC LIMIT 1)
+ ORDER BY `+dataTimeKey("v.data_time")+` DESC,v.id DESC LIMIT 1)
  WHERE `+jobScopeSQL+` AND (?='' OR r.id=?) ORDER BY r.rowid DESC`, scope, id, id)
 	if err != nil {
 		return nil, err

@@ -1,11 +1,13 @@
 package console
 
 import (
+	"alinkbackup/internal/backup"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestReplicaRetention(t *testing.T) {
@@ -98,4 +100,94 @@ func TestReplicaRetention(t *testing.T) {
 	}
 	_, e := target.ReadArchive(t.Context(), filepath.Join(f.state, "config.json"), first, filepath.Join(t.TempDir(), "restored"), false)
 	must(t, e)
+}
+
+func TestReplicaChronologyAndDrillSelection(t *testing.T) {
+	f, a, job, _ := replicaSetup(t)
+	c := f.c
+	rep := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	var ids []string
+	for range 3 {
+		a.key = token()
+		id := a.post(t, "jobs/"+job+"/runs", "{}")
+		ids = append(ids, id)
+		_, e := c.runOne(t.Context())
+		must(t, e)
+		ran, e := c.copyOne(t.Context())
+		must(t, e)
+		if !ran {
+			t.Fatal("missing copy")
+		}
+	}
+	setTime := func(i int, value string) {
+		t.Helper()
+		must(t, c.db.Exec("UPDATE protection SET data_time=? WHERE id=?", value, ids[i]))
+		must(t, c.db.Exec("UPDATE copies SET data_time=? WHERE origin=?", value, ids[i]))
+	}
+	// A backfill arrives last. The newest two points are one nanosecond
+	// apart across different UTC offsets. Neither row order nor text order works.
+	const newest = "2020-05-01T00:00:00.999999999Z"
+	setTime(0, newest)
+	setTime(1, "2020-05-01T08:00:00.999999998+08:00")
+	setTime(2, "2020-04-30T17:00:00-07:00")
+	admin := session{Role: "admin", Name: "boss", Scope: "*"}
+	preview := func() replicaPreview {
+		t.Helper()
+		v, e := c.replicaRetention(admin, rep, action{ReplicaPolicy: &replicaPolicy{Enabled: true, Recent: 1}})
+		must(t, e)
+		return v.(replicaPreview)
+	}
+	v := preview()
+	if v.Candidates != 2 || v.Versions[0].Origin != ids[0] || v.Versions[0].Candidate || v.Versions[1].Origin != ids[1] {
+		t.Fatal(v)
+	}
+	if keeper, ok := cleanupCandidate(v, ids[1]); !ok || keeper != ids[0] {
+		t.Fatal(keeper, ok)
+	}
+	rows, e := c.replicaOverview("*", rep, now())
+	must(t, e)
+	if len(rows) != 1 || rows[0]["sourceOrigin"] != ids[0] || rows[0]["latestOrigin"] != ids[0] {
+		t.Fatal(rows)
+	}
+	c.destinations = map[string]backup.Destination{"safe": {Root: t.TempDir(), Work: t.TempDir(), Isolated: true, Allow: []string{"boss"}}}
+	point, e := c.archivePlan(admin, "1", "safe")
+	must(t, e)
+	points, e := c.pathPoints(admin, point, "1")
+	must(t, e)
+	if len(points) != 2 || points[0].Origin != ids[1] || points[1].Origin != ids[2] {
+		t.Fatal(points)
+	}
+	for _, bad := range []string{"bad", time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)} {
+		setTime(2, bad)
+		if got := preview(); got.Candidates != 0 || !strings.Contains(got.Versions[0].Reason, "时间异常") {
+			t.Fatal(got)
+		}
+	}
+	setTime(2, "2020-05-01T00:00:00Z")
+	setTime(1, "2020-05-01T08:00:00.999999999+08:00")
+	if got := preview(); got.Candidates != 1 || got.Versions[1].Candidate || got.Versions[2].Keeper == "" {
+		t.Fatal(got)
+	}
+	setTime(1, "2020-05-01T08:00:00.999999998+08:00")
+	must(t, c.db.Exec("INSERT INTO incidents(job,kind,opened) VALUES(?,'readback-1',unixepoch())", job))
+	if got := preview(); got.Candidates != 1 || got.Versions[2].Keeper != ids[1] {
+		t.Fatal(got)
+	}
+	must(t, c.db.Exec("UPDATE incidents SET closed=unixepoch() WHERE kind='readback-1'"))
+	drill := func(want string) {
+		t.Helper()
+		id := a.post(t, "replicas/"+rep+"/drills/run", "{}")
+		ran, e := c.runDrillLane(t.Context(), copyLane)
+		must(t, e)
+		rows, e := c.db.Query("SELECT version,state,phase FROM replica_drills WHERE id=?", id)
+		must(t, e)
+		if !ran || len(rows) != 1 || rows[0][0] != want || rows[0][1] != "succeeded" {
+			t.Fatal(rows)
+		}
+	}
+	drill(ids[0])
+	must(t, c.db.Exec("INSERT INTO incidents(job,kind,opened) VALUES(?,'readback-1',unixepoch())", job))
+	drill(ids[1])
+	must(t, c.db.Exec("UPDATE copies SET digest='mismatch' WHERE id=2"))
+	drill(ids[2])
 }

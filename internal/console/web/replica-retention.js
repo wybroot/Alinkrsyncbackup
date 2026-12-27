@@ -65,7 +65,7 @@ function cleanupTable(view,enabled){
   const status=waiting?"最早执行 · "+when(d.Due):running?"清理中":blocked?"清理已停止":"";
   const control=waiting?"撤销申请":enabled&&d.Candidate&&!running?"申请清理":"";
   return [esc(d.Origin)+"<small>"+when(d.DataTime)+"</small>",size(d.Bytes),
-   esc(d.Reason)+"<small>"+esc(status)+"</small><small>"+esc(d.Detail)+"</small>",
+   esc(d.Reason)+(d.Keeper?"<small>保留并复核 "+esc(d.Keeper)+"</small>":"")+"<small>"+esc(status)+"</small><small>"+esc(d.Detail)+"</small>",
    (control?'<button type="button" data-cleanup="'+i+'">'+control+'</button>':blocked?"":"—")+
     (blocked?'<button type="button" data-cleanup="'+i+'" data-cancel="1">撤销已停止的申请</button>':"")];
  }),"尚无副本");
@@ -80,7 +80,7 @@ async function cleanupList(id){
   const button=e.target.closest("[data-cleanup]");
   if(!button)return;
   const d=view.Versions[Number(button.dataset.cleanup)],cancel=d.Cleanup==="waiting"||button.dataset.cancel==="1";
-  list.innerHTML='<form id="cleanupConfirm"><p>'+esc(r.name)+" → "+esc(view.Target)+" · "+when(d.DataTime)+"</p><code>"+esc(d.Origin)+"</code>"+
+  list.innerHTML='<form id="cleanupConfirm"><p>'+esc(r.name)+" → "+esc(view.Target)+" · "+when(d.DataTime)+"</p><code>"+esc(d.Origin)+"</code>"+(!cancel&&d.Keeper?"<p>保留并复核 <code>"+esc(d.Keeper)+"</code></p>":"")+
    (cancel?'<p>撤销后保留这份副本。</p>':'<p class="alert">等待期结束且检查通过后，将永久删除上述副本。主池版本不受影响。</p><label>输入完整版本 ID 确认<input name="Name" autocomplete="off" required></label><label>申请原因（写入审计）<input name="Reason" maxlength="75" required></label>')+
    '<button class="primary">'+(cancel?"确认撤销":"确认申请 · 至少等待 24 小时")+'</button></form>';
   const form=$("#cleanupConfirm"),submit=form.querySelector("button");

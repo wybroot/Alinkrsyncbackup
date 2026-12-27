@@ -3,6 +3,7 @@ package console
 import (
 	"alinkbackup/internal/backup"
 	"alinkbackup/internal/catalog"
+	"fmt"
 	"strconv"
 	"time"
 )
@@ -65,13 +66,24 @@ func (c *Console) setFreshness(s session, job string, in action) error {
 	return audit(c.db, s.Name, "修改备份时效", job)
 }
 
-// Compare instants, not publication order or the lexical order of time zones.
-const freshnessFields = `p.id,p.cron,p.zone,p.due,f.first_due,f.pending_due,f.max_hours,f.grace_minutes,
+// SQLite date functions round fractional seconds to milliseconds. Convert the
+// whole second to UTC and append nine decimal places separately. Only fixed
+// column names from the queries below are passed here.
+func dataTimeKey(column string) string {
+	const zone = `CASE WHEN substr(%[1]s,-1)='Z' THEN 'Z' ELSE substr(%[1]s,-6) END`
+	return fmt.Sprintf(`(strftime('%%Y-%%m-%%dT%%H:%%M:%%S',substr(%[1]s,1,19)||%[2]s)||'.'||
+ CASE WHEN substr(%[1]s,20,1) IN ('.',',')
+ THEN substr(substr(%[1]s,21,length(%[1]s)-20-length(%[2]s))||'000000000',1,9)
+ ELSE '000000000' END||'Z')`, column, fmt.Sprintf(zone, column))
+}
+
+var freshnessFields = `p.id,p.cron,p.zone,p.due,f.first_due,f.pending_due,f.max_hours,f.grace_minutes,
  (SELECT data_time FROM runs r JOIN snapshots USING(id) JOIN protection USING(id)
  WHERE r.job=p.id AND r.state='succeeded' AND status='ready'
  AND id NOT IN (SELECT id FROM removals) AND unixepoch(data_time) IS NOT NULL
- ORDER BY unixepoch(data_time) DESC,r.rowid DESC LIMIT 1),
+ ORDER BY ` + dataTimeKey("data_time") + ` DESC,r.rowid DESC LIMIT 1),
  EXISTS(SELECT 1 FROM runs WHERE job=p.id AND state='succeeded')`
+
 const freshnessNames = "id cron zone due firstDue pendingDue maxHours graceMinutes latest published"
 
 func dataDeadline(data time.Time, hours, cron, zone string, grace int64) (int64, error) {

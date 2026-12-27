@@ -55,13 +55,9 @@ func (c *Console) cleanupAction(s session, id, op string, in action) error {
 
 // Require a newer successful copy in this same pool that is not queued for removal.
 func cleanupCandidate(v replicaPreview, origin string) (string, bool) {
-	keeper := ""
 	for _, d := range v.Versions {
 		if d.Origin == origin {
-			return keeper, d.Candidate && keeper != ""
-		}
-		if keeper == "" && !d.ReadbackWarning && d.State == "succeeded" && d.Checked > 0 && !d.Candidate && d.Cleanup != "waiting" && d.Cleanup != "deleting" {
-			keeper = d.Origin
+			return d.Keeper, d.Candidate && d.Keeper != ""
 		}
 	}
 	return "", false
@@ -79,6 +75,9 @@ func (c *Console) validateCleanup(w *cleanupWork) error {
 		return e
 	}
 	v := raw.(replicaPreview)
+	if v.TimeInvalid {
+		return problem("副本数据时间异常，请核对时间后重新申请")
+	}
 	keeper, ok := cleanupCandidate(v, w.origin)
 	if !ok || w.preview != "" && w.preview != v.Token {
 		return problem("保留条件已变化")
