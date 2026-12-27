@@ -54,6 +54,10 @@ func TestWindowsIntegrity(t *testing.T) {
 	out := filepath.Join(dir, "out")
 	file := filepath.Join(src, "合同.txt")
 	must(os.WriteFile(file, []byte("good"), 0600))
+	stamp := time.Unix(1700000000, 123456700)
+	must(os.Chtimes(file, stamp, stamp))
+	must(os.Mkdir(filepath.Join(src, "空目录"), 0700))
+	must(os.WriteFile(filepath.Join(src, "零字节"), nil, 0600))
 	_, err = Collect(t.Context(), src, filepath.Join(src, "bad"), key)
 	if err == nil {
 		t.Fatal("recursive")
@@ -89,6 +93,18 @@ func TestWindowsIntegrity(t *testing.T) {
 		t.Fatal("wrong digest")
 	}
 	must(Restore(t.Context(), batch, out, hash))
+	restored := filepath.Join(out, "合同.txt")
+	got, err := os.ReadFile(restored)
+	must(err)
+	info, err := os.Stat(restored)
+	must(err)
+	dirInfo, err := os.Stat(filepath.Join(out, "空目录"))
+	must(err)
+	empty, err := os.Stat(filepath.Join(out, "零字节"))
+	must(err)
+	if string(got) != "good" || !info.ModTime().Equal(stamp) || !dirInfo.IsDir() || !empty.Mode().IsRegular() || empty.Size() != 0 {
+		t.Fatal("restored batch mismatch", info, dirInfo, empty)
+	}
 	if err = Restore(t.Context(), batch, out, hash); err == nil {
 		t.Fatal("overwrite")
 	}

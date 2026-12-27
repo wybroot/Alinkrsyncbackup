@@ -1,0 +1,150 @@
+name: Release candidate acceptance
+
+on:
+  push:
+    branches: ['rc/**']
+    tags: ['v*-rc.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rc-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.24.13'
+      - name: Build and check release package
+        run: |
+          mkdir -p bin
+          go mod verify
+          go vet ./...
+          go build -trimpath -o bin/alinkbackup ./cmd/alinkbackup
+          go build -trimpath -o bin/alinkwindows-linux-amd64 ./cmd/alinkwindows
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o bin/alinkwindows.exe ./cmd/alinkwindows
+          python3 -B deploy/package.py
+          cd bin
+          sha256sum -c *.tar.gz.sha256
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: linux-amd64
+          path: bin/*.tar.gz*
+          if-no-files-found: error
+          retention-days: 7
+      - name: Install and exercise release, create offline fixture
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y rsync
+          mkdir trial
+          tar -xzf bin/*.tar.gz -C trial
+          python3 -B trial/check_trial.py --restore-mib 128
+          python3 -B .github/ci/replica.py publish "$RUNNER_TEMP/fixture"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: synthetic-replica
+          path: ${{ runner.temp }}/fixture
+          if-no-files-found: error
+          retention-days: 1
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.24.13'
+      - run: bash .github/ci/linux-deps.sh
+      - name: Linux regression, crash recovery and bounded full disk
+        run: |
+          mountpoint=$(mktemp -d)
+          sudo mount -t tmpfs -o "size=8m,nodev,nosuid,noexec,uid=$(id -u),mode=0700" tmpfs "$mountpoint"
+          trap 'sudo umount "$mountpoint" && rmdir "$mountpoint"' EXIT
+          export ALINK_TEST_TMPFS="$mountpoint" ALINK_MEASURE_SCHEDULE=1
+          go test -count=1 -timeout 20m -v ./... | tee "$RUNNER_TEMP/tests.log"
+          if grep '^--- SKIP:' "$RUNNER_TEMP/tests.log"; then exit 1; fi
+      - name: UI and helper tests
+        run: |
+          node deploy/check_console.mjs
+          node deploy/tests/operations.test.mjs
+          /usr/bin/python3 -B -m unittest discover -s internal/backup -p test_s3.py
+          python3 -B -m unittest discover -s deploy/tests -p 'test_*.py'
+      - name: Concurrent queue and audit
+        run: go test -race -count=1 ./internal/console -run 'TestConcurrentAuditGrowth|TestConcurrentManualAndScheduledRuns|TestCancelingTriggerIsolation|TestDueBehindCanceledDependency'
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.24.13'
+      - run: go test -count=1 -v ./internal/winbatch ./cmd/alinkwindows
+
+  recovery:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: synthetic-replica
+          path: ${{ runner.temp }}/fixture
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: linux-amd64
+          path: bin
+      - name: Restore on a fresh VM without source, state or primary pool
+        run: |
+          (cd bin && sha256sum -c *.tar.gz.sha256 && tar -xzf *.tar.gz alinkbackup)
+          python3 -B .github/ci/replica.py restore "$RUNNER_TEMP/fixture"
+
+  storage:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        protocol: [s3, nfs, smb]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: linux-amd64
+          path: bin
+      - run: cd bin && sha256sum -c *.tar.gz.sha256 && tar -xzf *.tar.gz alinkbackup
+      - if: matrix.protocol == 's3'
+        run: |
+          bash .github/ci/linux-deps.sh
+          /usr/bin/python3 -B .github/ci/object_lock.py
+      - if: matrix.protocol != 's3'
+        run: bash .github/ci/nas.sh "${{ matrix.protocol }}"
