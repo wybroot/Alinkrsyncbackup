@@ -1444,3 +1444,20 @@ test("only administrators with an isolated destination can look up another pool 
  run('data.me.Role="operator"');assert.ok(!available());
  run('data.me.Role="admin";failed.checked="0"');assert.ok(!available());
 });
+
+test("capacity charts exclude future and invalid readings and explain forecast resets",()=>{
+ const {run}=consoleUI();
+ const chart=run(`volumeChart({at:2000000,trend:[
+  {at:"1992000",poolTotal:"100",poolFree:"20"},
+  {at:"2000001",poolTotal:"100",poolFree:"1"},
+  {at:"1999999",poolTotal:"100",poolFree:""},
+  {at:"bad",poolTotal:"100",poolFree:"0"},
+  {at:"1999900",poolTotal:"1e2",poolFree:"1"}
+ ]},"pool","默认主池")`);
+ assert.match(chart,/1 个采样点 · 最高使用率 80.0%/);
+ assert.match(chart,/最近有效采样 .*已超过 2 小时/);
+ assert.doesNotMatch(chart,/critical|NaN/);
+ const report=run(`forecastTable({Samples:2,First:3600,Last:7200,Total:800,Free:200,Status:"连续采样不足",ResetReason:"文件系统已变更<img>"})`);
+ assert.match(report,/文件系统已变更&lt;img&gt; · 从 .* 重新统计/);
+ assert.doesNotMatch(report,/<img>|约 \d+ 天/);
+});

@@ -95,3 +95,28 @@ func TestForecastSampleQuality(t *testing.T) {
 		t.Fatal(v)
 	}
 }
+
+func TestForecastResetExplanation(t *testing.T) {
+	const end = 100 * 86400
+	for _, tc := range []struct {
+		previous []string
+		reason   string
+	}{
+		{[]string{stamp(end - 3*3600), "1000", "900", "disk"}, ""},
+		{[]string{stamp(end - 3*3600 - 1), "1000", "900", "disk"}, "采样中断超过 3 小时"},
+		{[]string{stamp(end - 3600), "1000", "900", "other"}, "文件系统已变更"},
+		{[]string{stamp(end - 3600), "2000", "900", "disk"}, "磁盘容量已变化"},
+		{[]string{stamp(end - 3600), "1000", "1001", "disk"}, "采样不可用"},
+		{[]string{stamp(end), "1000", "900", "disk"}, "采样时间异常"},
+	} {
+		rows := [][]string{tc.previous, {stamp(end), "1000", "800", "disk"}, {stamp(end + 3600), "1000", "700", "disk"}}
+		got := poolForecast(rows, end+3600)
+		want := 2
+		if tc.reason == "" {
+			want = 3
+		}
+		if got.Samples != want || got.ResetReason != tc.reason || got.Days != nil || got.Last != end+3600 || want == 2 && got.First != end {
+			t.Fatal(tc, got)
+		}
+	}
+}

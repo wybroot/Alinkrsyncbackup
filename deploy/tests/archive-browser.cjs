@@ -109,6 +109,7 @@ async function main() {
     await page.evaluate(() => refresh());
     await page.locator('nav [data-id="operations"]').click();
     await page.locator(".volumeChart strong").filter({hasText:"主池 cold"}).waitFor();
+    await page.locator(".volumeChart").filter({hasText:"主池 cold"}).getByText(/最近有效采样/).waitFor();
     await page.locator("#body td").filter({hasText:/^(待复核|复核通过)最近完成/}).waitFor();
     await page.locator('nav [data-id="reports"]').click();
     await page.locator("#body tr").filter({hasText:"cold"}).filter({hasText:"次"}).first().waitFor();

@@ -174,6 +174,7 @@ type capacityForecast struct {
 	DailyGrowth float64
 	Days        *int
 	Status      string
+	ResetReason string `json:",omitempty"`
 }
 
 // Fit used bytes against elapsed days for the latest contiguous span on
@@ -191,13 +192,27 @@ func poolForecast(rows [][]string, now int64) capacityForecast {
 		if len(r) > 3 {
 			current = r[3]
 		}
-		if !valid || current != filesystem || total != f.Total || at <= f.Last || at-f.Last > 3*3600 {
-			filesystem = current
-			f = capacityForecast{First: at}
-			sumX, sumY, sumXX, sumXY = 0, 0, 0, 0
-		}
-		if !valid {
+		if !valid || at <= 0 || at > now {
+			f = capacityForecast{ResetReason: "采样不可用"}
 			continue
+		}
+		reason := ""
+		switch {
+		case f.Samples == 0:
+			reason = f.ResetReason
+		case current != filesystem:
+			reason = "文件系统已变更"
+		case total != f.Total:
+			reason = "磁盘容量已变化"
+		case at <= f.Last:
+			reason = "采样时间异常"
+		case at-f.Last > 3*3600:
+			reason = "采样中断超过 3 小时"
+		}
+		if f.Samples == 0 || reason != "" {
+			filesystem = current
+			f = capacityForecast{First: at, ResetReason: reason}
+			sumX, sumY, sumXX, sumXY = 0, 0, 0, 0
 		}
 		f.Last, f.Total, f.Free = at, total, free
 		if f.Samples == 0 {

@@ -131,7 +131,7 @@ func TestHourlySamples(t *testing.T) {
 	must(t, c.sampleCapacity(at-7200, v, nil))
 	must(t, c.sampleCapacity(at, v, nil))
 	v.Pool.Free = 10
-	c.sampledHour = 0
+	c.sampledAt = 0
 	must(t, c.sampleCapacity(at+1, v, nil))
 	rows, err := c.db.Query("SELECT at,pool_free FROM volume_history ORDER BY hour")
 	must(t, err)
@@ -179,12 +179,12 @@ func TestNamedPrimaryForecast(t *testing.T) {
 	}
 	must(t, c.sampleCapacity(end+3600, v, map[string]backup.Volume{"cold": {Total: 10000, Free: 2800, Filesystem: "two"}}))
 	f = report(admin, end+3600).PrimaryForecasts["cold"]
-	if f.Samples != 1 || f.Days != nil {
+	if f.Samples != 1 || f.Days != nil || f.ResetReason != "文件系统已变更" {
 		t.Fatal("different filesystems combined", f)
 	}
 	must(t, c.sampleCapacity(end+7200, v, nil))
 	f = report(admin, end+7200).PrimaryForecasts["cold"]
-	if f.Samples != 0 || f.Days != nil {
+	if f.Samples != 0 || f.Days != nil || f.ResetReason != "采样不可用" {
 		t.Fatal("offline forecast", f)
 	}
 	must(t, c.sampleCapacity(end+historyHours*3600, v, nil))
@@ -193,4 +193,46 @@ func TestNamedPrimaryForecast(t *testing.T) {
 	if rows[0][0] != "3" {
 		t.Fatal("expired history", rows)
 	}
+}
+
+func TestCapacityAfterClockRollback(t *testing.T) {
+	c := setupWithPrimary(t, "cold").c
+	admin := session{Role: "admin", Scope: "*"}
+	hour := now() / 3600 * 3600
+	sample := func(at int64, free uint64) {
+		t.Helper()
+		v := backup.Volume{Total: 10000, Free: free, Filesystem: "disk"}
+		must(t, c.sampleCapacity(at, backup.Capacity{Pool: v, Control: v}, map[string]backup.Volume{"cold": v}))
+	}
+	check := func(at, observed int64, free string) {
+		t.Helper()
+		out := map[string]any{}
+		must(t, c.operations(admin, out, at))
+		ops := out["operations"].(map[string]any)
+		r, e := c.report(admin, nil, time.Unix(at, 0))
+		must(t, e)
+		for name, rows := range map[string][]record{"": ops["trend"].([]record), "cold": ops["primaryTrends"].(map[string][]record)["cold"]} {
+			f := r.PrimaryForecasts[name]
+			if name == "" {
+				f = *r.Forecast
+			}
+			if observed == 0 {
+				if len(rows) != 0 || f.Samples != 0 || f.Days != nil {
+					t.Fatal(name, rows, f)
+				}
+				continue
+			}
+			if len(rows) != 1 || rows[0]["at"] != stamp(observed) || rows[0]["poolFree"] != free || name == "" && rows[0]["controlFree"] != free || f.Samples != 1 || f.Last != observed || stamp(int64(f.Free)) != free {
+				t.Fatal(name, rows, f)
+			}
+		}
+	}
+	sample(hour+3500, 100)
+	check(hour+1800, 0, "")
+	sample(hour+1800, 4000)
+	check(hour+1800, hour+1800, "4000")
+	c.sampledAt = 0
+	sample(hour+1200, 5000)
+	sample(hour+3599, 1000)
+	check(hour+3599, hour+1200, "5000")
 }

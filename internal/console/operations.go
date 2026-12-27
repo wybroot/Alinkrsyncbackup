@@ -9,19 +9,22 @@ import (
 	"unicode/utf8"
 )
 
-const Version = "M309-preview"
+const Version = "M312-preview"
 const historyHours = 7 * 24
 
 // Keep one observation per UTC hour, even across restarts. An unavailable
-// volume has total=0 and must not be drawn as an empty disk.
+// volume has total=0 and must not be drawn as an empty disk. After a
+// clock correction, replace a future observation in the same UTC hour.
 func (c *Console) sampleCapacity(at int64, v backup.Capacity, volumes map[string]backup.Volume) error {
 	hour := at / 3600
-	if c.sampledHour == hour && !c.sampleError {
+	if c.sampledAt != 0 && c.sampledAt <= at && c.sampledAt/3600 == hour && !c.sampleError {
 		return nil
 	}
 	n := func(x uint64) string { return strconv.FormatUint(x, 10) }
 	err := c.db.Transaction(func() error {
-		if err := c.db.Exec("INSERT OR IGNORE INTO volume_history VALUES(?,?,?,?,?,?)", stamp(hour), stamp(at), n(v.Pool.Total), n(v.Pool.Free), n(v.Control.Total), n(v.Control.Free)); err != nil {
+		if err := c.db.Exec(`INSERT INTO volume_history VALUES(?,?,?,?,?,?)
+ ON CONFLICT(hour) DO UPDATE SET at=excluded.at,pool_total=excluded.pool_total,pool_free=excluded.pool_free,
+ control_total=excluded.control_total,control_free=excluded.control_free WHERE excluded.at<volume_history.at`, stamp(hour), stamp(at), n(v.Pool.Total), n(v.Pool.Free), n(v.Control.Total), n(v.Control.Free)); err != nil {
 			return err
 		}
 		for _, name := range append(c.store.PrimaryNames(), "") {
@@ -29,7 +32,9 @@ func (c *Console) sampleCapacity(at int64, v backup.Capacity, volumes map[string
 			if name != "" {
 				id, vol = c.store.Primaries[name].ID, volumes[name]
 			}
-			if err := c.db.Exec("INSERT OR IGNORE INTO primary_volume_history VALUES(?,?,?,?,?,?,?)", name, id, stamp(hour), stamp(at), n(vol.Total), n(vol.Free), vol.Filesystem); err != nil {
+			if err := c.db.Exec(`INSERT INTO primary_volume_history VALUES(?,?,?,?,?,?,?)
+ ON CONFLICT(name,pool,hour) DO UPDATE SET at=excluded.at,total=excluded.total,free=excluded.free,
+ filesystem=excluded.filesystem WHERE excluded.at<primary_volume_history.at`, name, id, stamp(hour), stamp(at), n(vol.Total), n(vol.Free), vol.Filesystem); err != nil {
 				return err
 			}
 		}
@@ -39,7 +44,7 @@ func (c *Console) sampleCapacity(at int64, v backup.Capacity, volumes map[string
 		return c.db.Exec("DELETE FROM volume_history WHERE hour<=?", stamp(hour-historyHours))
 	})
 	if err == nil {
-		c.sampledHour = hour
+		c.sampledAt = at
 		c.sampleError = false
 	}
 	return err
@@ -55,7 +60,7 @@ func (c *Console) operations(s session, result map[string]any, at int64) error {
 		}
 	}
 	get("trend", "at poolTotal poolFree controlTotal controlFree",
-		"SELECT at,pool_total,pool_free,control_total,control_free FROM volume_history WHERE hour>? AND hour<=? ORDER BY hour", stamp(at/3600-historyHours), stamp(at/3600))
+		"SELECT at,pool_total,pool_free,control_total,control_free FROM volume_history WHERE hour>? AND hour<=? AND at<=? ORDER BY hour", stamp(at/3600-historyHours), stamp(at/3600), stamp(at))
 	get("runs", "state count", `SELECT q.state,count(*) FROM queue q JOIN plans p ON p.id=q.job
    WHERE `+jobScopeSQL+` AND (q.state IN ('queued','running','canceling') OR q.ended BETWEEN ? AND ?) GROUP BY q.state`, s.Scope, stamp(at-86400), stamp(at))
 	get("failedCopies", "job count", `SELECT p.id,count(*) FROM copies c JOIN replicas r ON c.replica=r.id JOIN plans p ON p.id=r.job
@@ -70,7 +75,7 @@ func (c *Console) operations(s session, result map[string]any, at int64) error {
 		trends := map[string][]record{}
 		for _, name := range c.store.PrimaryNames() {
 			p := c.store.Primaries[name]
-			rows, e := c.records("at poolTotal poolFree", "SELECT at,total,free FROM primary_volume_history WHERE name=? AND pool=? AND hour>? AND hour<=? ORDER BY hour", name, p.ID, stamp(at/3600-historyHours), stamp(at/3600))
+			rows, e := c.records("at poolTotal poolFree", "SELECT at,total,free FROM primary_volume_history WHERE name=? AND pool=? AND hour>? AND hour<=? AND at<=? ORDER BY hour", name, p.ID, stamp(at/3600-historyHours), stamp(at/3600), stamp(at))
 			if e != nil {
 				return e
 			}

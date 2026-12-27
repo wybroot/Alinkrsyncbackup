@@ -38,7 +38,7 @@ type Console struct {
 	transfers       transferGate
 	nextTrim        int64
 	opened          int64
-	sampledHour     int64
+	sampledAt       int64
 	sampleError     bool
 	channels        map[string]channel
 	destinations    map[string]backup.Destination

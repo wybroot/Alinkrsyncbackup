@@ -13,11 +13,14 @@ function eventPage(data,pageNumber){
 function volumeChart(ops,key,name){
  const first=Math.floor(ops.at/3600)-167;
  const used=[];
- let bars="";
+ let bars="",last=0;
  for(const row of ops.trend){
-  const hour=Math.floor(Number(row.at)/3600)-first;
+  const at=Number(row.at),hour=Math.floor(at/3600)-first;
+  if(!Number.isSafeInteger(at)||at<=0||at>ops.at)continue;
   const total=Number(row[key+"Total"]),free=Number(row[key+"Free"]);
-  if(!total||hour<0||hour>167||!(free>=0&&free<=total))continue;
+  if(hour<0||hour>167||!Number.isFinite(total)||total<=0||!/^\d+$/.test(row[key+"Total"]))continue;
+  if(!/^\d+$/.test(row[key+"Free"])||!(free>=0&&free<=total))continue;
+  last=Math.max(last,at);
   const percent=100*(total-free)/total;
   used.push(percent);
   const detail=when(row.at)+" · 已用 "+percent.toFixed(1)+"% · 剩余 "+size(free);
@@ -26,7 +29,8 @@ function volumeChart(ops,key,name){
     (percent>=95?"critical":percent>=80?"warning":"normal")+'"><title>'+esc(detail)+'</title></rect>';
  }
  const summary=used.length?used.length+" 个采样点 · 最高使用率 "+Math.max(...used).toFixed(1)+"%":"暂无有效采样";
- return '<section class="volumeChart"><strong>'+name+'</strong><small>'+summary+'</small>'+
+ const recent=last?'<small>最近有效采样 '+when(last)+(ops.at-last>7200?" · 已超过 2 小时":"")+'</small>':"";
+ return '<section class="volumeChart"><strong>'+name+'</strong><small>'+summary+'</small>'+recent+
   '<svg viewBox="0 -3 672 106" role="img" aria-label="'+name+'近七天空间使用率，'+summary+'">'+
   '<path d="M0 100H672 M0 50H672 M0 0H672"/>'+bars+
   '<path class="limits" d="M0 20H672 M0 5H672"/></svg>'+

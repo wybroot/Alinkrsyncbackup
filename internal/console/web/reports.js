@@ -28,7 +28,8 @@ function forecastTable(main,additional){
  if(!main)return "";
  const rows=[["默认主池",main],...Object.entries(additional||{})].map(([name,f])=>{
   const rate=f.Samples>=20&&f.Last-f.First>=86400&&f.Status!=="无近期有效采样"&&f.Days!==0;
-  return [esc(name),f.Samples+" 次",when(f.Last),f.Total?size(f.Free):"—",rate?(f.DailyGrowth<0?"−":"")+size(Math.abs(f.DailyGrowth)):"—",
+  const reason=f.ResetReason&&f.Samples?"<small>"+esc(f.ResetReason)+" · 从 "+when(f.First)+" 重新统计</small>":"";
+  return [esc(name),f.Samples+" 次"+reason,when(f.Last),f.Total?size(f.Free):"—",rate?(f.DailyGrowth<0?"−":"")+size(Math.abs(f.DailyGrowth)):"—",
    (f.Days>0?"约 "+f.Days+" 天":"—")+"<small>"+esc(f.Status)+"</small>"];
  });
  return table("主池容量预测 · 最近 7 天采样",["主池","有效采样","最近采样","剩余空间","每日净增长","达到 95% 使用率"],rows)+
