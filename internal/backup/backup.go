@@ -330,6 +330,11 @@ func (s *Store) BackupPlan(ctx context.Context, job string, src Source, id strin
 		}
 	} else {
 		if err = s.transfer(ctx, source, flags, basis, tree); err != nil {
+			// A concurrent writer can exhaust the destination after estimation.
+			// Preserve rsync's error and classify only a confirmed capacity block.
+			if ctx.Err() == nil && CapacityError(err) == nil && errors.Is(s.Capacity().Check(0, 0), ErrCapacity) {
+				err = errors.Join(ErrCapacity, err)
+			}
 			return v, err
 		}
 	}
