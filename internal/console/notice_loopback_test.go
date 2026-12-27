@@ -59,6 +59,8 @@ func TestNoticeLoopback(t *testing.T) {
 	cert := filepath.Join(dir, "trusted.pem")
 	must(t, os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: receiver.Certificate().Raw}), 0600))
 	t.Setenv("SSL_CERT_FILE", cert)
+	// Keep system trust directories out of this isolated TLS test.
+	t.Setenv("SSL_CERT_DIR", t.TempDir())
 	smtp, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: receiver.TLS.Certificates, MinVersion: tls.VersionTLS12})
 	must(t, err)
 	defer smtp.Close()
@@ -99,11 +101,19 @@ func TestNoticeLoopback(t *testing.T) {
 		must(t, backup.Alarm(c.db, job, "backup", body))
 	}
 	at := now()
-	for _, sec := range []int64{0, 0, 59, 60, 60, 60, 60, 61} {
+	for step, sec := range []int64{0, 0, 59, 60, 60, 60, 60, 61} {
 		ok, e := c.sendOne(t.Context(), at+sec, deliver)
 		must(t, e)
 		if ok != (sec != 59 && sec != 61) {
-			t.Fatalf("unexpected dispatch at +%ds", sec)
+			rows, err := c.db.Query(`SELECT o.route,o.event,a.attempt,a.state,a.detail,a.ended-a.started
+ FROM notice_attempts a JOIN outbox o ON o.id=a.notice ORDER BY a.rowid`)
+			must(t, err)
+			select {
+			case err := <-done:
+				t.Logf("SMTP receiver finished: %v", err)
+			default:
+			}
+			t.Fatalf("dispatch step %d at +%ds returned %t, webhook count %d, SMTP count %d, attempts %v", step, sec, ok, len(hooks), len(messages), rows)
 		}
 	}
 	select {
@@ -138,7 +148,9 @@ func TestNoticeLoopback(t *testing.T) {
 
 func receiveTestMessage(conn net.Conn, secret string, reject bool) (notification, error) {
 	var n notification
-	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+	// Give the real dispatcher's 12-second timeout precedence even when
+	// the first TLS handshake is slow under the race detector.
+	if err := conn.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
 		return n, err
 	}
 	r := textproto.NewReader(bufio.NewReader(conn))
