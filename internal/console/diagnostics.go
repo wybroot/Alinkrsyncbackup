@@ -174,7 +174,7 @@ func (c *Console) runDiagnostics(ctx context.Context, connections bool) {
 		}
 		r := record{"group": "source", "subject": h[0], "name": h[2], "state": "ok", "checked": stamp(now()), "message": "连接正常"}
 		if e != nil {
-			r["state"], r["message"], r["advice"] = "failed", reason(e), sourceAdvice
+			r["state"], r["message"], r["advice"] = "failed", probeReason(src, e), sourceAdvice
 		}
 		checks = append(checks, r)
 		c.mu.Lock()

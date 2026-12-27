@@ -49,7 +49,7 @@ func TestDiagnosticHistoryAndRecovery(t *testing.T) {
 	counts("2", "2", "0")
 	path := "diagnostics/" + bad["id"]
 	details := a.call(t, "GET", path, "", 200)
-	if strings.Count(details, `"previous":"ok"`) < 2 || strings.Contains(details, f.src) || strings.Contains(details, target.Root) {
+	if !strings.Contains(details, "源目录不可用") || strings.Count(details, `"previous":"ok"`) < 2 || strings.Contains(details, f.src) || strings.Contains(details, target.Root) {
 		t.Fatal(details)
 	}
 	op.call(t, "GET", path, "", 403)

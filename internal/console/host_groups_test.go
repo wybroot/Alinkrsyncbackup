@@ -40,7 +40,16 @@ func TestHostGroups(t *testing.T) {
 	}
 }
 func TestHostProbeReason(t *testing.T) {
-	for message, want := range map[string]string{"Host key verification failed": "主机公钥", "Permission denied (publickey)": "身份验证", "Could not resolve hostname": "名称解析", "Connection refused": "网络连接", "rsync: command not found": "传输工具", "change_dir failed: Permission denied": "源目录"} {
+	for message, want := range map[string]string{
+		"Host key verification failed":         "主机公钥",
+		"Permission denied (publickey)":        "身份验证",
+		"Could not resolve hostname":           "名称解析",
+		"Connection refused":                   "网络连接",
+		"rsync: command not found":             "传输工具",
+		"change_dir failed: Permission denied": "源目录",
+		"rrsync error: unable to chdir to restricted dir: [Errno 13] Permission denied":        "源目录",
+		"rrsync error: unable to chdir to restricted dir: [Errno 2] No such file or directory": "源目录",
+	} {
 		label := probeReason(backup.Source{Host: "server"}, errors.New(message+" private banner"))
 		if !strings.Contains(label, want) || strings.Contains(label, "private") {
 			t.Fatal(label)
