@@ -13,6 +13,15 @@ import (
 	"time"
 )
 
+func seedAuditEvents(t *testing.T, c *Console, count int) {
+	t.Helper()
+	const numbers = "WITH RECURSIVE numbers(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM numbers WHERE i<CAST(? AS INTEGER)) "
+	must(t, c.db.Exec(numbers+`INSERT INTO activity(at,actor,action,target,outcome)
+ SELECT 500+i/10,CASE i%2 WHEN 0 THEN 'ops' ELSE 'other' END,'手动操作','user-'||i,'succeeded' FROM numbers`, strconv.Itoa(count)))
+	must(t, c.db.Exec(numbers+`INSERT INTO audit(at,action,version,result)
+ SELECT datetime(500+i/10,'unixepoch'),'verify','version-'||i,'private detail' FROM numbers`, strconv.Itoa(count)))
+}
+
 func TestAuditMixedPages(t *testing.T) {
 	f := setup(t)
 	c := f.c
@@ -20,11 +29,7 @@ func TestAuditMixedPages(t *testing.T) {
 	if os.Getenv("ALINK_MEASURE_AUDIT") == "1" {
 		count, queries = 100000, 100
 	}
-	const numbers = "WITH RECURSIVE numbers(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM numbers WHERE i<CAST(? AS INTEGER)) "
-	must(t, c.db.Exec(numbers+`INSERT INTO activity(at,actor,action,target,outcome)
- SELECT 500+i/10,CASE i%2 WHEN 0 THEN 'ops' ELSE 'other' END,'手动操作','user-'||i,'succeeded' FROM numbers`, strconv.Itoa(count)))
-	must(t, c.db.Exec(numbers+`INSERT INTO audit(at,action,version,result)
- SELECT datetime(500+i/10,'unixepoch'),'verify','version-'||i,'private detail' FROM numbers`, strconv.Itoa(count)))
+	seedAuditEvents(t, c, count)
 	admin := session{Name: "admin", Role: "admin", Scope: "*"}
 	q := url.Values{"from": {"500"}, "until": {"999999"}}
 	expected := make([]string, 0, queries*25)
@@ -166,4 +171,131 @@ func TestAuditWaitingReader(t *testing.T) {
 	if len(rows) > 0 {
 		t.Fatal("unsent export recorded as success")
 	}
+}
+
+func TestConcurrentAuditGrowth(t *testing.T) {
+	f := setup(t)
+	c := f.c
+	reader := f.login(t, "reader", "auditor", "*")
+	ops := f.login(t, "ops", "operator", "web")
+	other := f.login(t, "other", "operator", "web")
+	count := 2003
+	if os.Getenv("ALINK_MEASURE_AUDIT") == "1" {
+		count = 100000
+	}
+	seedAuditEvents(t, c, count)
+	views := []struct {
+		client                *client
+		actor                 string
+		users, versions, step int
+	}{
+		{reader, "", count, count, 1},
+		{reader, "@worker", 0, count, 1},
+		{ops, "", count / 2 * 2, 0, 2},
+		{other, "", (count-1)/2*2 + 1, 0, 2},
+	}
+	// Start every export before appending backdated entries. Each reader
+	// must traverse the original sequence even across ties at a page break.
+	type result struct {
+		elapsed []time.Duration
+		err     error
+	}
+	results := make(chan result, len(views))
+	var readers []func()
+	n := 0
+	for i, v := range views {
+		r := auditRequest(v.client, "")
+		q := url.Values{"from": {"500"}, "until": {"20000"}}
+		if v.actor != "" {
+			q.Set("actor", v.actor)
+		}
+		s, end, _, err := c.beginAuditArchive(r, q)
+		must(t, err)
+		readers = append(readers, func() {
+			var times []time.Duration
+			scan := func() error {
+				users, versions := v.users, v.versions
+				for {
+					begin := time.Now()
+					page, next, err := c.archivePage(r, s, q, end)
+					times = append(times, time.Since(begin))
+					if err != nil {
+						return err
+					}
+					for _, row := range page {
+						var target, actor, action string
+						if users > 0 && (versions == 0 || users/10 >= versions/10) {
+							target = "user-" + strconv.Itoa(users)
+							actor = []string{"ops", "other"}[users%2]
+							action = "手动操作"
+							users -= v.step
+						} else if versions > 0 {
+							target = "version-" + strconv.Itoa(versions)
+							actor = "@worker"
+							action = "主池校验"
+							versions--
+							if row["outcome"] != "recorded" {
+								return fmt.Errorf("worker outcome: %v", row)
+							}
+						} else {
+							return fmt.Errorf("extra event: %v", row)
+						}
+						if row["target"] != target || row["actor"] != actor || len(row) != 5 || row["action"] != action {
+							return fmt.Errorf("expected %s/%s, got %v", actor, target, row)
+						}
+					}
+					if next == "" {
+						break
+					}
+					if len(page) != auditBatch {
+						return fmt.Errorf("short page: %d", len(page))
+					}
+					q.Set("before", next)
+					if i == 0 {
+						n++
+						if err := appendLateAudit(c, n); err != nil {
+							return err
+						}
+					}
+				}
+				if users > 0 || versions > 0 {
+					return fmt.Errorf("incomplete export: user=%d worker=%d", users, versions)
+				}
+				return nil
+			}
+			err := scan()
+			results <- result{times, err}
+		})
+	}
+	for _, read := range readers {
+		go read()
+	}
+
+	var times []time.Duration
+	for range views {
+		res := <-results
+		if res.err != nil {
+			t.Error(res.err)
+		}
+		times = append(times, res.elapsed...)
+	}
+	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
+	t.Logf("seed=%d readers=%d pages=%d p95=%s max=%s appended=%d", 2*count, len(views), len(times), times[(len(times)*95+99)/100-1], times[len(times)-1], 2*n)
+	q := url.Values{"target": {"late-"}}
+	fresh, next, err := c.auditPage(session{Role: "auditor"}, q, auditBatch)
+	must(t, err)
+	if n != (2*count-1)/auditBatch || len(fresh) != 2*n || next != "" {
+		t.Fatal(n, len(fresh), next)
+	}
+}
+
+func appendLateAudit(c *Console, n int) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.db.Transaction(func() error {
+		if err := c.db.Exec("INSERT INTO activity(at,actor,action,target) VALUES(500,'ops','手动操作',?)", "late-ui-"+strconv.Itoa(n)); err != nil {
+			return err
+		}
+		return c.db.Exec("INSERT INTO audit(at,action,version,result) VALUES(datetime(500,'unixepoch'),'verify',?,'private detail')", "late-job-"+strconv.Itoa(n))
+	})
 }
