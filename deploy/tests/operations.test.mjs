@@ -1395,6 +1395,25 @@ test("manual rerun is scoped to writable active plans without pending retries",(
  run('data.jobs[0].archived="0"');assert.ok(has());
 });
 
+test("paused replication blocks work in the list and preserves existing actions",()=>{
+ const {run,html}=consoleUI();
+ run(`page="copies";data.copies=["waiting","failed","succeeded","queued"].map((state,i)=>({id:String(i+1),job:"first",name:"one",target:"vault",state,enabled:"0",phase:"",attempts:"1"}));render()`);
+ assert.match(html(),/复制任务已暂停/);
+ assert.doesNotMatch(html(),/data-do="(?:retry|recheck)"/);
+ assert.match(html(),/data-do="abandon"/);
+ assert.match(html(),/data-do="copy-detail"/);
+ assert.match(run('copyDetailActions(data.copies[3])'),/继续受保护/);
+ assert.doesNotMatch(html(),/<progress/);
+ assert.equal(run('activeCopy(data.copies[3])'),false);
+ assert.equal(run('activeCopy({state:"running",enabled:"0"})'),true);
+ assert.match(run('copyDetailActions({enabled:"0",state:"running"})'),/本次执行会继续/);
+ run('data.copies.forEach(c=>c.enabled="1");render()');
+ assert.match(html(),/<progress/);
+ assert.match(html(),/立即复制/);
+ assert.match(html(),/重试原版本/);
+ assert.match(html(),/复核副本/);
+});
+
 test("copy retry distinguishes a failed upload from a failed recheck",()=>{
  const {run}=consoleUI();
  run('globalThis.item={id:"3",state:"failed",checked:"0",enabled:"1"}');

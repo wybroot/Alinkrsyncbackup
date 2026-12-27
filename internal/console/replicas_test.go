@@ -110,12 +110,32 @@ func TestScheduledReplicaPauseResume(t *testing.T) {
 		}
 	}
 	check("waiting")
+	paused := func(action string) {
+		t.Helper()
+		if msg := a.call(t, "POST", "copies/1/"+action, "{}", 403); !strings.Contains(msg, "复制任务已暂停") {
+			t.Fatal(msg)
+		}
+		var view struct{ Copies []record }
+		must(t, json.Unmarshal([]byte(a.call(t, "GET", "dashboard?copyState=all", "", 200)), &view))
+		if len(view.Copies) != 1 || view.Copies[0]["enabled"] != "0" {
+			t.Fatal(view)
+		}
+		if ran, e := f.c.copyOne(t.Context()); e != nil || ran {
+			t.Fatal(ran, e)
+		}
+	}
+	paused("retry")
+	check("waiting")
 	a.call(t, "POST", "replicas/"+replica+"/resume", "{}", 200)
 	must(t, f.c.releaseCopies(future))
 	check("queued")
 	_, err = f.c.copyOne(t.Context())
 	must(t, err)
 	check("succeeded")
+	a.call(t, "POST", "replicas/"+replica+"/pause", "{}", 200)
+	paused("verify")
+	check("succeeded")
+	a.call(t, "POST", "replicas/"+replica+"/resume", "{}", 200)
 	// Rechecks must work after the primary disappears and must never republish
 	// or silently repair damaged target bytes.
 	must(t, os.Rename(f.c.store.Pool, f.c.store.Pool+".offline"))
@@ -131,6 +151,10 @@ func TestScheduledReplicaPauseResume(t *testing.T) {
 	_, err = f.c.copyOne(t.Context())
 	must(t, err)
 	check("failed")
+	a.call(t, "POST", "replicas/"+replica+"/pause", "{}", 200)
+	paused("retry")
+	check("failed")
+	a.call(t, "POST", "replicas/"+replica+"/resume", "{}", 200)
 	view := a.call(t, "GET", "dashboard", "", 200)
 	if !strings.Contains(view, "副本复核失败") {
 		t.Fatal(view)

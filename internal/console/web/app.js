@@ -23,6 +23,7 @@ const labels={stopped:"已停止",queued:"排队中",running:"运行中",canceli
 Object.assign(labels,{previewing:"正在预览",preview:"待确认",reverting:"回退中",reverted:"已回退",interrupted:"已中断",partial:"部分完成",waiting:"等待计划",abandoned:"已放弃",retiring:"正在清理",expired:"已清理"});
 Object.assign(labels,{sending:"投递中",retired:"已停用"});
 const active=r=>["queued","running","canceling"].includes(r.state);
+const activeCopy=c=>active(c)&&!(c.state==="queued"&&c.enabled==="0");
 const badge=s=>s?`<span class="tag ${esc(s)}">${esc(labels[s])}</span>`:"未运行";
 const when=x=>x&&x!=="0"?new Date(/^\d+$/.test(x)?Number(x)*1000:x).toLocaleString("zh-CN",{hour12:false}):"—";
 const size=x=>{
@@ -281,10 +282,10 @@ function runMetrics(r){
  if(r.hours)details.push((Number(r.rate)?esc(r.rate)+" KiB/s":"未限速")+" · 超时 "+esc(r.hours)+" 小时");
  return details.map(text=>"<small>"+text+"</small>").join("");
 }
-function progress(r){
+function progress(r,showMeter=active(r)){
  const value=/^[^%\n]*? (\d{1,3})%(?:\s|$)/.exec(r.phase);
  const pct=value?Math.min(100,Number(value[1])):null;
- return esc(r.phase)+(active(r)?`<progress aria-label="当前阶段" max="100" ${pct===null?"":'value="'+pct+'"'}></progress>`+(pct===100?"<small>当前阶段完成，等待最终结果</small>":""):"");
+ return esc(r.phase)+(showMeter?`<progress aria-label="当前阶段" max="100" ${pct===null?"":'value="'+pct+'"'}></progress>`+(pct===100?"<small>当前阶段完成，等待最终结果</small>":""):"");
 }
 function render(){
  const {me,hosts=[],jobs,runs=[],versions,available=[]}=data;
@@ -367,8 +368,8 @@ function render(){
   ]),focusList==="replica-alert"?"当前没有时效与一致性异常":single?"未找到对应的复制任务":"先在「存储池」测试目标，再从「备份任务」创建副本。")+
   copyRangeButtons()+table("复制记录 · "+copyRanges[copyState],["任务 / 目标","数据时间 / 源版本","状态","阶段 / 尝试次数","上次读回通过",...(write?["操作"]:[])],copies.map(c=>[
    esc(c.name)+"<small>"+esc(c.target)+"</small>",when(c.dataTime)+"<small>"+esc(c.origin)+"</small><small>副本 #"+esc(c.id)+"</small>",(c.warningSince&&c.state==="succeeded"?"":badge(c.state))+readbackWarning(c.warningSince),
-   progress(c)+"<small>"+esc(c.attempts)+" 次</small>"+button("copy-detail","复制详情",c.id),when(c.checked),
-   ...(write?[(c.state==="succeeded"?button("recheck","复核副本",c.id):["waiting","failed"].includes(c.state)?button("retry",c.state==="failed"?(Number(c.checked)?"重试复核":"重试原版本"):"立即复制",c.id):"")+(admin&&["waiting","queued","failed"].includes(c.state)?button("abandon","放弃",c.id):"")]:[])
+   progress(c,activeCopy(c))+"<small>"+esc(c.attempts)+" 次</small>"+button("copy-detail","复制详情",c.id),when(c.checked),
+   ...(write?[copyRowAction(c)+(admin&&["waiting","queued","failed"].includes(c.state)?button("abandon","放弃",c.id):"")]:[])
   ]),"没有符合条件的复制记录")+copyPager(copies.length);break;
  case "pool":html=table("本机存储池",["仓库标识","可用空间","发布检查"],[[esc(data.repo),size(data.free),"签名清单 · 全量读回校验"]])+capacityTable(data.capacity,data.primaryCapacity)+
   (admin?primaryTable(data)+targetTable(targets):"");break;
@@ -419,7 +420,7 @@ async function refresh(){
   $("#error").textContent=e.message;
  }finally{
   if(current===generation){
-   const busy=runWatch?.active||data?.diagnostics?.Progress?.Running||data?.runs?.some(active)||data?.copies?.some(active)||data?.deliveries?.some(active)||data?.drills?.some(active)||data?.inspections?.some(active);
+   const busy=runWatch?.active||data?.diagnostics?.Progress?.Running||data?.runs?.some(active)||data?.copies?.some(activeCopy)||data?.deliveries?.some(active)||data?.drills?.some(active)||data?.inspections?.some(active);
    if(page==="audit"||page==="events"||page==="reports")timer=setTimeout(()=>checkEventSession(current),5000);
    else timer=setTimeout(refresh,busy&&page!=="operations"?1000:5000);
   }
@@ -449,10 +450,18 @@ function runDetailHTML({run:r,attempts,stages=[],latest}){
  table("首次运行与自动重试",["次数","运行 ID","状态","入队时间"],attempts.map(a=>[
  Number(a.attempt)?"重试 "+esc(a.attempt):"首次运行",a.id===r.id?esc(a.id):button("run-detail",esc(a.id),a.id),badge(a.state),when(a.created)]));
 }
+function copyRowAction(c){
+ if(c.enabled==="0"&&["queued","waiting","failed","succeeded"].includes(c.state))return "<small>复制任务已暂停</small>";
+ if(c.state==="succeeded")return button("recheck","复核副本",c.id);
+ if(c.state==="waiting")return button("retry","立即复制",c.id);
+ if(c.state==="failed")return button("retry",Number(c.checked)?"重试复核":"重试原版本",c.id);
+ return "";
+}
 function copyDetailActions(c){
+ if(c.enabled==="0"&&["queued","waiting","running"].includes(c.state))return '<p class="hint">复制任务已暂停。'+(c.state==="running"?"本次执行会继续。":"已有待办继续受保护，恢复任务后再执行。")+'</p>';
  if(c.state!=="failed")return "";
  const verify=Number(c.checked)>0;
- const message=verify?"复核失败。该副本已暂停用于恢复，请核对存储连接及已发布分卷的完整性。":"此副本尚未通过读回校验。请检查目标连接和可用空间，重试将继续使用同一主版本。";
+ const message=verify?"复核失败。该副本已暂停用于恢复，请核对存储连接及已发布分卷的完整性。":"此副本尚未通过读回校验。重试时先核对目标发布记录，确认未发布后再从同一主版本复制。";
  const action=c.enabled==="0"?"复制任务已暂停，请先恢复任务。":
   ["admin","operator"].includes(data.me.Role)?button("copy-retry",verify?"重试复核":"重试原版本",c.id):"";
  const alternatives=verify&&data.me.Role==="admin"&&data.destinations?.some(d=>d.type==="隔离目录")?
@@ -463,7 +472,7 @@ function copyDetailHTML({copy:c,attempts}){
  const state=c.warningSince&&c.state==="succeeded"?"":badge(c.state);
  return "<h3>"+esc(c.name)+" → "+esc(c.target)+" "+state+readbackWarning(c.warningSince)+"</h3>"+
  "<p>源版本 "+esc(c.origin)+" · 逻辑大小 "+size(c.bytes)+"</p>"+
- "<p>"+progress(c)+"</p><p>创建于 "+when(c.created)+" · 上次读回通过 "+when(c.checked)+"</p>"+
+ "<p>"+progress(c,activeCopy(c))+"</p><p>创建于 "+when(c.created)+" · 上次读回通过 "+when(c.checked)+"</p>"+
  copyDetailActions(c)+
  table("复制与复核记录",["次数 / 操作","开始 / 结束","限速 / 超时","状态","最后阶段 / 结果"],attempts.map(a=>[
   "第 "+esc(a.attempt)+" 次 · "+(a.kind==="verify"?"复核":"复制"),
@@ -484,7 +493,7 @@ async function updateRunDetail(watch){
   if(watch.submitting)return;
   if(watch.html!==html)$("#detail").innerHTML=html;
   watch.html=html;
-  watch.active=result.attempts.some(active)||active(result.copy||result.run);
+  watch.active=result.attempts.some(active)||(watch.copy?activeCopy(result.copy):active(result.run));
   $("#dialogError").textContent="";
  }catch(e){
   if(runWatch!==watch||!dialog.open)return;

@@ -248,7 +248,7 @@ func (c *Console) replicaAction(s session, id, op string) error {
 	return audit(c.db, s.Name, msg, id)
 }
 func (c *Console) copyAction(s session, id, op string, in action) error {
-	rows, err := c.db.Query("SELECT p.host,c.state,c.origin,c.checked,c.replica,r.job FROM copies c JOIN replicas r ON c.replica=r.id JOIN plans p ON p.id=r.job WHERE c.id=?", id)
+	rows, err := c.db.Query("SELECT p.host,c.state,c.origin,c.checked,c.replica,r.job,r.enabled FROM copies c JOIN replicas r ON c.replica=r.id JOIN plans p ON p.id=r.job WHERE c.id=?", id)
 	if err != nil {
 		return err
 	}
@@ -258,6 +258,9 @@ func (c *Console) copyAction(s session, id, op string, in action) error {
 	state := rows[0][1]
 	if state == "retiring" || state == "expired" {
 		return problem("副本已进入清理流程")
+	}
+	if rows[0][6] != "1" && (op == "retry" || op == "verify") {
+		return problem("复制任务已暂停，请先恢复复制")
 	}
 	next, msg := "queued", "重试原版本"
 	switch op {
@@ -344,7 +347,7 @@ func (c *Console) copyView(s session, out map[string]any, q url.Values) error {
 	}
 	out["replicas"] = plans
 	job, target := q.Get("copyJob"), q.Get("copyTarget")
-	query := `SELECT c.id,p.id,p.name,r.target,c.origin,c.data_time,c.digest,c.bytes,c.state,c.phase,c.attempts,c.checked,w.opened AS warning_since
+	query := `SELECT c.id,p.id,p.name,r.target,c.origin,c.data_time,c.digest,c.bytes,c.state,c.phase,c.attempts,c.checked,w.opened AS warning_since,r.enabled
  FROM copies c JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
  LEFT JOIN readback_warnings w ON w.copy=c.id
  WHERE ` + jobScopeSQL
@@ -390,7 +393,7 @@ func (c *Console) copyView(s session, out map[string]any, q url.Values) error {
 		}
 		query += " ORDER BY c.id DESC LIMIT 101"
 	}
-	rows, err := c.records("id job name target origin dataTime digest bytes state phase attempts checked warningSince", query, args...)
+	rows, err := c.records("id job name target origin dataTime digest bytes state phase attempts checked warningSince enabled", query, args...)
 	if err != nil {
 		return err
 	}
