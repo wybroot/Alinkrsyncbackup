@@ -473,7 +473,7 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 		c.mu.Unlock()
 		return false, err
 	}
-	rows, err := c.db.Query(`SELECT c.id,c.origin,r.job,c.digest,r.target,r.config,b.status,b.digest,c.checked,c.replica,c.bytes,c.state,EXISTS(SELECT 1 FROM replica_differences WHERE id=c.id)
+	rows, err := c.db.Query(`SELECT c.id,c.origin,r.job,c.digest,r.target,r.config,b.status,b.digest,c.checked,c.replica,c.bytes,c.state,EXISTS(SELECT 1 FROM replica_differences WHERE id=c.id),c.attempts
  FROM copies c JOIN replicas r ON r.id=c.replica LEFT JOIN snapshots b ON b.id=c.origin
  WHERE r.enabled=1 AND NOT EXISTS(SELECT 1 FROM replica_restores z WHERE z.copy=c.id AND z.state IN ('queued','running')) AND NOT EXISTS(SELECT 1 FROM archive_checks z WHERE z.copy=c.id AND z.state IN ('queued','running','canceling')) AND (c.state='queued' OR (r.recheck=1 AND c.state='succeeded' AND c.checked<=unixepoch()-86400*coalesce((SELECT days FROM inspection_plans WHERE job=r.job AND replica=r.id),30))) `+filter+` ORDER BY c.state='queued' DESC,c.checked,c.id LIMIT 1`, args...)
 	if err != nil || len(rows) == 0 {
@@ -540,6 +540,7 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 			}
 		}
 	}
+	recovered := false
 	switch {
 	case !ok || t.Fingerprint() != row[5]:
 		err = errors.New("目标配置已变更")
@@ -550,7 +551,14 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 	case row[6] != "ready" || row[7] != row[3]:
 		err = errors.New("源版本已不可用")
 	default:
-		_, err = c.store.CopyPinned(ctx, t, origin, job, row[3], progress)
+		// A committed receipt can outlive the worker that uploaded it.
+		if row[13] != "0" {
+			progress(backup.CopyProgress{Phase: "核对目标发布记录"})
+			recovered, err = t.ReconcileCopy(ctx, c.store.Config, origin, job, row[3], progress)
+		}
+		if err == nil && !recovered {
+			_, err = c.store.CopyPinned(ctx, t, origin, job, row[3], progress)
+		}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -558,7 +566,9 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 		return false, progressErr
 	}
 	state, msg, checked := "succeeded", "目标逐文件读回通过，已发布", stamp(now())
-	if row[8] != "0" {
+	if recovered {
+		msg = "目标已有副本，签名和逐文件读回通过，已补记成功"
+	} else if row[8] != "0" {
 		msg = "副本复核通过"
 	}
 	if err == nil && t.ObjectLockMode != "" && strings.HasPrefix(phase, "Object Lock ") {

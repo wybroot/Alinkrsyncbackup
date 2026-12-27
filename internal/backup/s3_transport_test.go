@@ -184,12 +184,22 @@ func TestS3ArchiveRecovery(t *testing.T) {
 	if !errors.Is(err, ErrS3Transport) || !interrupted.Load() || commits.Load() != 0 || writes.Load() != 1 {
 		t.Fatal("incomplete copy", err, commits.Load(), writes.Load())
 	}
+	if ok, err := target.ReconcileCopy(t.Context(), s.Config, v.ID, v.Job, v.Digest, nil); err != nil || ok {
+		t.Fatal("incomplete upload accepted", ok, err)
+	}
 	must(t, replicate())
 	if commits.Load() != 1 || writes.Load() != 1 {
 		t.Fatal("duplicate upload", commits.Load(), writes.Load())
 	}
 	must(t, os.Rename(s.Pool, s.Pool+"-offline"))
 	must(t, os.Rename(src, src+"-offline"))
+	ok, err := target.ReconcileCopy(t.Context(), s.Config, v.ID, v.Job, v.Digest, nil)
+	if err != nil || !ok {
+		t.Fatal("offline receipt reconciliation", ok, err)
+	}
+	if commits.Load() != 1 || writes.Load() != 1 {
+		t.Fatal("reconciliation rewrote archive")
+	}
 	dest := filepath.Join(t.TempDir(), "restore")
 	_, err = target.ReadArchive(t.Context(), filepath.Join(s.state, "config.json"), v.ID, dest, false)
 	must(t, err)

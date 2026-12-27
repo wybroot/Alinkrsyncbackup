@@ -222,3 +222,33 @@ func TestOpenSSHTransfer(t *testing.T) {
 	_, err = s.publishArchive(t.Context(), target, o, ProbeResult{}, v, entries, nil)
 	must(t, err)
 }
+
+func TestReconcileCopyIdentity(t *testing.T) {
+	s, src := setup(t)
+	v := save(t, s, src)
+	target := archiveTarget(t, s)
+	check := func(job, sum string, want, fail bool) {
+		t.Helper()
+		ok, e := target.ReconcileCopy(t.Context(), s.Config, v.ID, job, sum, nil)
+		if ok != want || (e != nil) != fail {
+			t.Fatal(ok, e)
+		}
+	}
+	check(v.Job, v.Digest, false, false)
+	_, e := s.Replicate(t.Context(), target, v.ID, nil)
+	must(t, e)
+	check(v.Job, v.Digest, true, false)
+	check("other", v.Digest, false, true)
+	check(v.Job, "wrong", false, true)
+	index, e := filepath.Glob(filepath.Join(target.Root, "*.index"))
+	must(t, e)
+	if len(index) != 1 {
+		t.Fatal(index)
+	}
+	must(t, os.Rename(index[0], index[0]+".missing"))
+	check(v.Job, v.Digest, false, true)
+	must(t, os.WriteFile(filepath.Join(target.Root, v.ID+".commit"), []byte("{}"), 0600))
+	check(v.Job, v.Digest, false, true)
+	must(t, os.Remove(filepath.Join(target.Root, marker)))
+	check(v.Job, v.Digest, false, true)
+}

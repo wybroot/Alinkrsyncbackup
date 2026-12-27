@@ -1,6 +1,7 @@
 package console
 
 import (
+	"alinkbackup/internal/backup"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -167,5 +168,85 @@ func TestParallelBackupCancelKeepsCopy(t *testing.T) {
 	d = readCopyDetail(t, a, id)
 	if len(d.Attempts) != 2 || d.Attempts[0]["state"] != "succeeded" || d.Attempts[0]["rate"] != "0" || d.Attempts[0]["hours"] != "7" || d.Attempts[1]["rate"] != "128" {
 		t.Fatal(d)
+	}
+}
+
+func TestCopyRestartAfterTargetPublication(t *testing.T) {
+	f, a, job, target := replicaSetup(t)
+	a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	origin := a.post(t, "jobs/"+job+"/runs", "{}")
+	_, e := f.c.runOne(t.Context())
+	must(t, e)
+	// Fail the final catalog transaction after storage has confirmed the receipt.
+	must(t, f.c.db.Exec(`CREATE TRIGGER lost_result BEFORE UPDATE OF state ON copies
+	WHEN NEW.state='succeeded' BEGIN SELECT RAISE(ABORT,'lost result'); END`))
+	if _, e = f.c.copyOne(t.Context()); e == nil || !strings.Contains(e.Error(), "lost result") {
+		t.Fatal(e)
+	}
+	must(t, f.c.db.Exec("DROP TRIGGER lost_result"))
+	receipt := filepath.Join(target.Root, origin+".commit")
+	info, e := os.Stat(receipt)
+	must(t, e)
+	store := f.c.store
+	for range 2 {
+		f.c.Close()
+		f.c, e = Open(t.Context(), f.state, f.path, store)
+		must(t, e)
+	}
+	f.c.targets = map[string]backup.Target{"vault": target}
+	f.handler = f.c.Handler()
+	root := store.Pool
+	offline := filepath.Join(t.TempDir(), "offline")
+	must(t, os.Rename(root, offline))
+	defer func() { must(t, os.Rename(offline, root)) }()
+	must(t, os.Remove(filepath.Join(f.src, "报告")))
+	run := func(want bool) {
+		t.Helper()
+		more, err := f.c.copyOne(t.Context())
+		must(t, err)
+		if more != want {
+			t.Fatalf("work %v expected %v", more, want)
+		}
+	}
+	// A missing part cannot be mistaken for an absent receipt.
+	parts, e := filepath.Glob(filepath.Join(target.Root, origin+"-*.bin"))
+	must(t, e)
+	if len(parts) != 1 {
+		t.Fatal(parts)
+	}
+	must(t, os.Rename(parts[0], parts[0]+".saved"))
+	run(true)
+	rows, e := f.c.db.Query("SELECT id,state,phase,checked FROM copies WHERE origin=?", origin)
+	must(t, e)
+	if len(rows) != 1 || rows[0][1] != "failed" || !strings.Contains(rows[0][2], "分卷") || rows[0][3] != "0" {
+		t.Fatal(rows)
+	}
+	id := rows[0][0]
+	must(t, os.Rename(parts[0]+".saved", parts[0]))
+	admin := f.login(t, "owner", "admin", "")
+	admin.call(t, "POST", "copies/"+id+"/retry", "{}", 200)
+	run(true)
+	run(false)
+	d := readCopyDetail(t, admin, id)
+	if d.Copy["state"] != "succeeded" || d.Copy["checked"] == "0" || len(d.Attempts) != 3 || d.Attempts[2]["state"] != "interrupted" || d.Attempts[1]["state"] != "failed" || !strings.Contains(d.Attempts[0]["result"], "已补记成功") {
+		t.Fatal(d)
+	}
+	after, e := os.Stat(receipt)
+	must(t, e)
+	if !os.SameFile(info, after) || !info.ModTime().Equal(after.ModTime()) {
+		t.Fatal("receipt rewritten")
+	}
+	rows, e = f.c.db.Query("SELECT count(*) FROM replica_copy_facts WHERE copy=?", id)
+	must(t, e)
+	if rows[0][0] != "1" {
+		t.Fatal(rows)
+	}
+	dest := filepath.Join(t.TempDir(), "recovered")
+	_, e = target.ReadArchive(t.Context(), filepath.Join(f.state, "config.json"), origin, dest, false)
+	must(t, e)
+	data, e := os.ReadFile(filepath.Join(dest, "报告"))
+	must(t, e)
+	if string(data) != "secret file" {
+		t.Fatal(string(data))
 	}
 }

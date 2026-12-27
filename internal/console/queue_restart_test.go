@@ -1,6 +1,8 @@
 package console
 
 import (
+	"alinkbackup/internal/backup"
+	"strings"
 	"testing"
 	"time"
 )
@@ -55,4 +57,81 @@ func TestCatchUpAfterRepeatedRestart(t *testing.T) {
 	if len(rows) != 1 || rows[0][0] != "succeeded" || rows[0][1] != "0" || rows[0][2] != "ready" {
 		t.Fatal(rows)
 	}
+}
+
+func TestQueueRecoveryAlarm(t *testing.T) {
+	f := setup(t)
+	a := f.login(t, "owner", "admin", "")
+	job := a.job(t)
+	a.call(t, "PUT", "jobs/"+job, planBody, 200)
+	store := f.c.store
+	start := func(state string) string {
+		t.Helper()
+		var id string
+		must(t, f.c.db.Transaction(func() error {
+			var e error
+			id, e = f.c.enqueue(job, "owner", "")
+			return e
+		}))
+		must(t, f.c.db.Exec("UPDATE queue SET state=?,started=unixepoch() WHERE id=?", state, id))
+		return id
+	}
+	reopen := func() {
+		t.Helper()
+		f.c.Close()
+		c, e := Open(t.Context(), f.state, f.path, store)
+		must(t, e)
+		f.c = c
+	}
+	check := func(id, state, alarm string) {
+		t.Helper()
+		for range 2 {
+			reopen()
+			rows, e := f.c.db.Query(`SELECT state,ended IS NOT NULL,
+			(SELECT count(*) FROM activity WHERE actor='@worker' AND target=q.id AND outcome=q.state),
+			(SELECT message FROM alarms WHERE job=q.job AND kind='backup')
+			FROM queue q WHERE id=?`, id)
+			must(t, e)
+			if len(rows) != 1 || rows[0][0] != state || rows[0][1] != "1" || rows[0][2] != "1" || !strings.Contains(rows[0][3], alarm) || (alarm == "" && rows[0][3] != "") {
+				t.Fatal(rows)
+			}
+		}
+	}
+	first := start("running")
+	_, e := store.BackupWithID(t.Context(), job, backup.Source{Local: f.src}, first)
+	must(t, e)
+	must(t, backup.Alarm(f.c.db, job, "freshness", "旧时效告警"))
+	check(first, "succeeded", "")
+	must(t, f.c.db.Exec("UPDATE protection SET expires=1234 WHERE id=?", first))
+	check(start("canceling"), "canceled", "")
+	id := start("running")
+	// A failed recovery must roll back both the alarm and the terminal state.
+	must(t, f.c.db.Exec("CREATE TRIGGER reject_recovery BEFORE INSERT ON activity WHEN NEW.actor='@worker' BEGIN SELECT RAISE(ABORT,'reject recovery');END"))
+	if c, e := Open(t.Context(), f.state, f.path, store); e == nil {
+		c.Close()
+		t.Fatal("expected recovery rollback")
+	}
+	must(t, f.c.db.Exec("DROP TRIGGER reject_recovery"))
+	read := func(state, expiry string) {
+		rows, e := f.c.db.Query(`SELECT q.state,k.expires,(SELECT count(*) FROM alarms WHERE job=q.job) FROM queue q JOIN protection k ON k.id=? WHERE q.id=?`, first, id)
+		must(t, e)
+		if len(rows) != 1 || rows[0][0] != state || rows[0][1] != expiry || (rows[0][2] == "0") != (state == "running") {
+			t.Fatal(rows)
+		}
+	}
+	read("running", "1234")
+	check(id, "failed", "已冻结清理")
+	read("failed", "0")
+	must(t, backup.Alarm(f.c.db, job, "backup", "原始故障信息"))
+	check(start("running"), "failed", "原始故障信息")
+	retry := start("running")
+	_, e = store.BackupWithID(t.Context(), job, backup.Source{Local: f.src}, retry)
+	must(t, e)
+	check(retry, "succeeded", "")
+	// A later successful CLI run already resolved the interruption.
+	late := start("running")
+	must(t, f.c.db.Exec("UPDATE queue SET started=unixepoch()-10 WHERE id=?", late))
+	_, e = store.Backup(t.Context(), job, backup.Source{Local: f.src})
+	must(t, e)
+	check(late, "failed", "")
 }

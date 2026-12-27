@@ -477,6 +477,19 @@ func (t Target) ReadArchiveFrom(ctx context.Context, file, key, id, dest string,
 	return t.readArchive(ctx, cfg, id, dest, owners, nil, false)
 }
 
+var errNoReceipt = errors.New("目标尚无发布记录")
+
+// ReconcileCopy accepts a previously committed upload only after verifying it
+// independently. Only absence of the receipt permits another upload. Missing
+// indexes, parts, or pool markers must not trigger writes.
+func (t Target) ReconcileCopy(ctx context.Context, cfg Config, id, job, sum string, p ProgressFunc) (bool, error) {
+	err := t.Recheck(ctx, cfg, id, job, sum, p)
+	if errors.Is(err, errNoReceipt) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // Recheck needs only the trusted public configuration, even after primary expiry.
 func (t Target) Recheck(ctx context.Context, cfg Config, id, job, sum string, p ProgressFunc) error {
 	result, err := t.readArchive(ctx, cfg, id, "", false, p, true)
@@ -507,6 +520,9 @@ func (t Target) readArchive(ctx context.Context, cfg Config, id, dest string, ow
 		return nil, err
 	}
 	r, err := readReceipt(o, t, cfg, id)
+	if checkLock && errors.Is(err, os.ErrNotExist) {
+		return nil, errors.Join(errNoReceipt, err)
+	}
 	if err != nil {
 		return nil, err
 	}

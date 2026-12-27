@@ -67,6 +67,10 @@ func TestSFTPArchiveRecovery(t *testing.T) {
 	}
 	must(t, os.Rename(s.Pool, s.Pool+"-offline"))
 	must(t, os.Rename(src, src+"-offline"))
+	ok, err := target.ReconcileCopy(ctx, s.Config, v.ID, v.Job, v.Digest, nil)
+	if err != nil || !ok {
+		t.Fatal("offline receipt reconciliation", ok, err)
+	}
 	inventory, err := target.Inventory(ctx, s.Config, true)
 	must(t, err)
 	if len(inventory.Versions) != 1 || inventory.Versions[0].ID != v.ID || len(inventory.Quarantined) != 0 {

@@ -363,7 +363,11 @@ func Open(ctx context.Context, state, path string, store *backup.Store) (*Consol
 		if err := db.Exec("UPDATE copies SET state='queued',phase='重启后重新核对' WHERE state='running'"); err != nil {
 			return err
 		}
-		rows, err := db.Query("SELECT q.id,q.state,coalesce(r.state,'') FROM queue q LEFT JOIN runs r USING(id) WHERE q.state IN ('running','canceling')")
+		rows, err := db.Query(`SELECT q.id,q.state,coalesce(r.state,''),q.job,
+ EXISTS(SELECT 1 FROM alarms WHERE job=q.job AND kind='backup'),
+ EXISTS(SELECT 1 FROM runs newer WHERE newer.job=q.job AND newer.state='succeeded'
+   AND CASE WHEN r.id IS NULL THEN unixepoch(newer.started)>q.started ELSE newer.rowid>r.rowid END)
+ FROM queue q LEFT JOIN runs r USING(id) WHERE q.state IN ('running','canceling')`)
 		if err != nil {
 			return err
 		}
@@ -373,8 +377,17 @@ func Open(ctx context.Context, state, path string, store *backup.Store) (*Consol
 				state, msg = "succeeded", "重启核对完成，版本已发布"
 			} else if r[1] == "canceling" {
 				state, msg = "canceled", "已取消"
+			} else if r[4] == "0" && r[5] == "0" {
+				// The worker can die before recording its intent or between
+				// recording failure and raising the storage alarm.
+				if err := backup.Alarm(db, r[3], "backup", "备份服务中断，未发布版本，已冻结清理，请检查后重试"); err != nil {
+					return err
+				}
 			}
 			if err := c.finish(r[0], state, msg); err != nil {
+				return err
+			}
+			if err := c.monitorFreshness(now(), r[3]); err != nil {
 				return err
 			}
 		}
