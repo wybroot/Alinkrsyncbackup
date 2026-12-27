@@ -10,7 +10,7 @@ root = Path(__file__).resolve().parents[1]
 binary = root / "bin" / "alinkbackup"
 if platform.system() != "Linux" or platform.machine() != "x86_64":
     raise SystemExit("This preview package targets Linux AMD64.")
-version = "v1.0.0-rc.1"
+version = "v1.0.0-rc.2"
 if subprocess.check_output([binary, "version"], text=True).split()[:2] != ["AlinkRsyncBackup", version]:
     raise SystemExit("Rebuild bin/alinkbackup first.")
 helper = binary.parent / "alinkwindows-linux-amd64"
