@@ -313,3 +313,58 @@ func TestControlReadbackValidation(t *testing.T) {
 		t.Fatal("digest bypassed authentication")
 	}
 }
+
+func TestRecoveryChecksSignedDataTime(t *testing.T) {
+	s, src := setup(t)
+	v := save(t, s, src)
+	dir := t.TempDir()
+	key := filepath.Join(dir, "key")
+	material := make([]byte, 32)
+	_, err := rand.Read(material)
+	must(t, err)
+	must(t, os.WriteFile(key, material, 0600))
+	at, err := time.Parse(time.RFC3339Nano, v.Started)
+	must(t, err)
+	for _, tc := range []struct{ name, value string }{
+		{"equivalent", at.In(time.FixedZone("UTC+8", 8*3600)).Format(time.RFC3339Nano)},
+		{"drift", at.Add(-time.Nanosecond).Format(time.RFC3339Nano)},
+		{"missing", ""},
+	} {
+		if tc.value == "" {
+			must(t, s.db.Exec("DELETE FROM protection WHERE id=?", v.ID))
+		} else {
+			must(t, s.db.Exec("UPDATE protection SET data_time=? WHERE id=?", tc.value, v.ID))
+		}
+		must(t, s.SaveControl(filepath.Join(dir, tc.name), key, ""))
+	}
+	s.Close()
+	for _, name := range []string{"equivalent", "drift", "missing"} {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(dir, name)
+			dest := filepath.Join(t.TempDir(), "new")
+			for _, preview := range []bool{true, false} {
+				result, err := RecoverNode(t.Context(), dest, "", file, key, "", preview)
+				if name == "equivalent" {
+					must(t, err)
+					if result.Verified != 1 || result.Added != 0 {
+						t.Fatal(result)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), "控制库与签名冲突") {
+					t.Fatalf("preview %t accepted inconsistent checkpoint: %+v %v", preview, result, err)
+				}
+				if preview || name != "equivalent" {
+					if _, e := os.Lstat(dest); !errors.Is(e, os.ErrNotExist) {
+						t.Fatal("unexpected published state", e)
+					}
+				}
+			}
+			if name == "equivalent" {
+				recovered, e := Open(dest)
+				must(t, e)
+				defer recovered.Close()
+				_, _, e = recovered.Verify(t.Context(), v.ID)
+				must(t, e)
+			}
+		})
+	}
+}

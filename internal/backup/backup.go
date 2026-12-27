@@ -63,6 +63,11 @@ func (v Version) dataTime() string {
 	return v.Started
 }
 
+func (v Version) matchesIndex(job, started, digest, dataTime string) bool {
+	at, err := time.Parse(time.RFC3339Nano, v.dataTime())
+	return err == nil && job == v.Job && started == v.Started && digest == v.Digest && matchesDataTime(at, dataTime)
+}
+
 func (s *Store) register(v Version) error {
 	if err := s.db.Exec("INSERT INTO snapshots VALUES(?,?,?,?,'ready')", v.ID, v.Digest, strconv.Itoa(v.Entries), strconv.FormatInt(v.Bytes, 10)); err != nil {
 		return err
@@ -186,12 +191,8 @@ func (s *Store) verifyVersion(ctx context.Context, id string, report ProgressFun
 		return Version{}, nil, errors.New("版本不存在或未提交")
 	}
 	v, entries, err := s.verifyTreeProgress(ctx, s.version(id), id, report)
-	if err == nil {
-		at, parseErr := time.Parse(time.RFC3339Nano, v.dataTime())
-		if rows[0][0] != v.Job || rows[0][1] != v.Started || rows[0][2] != v.Digest ||
-			parseErr != nil || !matchesDataTime(at, rows[0][4]) {
-			err = errors.New("版本与索引不一致")
-		}
+	if err == nil && !v.matchesIndex(rows[0][0], rows[0][1], rows[0][2], rows[0][4]) {
+		err = errors.New("版本与索引不一致")
 	}
 	if ctx.Err() != nil {
 		return Version{}, nil, ctx.Err()
