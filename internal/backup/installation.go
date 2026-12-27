@@ -285,8 +285,8 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 			if err != nil || s.Inode != m.Old.Inode {
 				return changed
 			}
-			if s.Mode != m.Entry.Mode || s.UID != m.Entry.UID || s.GID != m.Entry.GID || s.Time != m.Entry.MtimeNS {
-				i.warn(m.Name, errors.New("合并已有目录，保留目标目录属性"))
+			if diff := attributeDifference(m.Entry, s, false, "合并已有目录，保留目标目录属性"); diff != nil {
+				i.warn(m.Name, diff)
 			}
 			continue
 		}
@@ -325,26 +325,23 @@ func dirMeta(root int, m move, owners bool) error {
 	}
 	defer unix.Close(fd)
 	e := m.Entry
+	// Apply each supported attribute even if ownership cannot be changed.
+	// Keep using the pinned descriptor for both updates and readback.
+	var ownerErr error
 	if owners {
-		if err = unix.Fchown(fd, int(e.UID), int(e.GID)); err != nil {
-			return err
-		}
+		ownerErr = unix.Fchown(fd, int(e.UID), int(e.GID))
 	}
-	if err = unix.Fchmod(fd, e.Mode&0777); err != nil {
-		return err
-	}
+	modeErr := unix.Fchmod(fd, e.Mode&0777)
 	stamp := unix.NsecToTimespec(e.MtimeNS)
-	if err = unix.UtimesNanoAt(fd, "", []unix.Timespec{stamp, stamp}, unix.AT_EMPTY_PATH); err != nil {
-		return err
-	}
+	timeErr := unix.UtimesNanoAt(fd, "", []unix.Timespec{stamp, stamp}, unix.AT_EMPTY_PATH)
 	var st unix.Stat_t
-	if err = unix.Fstat(fd, &st); err != nil {
-		return err
+	checkErr := attributeError("读回属性", unix.Fstat(fd, &st))
+	if checkErr == nil {
+		actual := fileState{Mode: st.Mode, UID: st.Uid, GID: st.Gid, Time: st.Mtim.Nano()}
+		checkErr = attributeDifference(e, actual, owners, "")
 	}
-	if st.Mode != e.Mode || st.Uid != e.UID || st.Gid != e.GID || st.Mtim.Nano() != e.MtimeNS {
-		return errors.New("目录权限、属主或时间未完整还原")
-	}
-	return unix.Fsync(fd)
+	return errors.Join(attributeError("设置属主和属组", ownerErr), attributeError("设置权限", modeErr),
+		attributeError("设置修改时间", timeErr), checkErr, attributeError("同步目录", unix.Fsync(fd)))
 }
 
 type installMode int

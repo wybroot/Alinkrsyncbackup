@@ -75,31 +75,62 @@ func writeFileContext(ctx context.Context, in io.Reader, target string, e Entry)
 	return nil
 }
 
+// Report the logical backup path at the call site, never a staging filename.
+func attributeError(action string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		err = pathErr.Err
+	}
+	return fmt.Errorf("%s失败（%w）", action, err)
+}
+
+func attributeDifference(e Entry, actual fileState, owners bool, reason string) error {
+	if e.Mode == actual.Mode && e.UID == actual.UID && e.GID == actual.GID && e.MtimeNS == actual.Time {
+		return nil
+	}
+	if reason == "" {
+		switch {
+		case !owners && (e.UID != actual.UID || e.GID != actual.GID):
+			reason = "未启用属主和属组还原"
+		case e.Mode&07000 != actual.Mode&07000:
+			reason = "仅设置普通权限位"
+		default:
+			reason = "属性读回不符"
+		}
+	}
+	return fmt.Errorf("%s，预期 %04o %d:%d mtime=%d，实际 %04o %d:%d mtime=%d", reason,
+		e.Mode&07777, e.UID, e.GID, e.MtimeNS, actual.Mode&07777, actual.UID, actual.GID, actual.Time)
+}
+
 func metadata(path string, e Entry, owners bool) error {
 	var problems []error
 	isLink := e.Mode&unix.S_IFMT == unix.S_IFLNK
 	if owners {
 		if err := os.Lchown(path, int(e.UID), int(e.GID)); err != nil {
-			problems = append(problems, err)
+			problems = append(problems, attributeError("设置属主和属组", err))
 		}
 	}
 	if !isLink {
 		if err := os.Chmod(path, os.FileMode(e.Mode&0777)); err != nil {
-			problems = append(problems, err)
+			problems = append(problems, attributeError("设置权限", err))
 		}
 	}
 	stamp := time.Unix(0, e.MtimeNS)
 	ts := unix.NsecToTimespec(stamp.UnixNano())
 	if err := unix.UtimesNanoAt(unix.AT_FDCWD, path, []unix.Timespec{ts, ts}, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		problems = append(problems, err)
+		problems = append(problems, attributeError("设置修改时间", err))
 	}
 	info, err := os.Lstat(path)
 	if err != nil {
-		return err
+		return errors.Join(append(problems, attributeError("读回属性", err))...)
 	}
 	st := info.Sys().(*syscall.Stat_t)
-	if e.Mode != st.Mode || e.UID != st.Uid || e.GID != st.Gid || e.MtimeNS != info.ModTime().UnixNano() {
-		problems = append(problems, fmt.Errorf("预期 %04o %d:%d mtime=%d，实际 %04o %d:%d mtime=%d", e.Mode&07777, e.UID, e.GID, e.MtimeNS, st.Mode&07777, st.Uid, st.Gid, info.ModTime().UnixNano()))
+	actual := fileState{Mode: st.Mode, UID: st.Uid, GID: st.Gid, Time: info.ModTime().UnixNano()}
+	if diff := attributeDifference(e, actual, owners, ""); diff != nil {
+		problems = append(problems, diff)
 	}
 	return errors.Join(problems...)
 }
