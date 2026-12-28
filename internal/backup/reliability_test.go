@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -234,6 +235,8 @@ func TestControlRecoveryAndTombstones(t *testing.T) {
 	must(t, os.WriteFile(key, random, 0600))
 	copyPath := filepath.Join(dir, "control.alink")
 	old := save(t, s, src)
+	stale := filepath.Join(dir, "stale")
+	must(t, exec.CommandContext(t.Context(), "cp", "-a", s.version(old.ID), stale).Run())
 	keep := save(t, s, src)
 	must(t, s.SaveControl(copyPath, key, ""))
 	archive, err := os.ReadFile(copyPath)
@@ -252,14 +255,21 @@ func TestControlRecoveryAndTombstones(t *testing.T) {
 	must(t, s.Reconcile(t.Context()))
 	must(t, s.Reconcile(t.Context()))
 	newest := save(t, s, src)
+	// A restored disk image may still contain a valid tree for a deleted ID.
+	// Both recovery paths must honor the signed deletion even after remapping.
+	must(t, os.Rename(stale, s.version(old.ID)))
+	_, _, err = s.verifyTree(t.Context(), s.version(old.ID), old.ID)
+	must(t, err)
+	pool := filepath.Join(dir, "remapped")
 	trust := filepath.Join(s.state, "config.json")
 	s.Close()
+	must(t, os.Rename(s.Pool, pool))
 	for _, tc := range []struct {
 		file, key string
 		added     int
 	}{{copyPath, key, 1}, {trust, "", 2}} {
 		dest := filepath.Join(t.TempDir(), "recovered")
-		report, err := Recover(t.Context(), dest, "", tc.file, tc.key)
+		report, err := Recover(t.Context(), dest, pool, tc.file, tc.key)
 		must(t, err)
 		if report.Added != tc.added || report.Excluded != 1 || report.Verified != 2 || len(report.Quarantined) != 0 {
 			t.Fatal(report)
@@ -278,10 +288,29 @@ func TestControlRecoveryAndTombstones(t *testing.T) {
 		}
 		recovered.Close()
 	}
+	// An unreadable deletion decision must stop recovery before publication.
+	marker := filepath.Join(pool, "tombstones", old.ID)
+	signature, err := os.ReadFile(marker)
+	must(t, err)
+	if len(signature) == 0 {
+		t.Fatal("empty deletion record")
+	}
+	must(t, os.WriteFile(marker, signature[:len(signature)-1], 0600))
+	for _, preview := range []bool{true, false} {
+		dest := filepath.Join(t.TempDir(), "invalid-marker")
+		_, err := RecoverNode(t.Context(), dest, pool, trust, "", "", preview)
+		if err == nil || !strings.Contains(err.Error(), "不可验证的删除记录") {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("recovered with a damaged deletion record")
+		}
+	}
+	must(t, os.WriteFile(marker, signature, 0600))
 	archive[len(archive)-1] ^= 1
 	must(t, os.WriteFile(copyPath, archive, 0600))
 	dest := filepath.Join(dir, "invalid")
-	if _, err := Recover(t.Context(), dest, "", copyPath, key); err == nil {
+	if _, err := Recover(t.Context(), dest, pool, copyPath, key); err == nil {
 		t.Fatal("tampered backup accepted")
 	}
 	if _, err = os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
