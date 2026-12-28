@@ -206,6 +206,8 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 	if op != "explore" && (in.Dir != "" || in.Compare != "") || op != "preview" && in.Paths != nil || in.Offset < 0 {
 		return q, d, problem("恢复参数无效")
 	}
+	const expiredMessage = "恢复预览已过期，请重新预览"
+	expired := false
 	err = c.db.Transaction(func() error {
 		var host string
 		state := "previewing"
@@ -266,7 +268,7 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 				return denied
 			}
 			if op == "apply" {
-				if stored.Grant != s.workRevision() || stored.Role != s.Role || rows[0][1] != "preview" || q.Expires <= now() {
+				if stored.Grant != s.workRevision() || stored.Role != s.Role || rows[0][1] != "preview" {
 					return denied
 				}
 				active, err := c.db.Query("SELECT 1 FROM snapshots WHERE id=? AND status='ready' AND digest=? AND id NOT IN(SELECT id FROM removals)", q.Version, q.Digest)
@@ -293,6 +295,15 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 		if op != "download" && (!s.destinationGrant(d.Allow) || q.Policy == "replace" && !s.destinationGrant(d.Replace) || !slices.Contains([]string{"skip", "replace", "rename"}, q.Policy)) {
 			return denied
 		}
+		if op == "apply" && q.Expires <= now() {
+			// Keep the operation as preview. No receiver was contacted and
+			// the failed attempt must never qualify for rollback.
+			expired = true
+			if err := c.db.Exec("UPDATE deliveries SET state='failed',phase=?,result='' WHERE id=?", expiredMessage, q.ID); err != nil {
+				return err
+			}
+			return auditResult(c.db, s.Name, "恢复 apply 预览已过期", q.ID+" "+q.Version, "failed")
+		}
 		q.Operation = op
 		raw := deliveryRequest(s, q)
 		if state == "previewing" || state == "downloading" {
@@ -308,6 +319,9 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 		}
 		return audit(c.db, s.Name, "恢复 "+op+" "+q.Target+" "+q.Policy, q.ID+" "+q.Version)
 	})
+	if err == nil && expired {
+		err = problem(expiredMessage)
+	}
 	return
 }
 

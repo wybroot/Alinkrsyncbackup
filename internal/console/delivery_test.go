@@ -67,7 +67,25 @@ func TestWebRestoreAuthorizationAndRollback(t *testing.T) {
 	}
 	confirm := `{"ID":"` + id + `","Confirm":"original"}`
 	must(t, f.c.db.Exec("UPDATE deliveries SET request=json_set(request,'$.Expires',unixepoch()) WHERE id=?", id))
+	owner.call(t, "POST", "restores/apply", confirm, 403)
+	must(t, f.c.db.Exec("CREATE TRIGGER stop_expiry BEFORE INSERT ON activity WHEN NEW.action='恢复 apply 预览已过期' BEGIN SELECT RAISE(ABORT,'stop'); END"))
+	ops.call(t, "POST", "restores/apply", confirm, 500)
+	must(t, f.c.db.Exec("DROP TRIGGER stop_expiry"))
+	expiredReply := ops.call(t, "POST", "restores/apply", confirm, 403)
+	if !strings.Contains(expiredReply, "预览已过期") {
+		t.Fatal(expiredReply)
+	}
 	ops.call(t, "POST", "restores/apply", confirm, 403)
+	expiredRows, err := f.c.db.Query("SELECT actor,action,outcome FROM activity WHERE target=? AND outcome='failed'", id+" "+version)
+	must(t, err)
+	if len(expiredRows) != 1 || expiredRows[0][0] != "writer" || expiredRows[0][1] != "恢复 apply 预览已过期" {
+		t.Fatal(expiredRows)
+	}
+	expiredRows, err = f.c.db.Query("SELECT state,phase,result,json_extract(request,'$.Operation') FROM deliveries WHERE id=?", id)
+	must(t, err)
+	if len(expiredRows) != 1 || expiredRows[0][0] != "failed" || !strings.Contains(expiredRows[0][1], "预览已过期") || expiredRows[0][2] != "" || expiredRows[0][3] != "preview" {
+		t.Fatal(expiredRows)
+	}
 	if _, err := os.Stat(filepath.Join(work, id)); !os.IsNotExist(err) {
 		t.Fatal("expired preview reached the receiver", err)
 	}
