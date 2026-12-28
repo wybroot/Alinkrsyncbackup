@@ -21,7 +21,7 @@ function noticePage(){
 const roles={admin:"管理员",operator:"备份运维",restorer:"恢复员",auditor:"审计员"};
 const labels={stopped:"已停止",queued:"排队中",running:"运行中",canceling:"取消中",canceled:"已取消",failed:"失败",succeeded:"成功",ready:"可用",suspect:"疑似损坏"};
 Object.assign(labels,{previewing:"正在预览",preview:"待确认",reverting:"回退中",reverted:"已回退",interrupted:"已中断",partial:"部分完成",waiting:"等待计划",abandoned:"已放弃",retiring:"正在清理",expired:"已清理"});
-Object.assign(labels,{sending:"投递中",retired:"已停用"});
+Object.assign(labels,{sending:"投递中",paused:"已暂停",retired:"已停用"});
 const active=r=>["queued","running","canceling"].includes(r.state);
 const activeCopy=c=>active(c)&&!(c.state==="queued"&&c.enabled==="0");
 const badge=s=>s?`<span class="tag ${esc(s)}">${esc(labels[s])}</span>`:"未运行";

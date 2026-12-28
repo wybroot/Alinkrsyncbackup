@@ -33,10 +33,15 @@ func noticeSchema(db *catalog.DB) error {
  INSERT INTO outbox(id,incident,route,fingerprint,event,created)
  SELECT lower(hex(randomblob(16))),NEW.id,route,fingerprint,'raised',NEW.opened FROM incident_routes WHERE incident=NEW.id;
  END`,
-		`CREATE TRIGGER IF NOT EXISTS incident_close AFTER UPDATE OF closed ON incidents WHEN OLD.closed IS NULL AND NEW.closed>0 BEGIN
+		`DROP TRIGGER IF EXISTS incident_close`,
+		`CREATE TRIGGER incident_close AFTER UPDATE OF closed ON incidents WHEN OLD.closed IS NULL AND NEW.closed>0 BEGIN
  INSERT INTO outbox(id,incident,route,fingerprint,event,created)
  SELECT lower(hex(randomblob(16))),NEW.id,r.id,r.fingerprint,'resolved',NEW.closed FROM notice_routes r
- JOIN outbox o ON o.route=r.id AND o.fingerprint=r.fingerprint AND o.incident=NEW.id AND o.event='raised';
+ JOIN outbox o ON o.route=r.id AND o.fingerprint=r.fingerprint AND o.incident=NEW.id AND o.event='raised'
+ WHERE o.state NOT IN ('paused','retired');
+ END`,
+		`CREATE TRIGGER IF NOT EXISTS retire_paused_alert AFTER UPDATE OF closed ON incidents WHEN NEW.closed IS NOT NULL BEGIN
+ UPDATE outbox SET state='retired',detail='告警已结束' WHERE incident=NEW.id AND state='paused';
  END`,
 		`CREATE TRIGGER IF NOT EXISTS notice_raise AFTER INSERT ON alarms BEGIN
  INSERT INTO incidents(job,kind,opened) VALUES(NEW.job,NEW.kind,NEW.at); END`,
@@ -99,7 +104,17 @@ func (c *Console) ConfigureChannels(path string) error {
 		}
 		for _, q := range []string{
 			`UPDATE notice_attempts SET state='interrupted',detail='服务重启，渠道接收结果未知' WHERE state='sending'`,
+			// Only pending alerts can resume. Preserve the original ID, due time
+			// and attempt count. Retired rows include disaster recovery history.
+			`UPDATE outbox SET state='paused',detail='等待原渠道恢复'
+ WHERE event='raised' AND state IN ('queued','sending')
+ AND EXISTS(SELECT 1 FROM incidents i WHERE i.id=outbox.incident AND i.closed IS NULL)
+ AND NOT EXISTS(SELECT 1 FROM notice_routes r WHERE r.id=outbox.route AND r.fingerprint=outbox.fingerprint)`,
 			`UPDATE outbox SET state='retired',detail='渠道已移除或变更' WHERE state IN ('queued','sending','failed') AND NOT EXISTS(SELECT 1 FROM notice_routes r WHERE r.id=outbox.route AND r.fingerprint=outbox.fingerprint)`,
+			`UPDATE outbox SET state='queued',detail='原渠道已恢复'
+ WHERE state='paused' AND event='raised' AND EXISTS(
+ SELECT 1 FROM incident_routes r JOIN incidents i ON i.id=r.incident
+ WHERE r.incident=outbox.incident AND r.route=outbox.route AND r.fingerprint=outbox.fingerprint AND i.closed IS NULL)`,
 			`UPDATE outbox SET state='queued',due=0,detail='重启后重试' WHERE state='sending'`,
 			`INSERT OR IGNORE INTO outbox(id,incident,route,fingerprint,event,created)
    SELECT lower(hex(randomblob(16))),i.id,r.route,r.fingerprint,'raised',i.opened FROM incidents i JOIN incident_routes r ON r.incident=i.id WHERE i.closed IS NULL`,

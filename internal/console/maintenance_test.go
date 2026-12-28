@@ -93,6 +93,7 @@ func TestDailyRestoreSuspendsWebOperations(t *testing.T) {
 		`INSERT INTO restore_reviews(id,run,revision,state,created,phase) VALUES('review','restore','old','canceling',1,'')`,
 		`INSERT INTO copy_attempts(copy,attempt,kind,started,rate,hours,state,phase) SELECT id,1,'copy',1,0,1,'running','test' FROM copies WHERE origin='waiting'`,
 		`INSERT INTO outbox(id,route,event,fingerprint,created,state) VALUES('test','hook','test','fp',1,'sending')`,
+		`INSERT INTO outbox(id,route,event,fingerprint,created,state) VALUES('paused','hook','raised','fp',1,'paused')`,
 		`INSERT INTO notice_attempts(notice,attempt,started,state) VALUES('test',1,1,'sending')`,
 		`INSERT INTO deliveries(id,origin,actor,host,target,config,request,state) VALUES('preview','old','boss','web','safe','','{}','preview')`,
 	} {
@@ -119,7 +120,7 @@ func TestDailyRestoreSuspendsWebOperations(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "new")
 	preview, err := backup.RecoverNode(t.Context(), dest, "", archive, key, "", true)
 	must(t, err)
-	want := backup.RecoveryImpact{DrillSchedules: 2, DrillRuns: 2, Inspections: 1, BackupSchedules: 1, BackupRuns: 1, ReplicaSchedules: 1, ReplicaCleanups: 2, ArchiveChecks: 1, ReplicaRestores: 1, RestoreReviews: 1, Deliveries: 1, Notices: 1, ConnectionSchedules: 2, Accounts: 1, AdditionalGrants: 1}
+	want := backup.RecoveryImpact{DrillSchedules: 2, DrillRuns: 2, Inspections: 1, BackupSchedules: 1, BackupRuns: 1, ReplicaSchedules: 1, ReplicaCleanups: 2, ArchiveChecks: 1, ReplicaRestores: 1, RestoreReviews: 1, Deliveries: 1, Notices: 2, ConnectionSchedules: 2, Accounts: 1, AdditionalGrants: 1}
 	if preview.Impact != want {
 		t.Fatalf("preview %+v want %+v", preview.Impact, want)
 	}
@@ -147,6 +148,11 @@ func TestDailyRestoreSuspendsWebOperations(t *testing.T) {
 		if len(rows) != 1 || rows[0][0] != "interrupted" {
 			t.Fatal(table, rows)
 		}
+	}
+	rows, err := db.Query("SELECT state FROM outbox WHERE id='paused'")
+	must(t, err)
+	if len(rows) != 1 || rows[0][0] != "retired" {
+		t.Fatal(rows)
 	}
 	recovered := &Console{db: db}
 	schedule, e := recovered.diagnosticPlan()

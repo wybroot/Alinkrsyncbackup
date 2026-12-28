@@ -241,3 +241,111 @@ func TestNoticeRiskPages(t *testing.T) {
 		t.Fatal(v.Outbox)
 	}
 }
+
+func TestNotificationRouteReturn(t *testing.T) {
+	f := setup(t)
+	c := f.c
+	cfg := routeFile(t)
+	must(t, c.ConfigureChannels(cfg))
+	job := f.login(t, "admin", "admin", "").job(t)
+	must(t, backup.Alarm(c.db, job, "backup", "故障"))
+	var initial notification
+	more, err := c.sendOne(t.Context(), 100, func(_ context.Context, _ channel, n notification) receipt {
+		initial = n
+		return temporary
+	})
+	must(t, err)
+	if !more || initial.Event != "raised" {
+		t.Fatal(initial)
+	}
+	must(t, c.ConfigureChannels(""))
+	must(t, c.ConfigureChannels(cfg))
+	must(t, c.ConfigureChannels(cfg))
+	if p, e := c.claimNotice(159); e != nil || p.ID != "" {
+		t.Fatal("lost retry delay", p, e)
+	}
+	p, err := c.claimNotice(160)
+	must(t, err)
+	if p.notification != initial || p.attempts != 1 {
+		t.Fatal("pending alert lost on route return", p)
+	}
+	// Removing a route during delivery leaves the prior outcome unknown.
+	must(t, c.ConfigureChannels(""))
+	must(t, c.ConfigureChannels(cfg))
+	more, err = c.sendOne(t.Context(), 161, func(_ context.Context, _ channel, n notification) receipt {
+		if n != initial {
+			t.Fatal(n)
+		}
+		return temporary
+	})
+	must(t, err)
+	rows, err := c.db.Query("SELECT state FROM notice_attempts WHERE notice=? ORDER BY attempt", initial.ID)
+	must(t, err)
+	if !more || len(rows) != 3 || rows[1][0] != "interrupted" || rows[2][0] != "failed" {
+		t.Fatal(rows)
+	}
+	must(t, c.ConfigureChannels(""))
+	must(t, c.ConfigureChannels(cfg))
+	if p, e := c.claimNotice(1000); e != nil || p.ID != "" {
+		t.Fatal("exhausted notice was retried", p, e)
+	}
+}
+
+func TestNotificationRouteReturnScope(t *testing.T) {
+	f := setup(t)
+	c := f.c
+	cfg := routeFile(t)
+	must(t, c.ConfigureChannels(cfg))
+	job := f.login(t, "admin", "admin", "").job(t)
+	must(t, backup.Alarm(c.db, job, "backup", "故障"))
+	must(t, backup.Alarm(c.db, job, "source", "来源故障"))
+	must(t, c.ConfigureChannels(""))
+	must(t, backup.Alarm(c.db, job, "backup", ""))
+	must(t, c.db.Exec("INSERT INTO job_routes VALUES(?,'')", job))
+	must(t, c.ConfigureChannels(cfg))
+	if p, e := c.claimNotice(200); e != nil || p.ID != "" {
+		t.Fatal("closed or site-only notice resumed", p, e)
+	}
+	must(t, backup.Alarm(c.db, job, "source", ""))
+	if p, e := c.claimNotice(201); e != nil || p.ID != "" {
+		t.Fatal("unannounced incident sent a resolution", p, e)
+	}
+}
+
+func TestNotificationRouteReplacement(t *testing.T) {
+	f := setup(t)
+	c := f.c
+	cfg := routeFile(t)
+	must(t, c.ConfigureChannels(cfg))
+	job := f.login(t, "admin", "admin", "").job(t)
+	must(t, backup.Alarm(c.db, job, "backup", "故障"))
+	old, err := c.claimNotice(100)
+	must(t, err)
+	if old.ID == "" {
+		t.Fatal("missing initial notice")
+	}
+	raw, err := os.ReadFile(cfg)
+	must(t, err)
+	replacement := filepath.Join(t.TempDir(), "routes")
+	must(t, os.WriteFile(replacement, []byte(strings.Replace(string(raw), "/test", "/replacement", 1)), 0600))
+	must(t, c.ConfigureChannels(replacement))
+	more, err := c.sendOne(t.Context(), 101, func(_ context.Context, ch channel, n notification) receipt {
+		if !strings.HasSuffix(ch.URL, "/replacement") || n.ID == old.ID || n.Event != "raised" || n.Job != job {
+			t.Fatal(n)
+		}
+		return receipt{ok: true}
+	})
+	must(t, err)
+	if !more {
+		t.Fatal("new endpoint missed active incident")
+	}
+	if p, e := c.claimNotice(102); e != nil || p.ID != "" {
+		t.Fatal("old delivery leaked to replacement", p, e)
+	}
+	must(t, c.ConfigureChannels(cfg))
+	p, err := c.claimNotice(103)
+	must(t, err)
+	if p.notification != old.notification || p.attempts != 1 {
+		t.Fatal("original route lost its interrupted attempt", p)
+	}
+}

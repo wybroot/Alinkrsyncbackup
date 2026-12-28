@@ -394,7 +394,7 @@ func (s *Store) interruptRecoveredWork(impact *RecoveryImpact) error {
 		{"replica_restores", "state IN ('queued','running','canceling')", &impact.ReplicaRestores},
 		{"restore_reviews", "state IN ('queued','running','canceling')", &impact.RestoreReviews},
 		{"deliveries", "state IN ('previewing','preview','running','downloading','reverting')", &impact.Deliveries},
-		{"outbox", "state IN ('queued','sending','failed')", &impact.Notices},
+		{"outbox", "state IN ('queued','sending','failed','paused')", &impact.Notices},
 		{"diagnostic_policy", "json_extract(body,'$.ConnectionMinutes')>0", &impact.ConnectionSchedules},
 		{"diagnostic_groups", "minutes>0", &impact.ConnectionSchedules},
 		{"accounts", "role!='disabled'", &impact.Accounts},
@@ -542,7 +542,7 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 			if err = s.db.Exec("DELETE FROM notice_routes"); err != nil {
 				return err
 			}
-			if err = s.db.Exec("UPDATE outbox SET state='retired',detail='控制库重建' WHERE state IN ('queued','sending','failed')"); err != nil {
+			if err = s.db.Exec("UPDATE outbox SET state='retired',detail='控制库重建' WHERE state IN ('queued','sending','failed','paused')"); err != nil {
 				return err
 			}
 		}
