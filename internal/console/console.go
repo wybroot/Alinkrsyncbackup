@@ -125,6 +125,7 @@ func openDB(state string) (*catalog.DB, error) {
 			"CREATE TABLE IF NOT EXISTS policy_templates(id TEXT PRIMARY KEY,name TEXT UNIQUE NOT NULL,revision TEXT NOT NULL,body TEXT NOT NULL,actor TEXT NOT NULL,updated INTEGER NOT NULL)",
 			"CREATE TABLE IF NOT EXISTS web_connections(id TEXT PRIMARY KEY,body TEXT NOT NULL,fingerprint TEXT NOT NULL)",
 			"CREATE TABLE IF NOT EXISTS web_pools(name TEXT PRIMARY KEY, pool TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, label TEXT NOT NULL, ready INTEGER DEFAULT 0)",
+			"CREATE TABLE IF NOT EXISTS pending_pool_locks(pool TEXT PRIMARY KEY REFERENCES web_pools(pool) ON DELETE CASCADE,deadline INTEGER NOT NULL CHECK(deadline>0))",
 			"CREATE TABLE IF NOT EXISTS hosts(id TEXT PRIMARY KEY,name TEXT UNIQUE,fingerprint TEXT,probe TEXT DEFAULT '',checked INTEGER DEFAULT 0)",
 			"CREATE TABLE IF NOT EXISTS primary_checks(name TEXT PRIMARY KEY,checked INTEGER,message TEXT,identity_ok INTEGER,written INTEGER,readback INTEGER,hardlink INTEGER,cleaned INTEGER)",
 			"CREATE TABLE IF NOT EXISTS host_groups(host TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,label TEXT NOT NULL,revision TEXT NOT NULL)",

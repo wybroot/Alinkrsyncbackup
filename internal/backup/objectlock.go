@@ -2,10 +2,44 @@ package backup
 
 import (
 	"errors"
+	"os"
 	"time"
 )
 
+var ErrMarkerDeadline = errors.New("缺少原池标识的保留期限，无法续办登记，请核对原存储并使用新的目标名称和空前缀")
+
 var ErrObjectLock = errors.New("S3 Object Lock 未通过核验，请检查版本控制、对象保留模式、截止时间及权限")
+
+// The SDK may retry a conditional write after a lost reply and get a
+// conflict on its own marker. Verify the exact ID and retention from the
+// same GET. A definitive denial or failed version check must still fail.
+func (r *remoteObjects) confirmNewMarker(id string, putErr error) error {
+	if putErr != nil && !errors.Is(putErr, os.ErrExist) && !errors.Is(putErr, ErrS3Transport) &&
+		!errors.Is(putErr, ErrS3Unavailable) && !errors.Is(putErr, ErrS3Throttle) {
+		return putErr
+	}
+	if err := r.checkLockedMarker(id, r.until); err != nil {
+		return errors.Join(err, putErr)
+	}
+	return nil
+}
+
+func (r *remoteObjects) checkLockedMarker(id string, required int64) error {
+	data, until, err := r.getLocked(marker, 64)
+	if err != nil {
+		return err
+	}
+	if string(data) != id {
+		return errors.New("目标池标识不符或不可访问")
+	}
+	if required <= 0 {
+		return ErrMarkerDeadline
+	}
+	if until < required || until <= time.Now().Unix() {
+		return ErrObjectLock
+	}
+	return nil
+}
 
 // Part of the archive index covered by the existing signed receipt.
 type objectRetention struct {

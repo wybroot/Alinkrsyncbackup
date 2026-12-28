@@ -357,12 +357,20 @@ type ProbeResult struct {
 }
 
 func (t Target) Probe(ctx context.Context, init bool, primary string) (ProbeResult, error) {
-	return t.probe(ctx, init, primary, "", false)
+	return t.probe(ctx, init, primary, PoolReservation{}, false)
+}
+
+// PoolReservation binds a web registration to the marker and, when locked,
+// the exact deadline saved before its most recent conditional write.
+type PoolReservation struct {
+	ID           string
+	LockUntil    int64
+	SaveDeadline func(int64) error
 }
 
 // Register resumes only the exact repository ID reserved before writing.
-func (t Target) Register(ctx context.Context, primary, reserved string) (ProbeResult, error) {
-	if !idPattern.MatchString(reserved) || t.ID != "" {
+func (t Target) Register(ctx context.Context, primary string, reserved PoolReservation) (ProbeResult, error) {
+	if !idPattern.MatchString(reserved.ID) || t.ID != "" || t.ObjectLockMode != "" && reserved.SaveDeadline == nil {
 		return ProbeResult{}, errors.New("目标池登记标识无效")
 	}
 	return t.probe(ctx, true, primary, reserved, false)
@@ -370,19 +378,29 @@ func (t Target) Register(ctx context.Context, primary, reserved string) (ProbeRe
 
 // Preview tests a new pool without publishing a repository marker.
 func (t Target) Preview(ctx context.Context, primary string) (ProbeResult, error) {
-	return t.probe(ctx, true, primary, "", true)
+	return t.probe(ctx, true, primary, PoolReservation{}, true)
 }
 
-func (t Target) probe(ctx context.Context, init bool, primary, reserved string, preview bool) (ProbeResult, error) {
+func (t Target) probe(ctx context.Context, init bool, primary string, reserved PoolReservation, preview bool) (ProbeResult, error) {
 	report := ProbeResult{Driver: t.Driver, ID: t.ID, Placement: "独立存储，物理位置待核对"}
 	o, err := t.open(ctx)
 	if err != nil {
 		return report, err
 	}
 	defer o.close()
-	if init && reserved != "" && checkID(o, reserved) == nil {
-		init = false
-		report.ID = reserved
+	if init && reserved.ID != "" {
+		if t.ObjectLockMode != "" {
+			err = o.(*remoteObjects).checkLockedMarker(reserved.ID, reserved.LockUntil)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return report, err
+			}
+		} else {
+			err = checkID(o, reserved.ID)
+		}
+		if err == nil {
+			init = false
+			report.ID = reserved.ID
+		}
 	}
 	if init {
 		if t.ID != "" {
@@ -400,12 +418,14 @@ func (t Target) probe(ctx context.Context, init bool, primary, reserved string, 
 			}
 			return report, errors.New("目标已有标识或无法确认目标空闲")
 		}
-		report.ID = reserved
+		report.ID = reserved.ID
 		if report.ID == "" && !preview {
 			report.ID = newID()
 		}
-	} else if err = checkID(o, report.ID); err != nil {
-		return report, err
+	} else if reserved.ID == "" {
+		if err = checkID(o, report.ID); err != nil {
+			return report, err
+		}
 	}
 	if t.ObjectLockMode != "" {
 		// An ordinary write/delete probe can leave retained test objects behind.
@@ -447,12 +467,19 @@ func (t Target) probe(ctx context.Context, init bool, primary, reserved string, 
 		if err = t.sftpBarrier(ctx, nil, receipt{}, nil); err != nil {
 			return report, err
 		}
-		putErr := o.put(marker, []byte(report.ID))
-		if t.ObjectLockMode != "" && putErr != nil {
-			return report, putErr
+		if t.ObjectLockMode != "" && reserved.ID != "" {
+			if err := reserved.SaveDeadline(o.(*remoteObjects).until); err != nil {
+				return report, err
+			}
 		}
-		if err = checkID(o, report.ID); err != nil {
-			return report, fmt.Errorf("初始化目标池失败: %w", errors.Join(putErr, err))
+		putErr := o.put(marker, []byte(report.ID))
+		if t.ObjectLockMode != "" {
+			err = o.(*remoteObjects).confirmNewMarker(report.ID, putErr)
+		} else if err = checkID(o, report.ID); err != nil {
+			err = errors.Join(putErr, err)
+		}
+		if err != nil {
+			return report, fmt.Errorf("初始化目标池失败: %w", err)
 		}
 	}
 	if err = t.sftpBarrier(ctx, &report, receipt{}, nil); err != nil {

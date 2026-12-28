@@ -262,3 +262,117 @@ func TestS3ProbeDeleteDenied(t *testing.T) {
 		t.Fatal(msg)
 	}
 }
+
+// A conditional PUT can be retried by the SDK after the server stored the
+// marker but the response was lost. The retry then sees a 412. Only the
+// original marker with its requested retention may resolve that conflict.
+func TestS3LockedMarkerLostResponse(t *testing.T) {
+	var stored atomic.Value
+	var writes atomic.Int32
+	var fault atomic.Value
+	fault.Store("")
+	target := s3Fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/vault" || r.URL.Path == "/vault/" {
+			w.Header().Set("Content-Type", "application/xml")
+			switch {
+			case r.URL.Query().Has("versioning"):
+				io.WriteString(w, "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
+			case r.URL.Query().Has("object-lock"):
+				io.WriteString(w, "<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>")
+			default:
+				t.Error("unexpected bucket request", r.URL)
+				w.WriteHeader(400)
+			}
+			return
+		}
+		if r.URL.Path != "/vault/archive/"+marker {
+			t.Error("unexpected object request", r.URL)
+			w.WriteHeader(400)
+			return
+		}
+		if r.Method == "PUT" {
+			var body io.Reader = r.Body
+			if strings.Contains(r.Header.Get("Content-Encoding"), "aws-chunked") {
+				body = httputil.NewChunkedReader(body)
+			}
+			b, err := io.ReadAll(body)
+			if err != nil || !idPattern.Match(b) || r.Header.Get("If-None-Match") != "*" || r.Header.Get("X-Amz-Object-Lock-Mode") != "COMPLIANCE" {
+				t.Error("invalid marker write", err)
+				w.WriteHeader(400)
+				return
+			}
+			writes.Add(1)
+			stored.Store(string(b))
+			w.WriteHeader(412)
+			io.WriteString(w, "<Error><Code>PreconditionFailed</Code></Error>")
+			return
+		}
+		id, _ := stored.Load().(string)
+		if id == "" {
+			w.WriteHeader(404)
+			io.WriteString(w, "<Error><Code>NoSuchKey</Code></Error>")
+			return
+		}
+		w.Header().Set("X-Amz-Version-Id", "retained")
+		w.Header().Set("X-Amz-Object-Lock-Mode", "COMPLIANCE")
+		w.Header().Set("X-Amz-Object-Lock-Retain-Until-Date", time.Now().UTC().Add(48*time.Hour).Format(time.RFC3339))
+		switch fault.Load() {
+		case "foreign":
+			id = newID()
+		case "short":
+			w.Header().Set("X-Amz-Object-Lock-Retain-Until-Date", time.Now().UTC().Add(time.Hour).Format(time.RFC3339))
+		case "unversioned":
+			w.Header().Del("X-Amz-Version-Id")
+		case "mode":
+			w.Header().Set("X-Amz-Object-Lock-Mode", "GOVERNANCE")
+		}
+		io.WriteString(w, id)
+	})
+	target.ID = ""
+	target.ObjectLockDays, target.ObjectLockMode = 1, "COMPLIANCE"
+	for _, change := range []string{"", "foreign", "short", "unversioned", "mode"} {
+		fault.Store(change)
+		stored.Store("")
+		report, err := target.Probe(t.Context(), true, t.TempDir())
+		if change == "" {
+			if err != nil || report.ID != stored.Load() {
+				t.Fatal("lost response was not reconciled", err)
+			}
+			if _, err := target.Probe(t.Context(), true, t.TempDir()); err == nil || writes.Load() != 1 {
+				t.Fatal("adopted or replaced an existing marker", err)
+			}
+		} else if err == nil || change != "foreign" && !errors.Is(err, ErrObjectLock) {
+			t.Fatal(change, err)
+		}
+	}
+	if writes.Load() != 5 {
+		t.Fatal("unexpected marker writes", writes.Load())
+	}
+	// A failed deadline write must not leave a remote marker. On retry,
+	// verify the deadline from the original reservation, never a new one.
+	stored.Store("")
+	var persisted int64
+	saveErr := errors.New("deadline not saved")
+	res := PoolReservation{ID: newID(), SaveDeadline: func(int64) error { return saveErr }}
+	if _, err := target.Register(t.Context(), t.TempDir(), res); !errors.Is(err, saveErr) || writes.Load() != 5 {
+		t.Fatal("marker written before reservation", err)
+	}
+	res.SaveDeadline = func(deadline int64) error { persisted = deadline; return nil }
+	fault.Store("short")
+	if _, err := target.Register(t.Context(), t.TempDir(), res); !errors.Is(err, ErrObjectLock) || persisted <= time.Now().Unix() {
+		t.Fatal("short initial retention", err)
+	}
+	res.SaveDeadline = func(int64) error { return saveErr }
+	if _, err := target.Register(t.Context(), t.TempDir(), res); !errors.Is(err, ErrMarkerDeadline) {
+		t.Fatal("missing deadline accepted", err)
+	}
+	res.LockUntil = persisted
+	if _, err := target.Register(t.Context(), t.TempDir(), res); !errors.Is(err, ErrObjectLock) {
+		t.Fatal("short retention accepted on retry", err)
+	}
+	fault.Store("")
+	report, err := target.Register(t.Context(), t.TempDir(), res)
+	if err != nil || report.ID != res.ID || writes.Load() != 6 {
+		t.Fatal("registration failed or rewrote marker", err, writes.Load())
+	}
+}

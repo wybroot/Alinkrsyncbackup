@@ -98,7 +98,7 @@ func (c *Console) probeTarget(w http.ResponseWriter, r *http.Request, s session,
 		return
 	}
 	label := strings.TrimSpace(in.Name)
-	reserved := ""
+	var reserved backup.PoolReservation
 	if register {
 		if in.Target != id || in.Token != t.Fingerprint() || label == "" || len(label) > 128 || strings.ContainsAny(label, "\r\n\x00") {
 			c.mu.Unlock()
@@ -109,14 +109,18 @@ func (c *Console) probeTarget(w http.ResponseWriter, r *http.Request, s session,
 			if e := c.db.Exec("INSERT INTO web_pools(name,pool,fingerprint,label) VALUES(?,?,?,?) ON CONFLICT(name) DO UPDATE SET label=excluded.label WHERE ready=0", id, token(), t.Fingerprint(), label); e != nil {
 				return e
 			}
-			rows, e := c.db.Query("SELECT pool FROM web_pools WHERE name=? AND fingerprint=? AND ready=0", id, t.Fingerprint())
+			rows, e := c.db.Query("SELECT p.pool,coalesce(l.deadline,0) FROM web_pools p LEFT JOIN pending_pool_locks l ON l.pool=p.pool WHERE p.name=? AND p.fingerprint=? AND p.ready=0", id, t.Fingerprint())
 			if e != nil {
 				return e
 			}
 			if len(rows) != 1 {
 				return errors.New("目标登记状态不一致")
 			}
-			reserved = rows[0][0]
+			reserved.ID = rows[0][0]
+			reserved.LockUntil, e = strconv.ParseInt(rows[0][1], 10, 64)
+			if e != nil {
+				return e
+			}
 			return audit(c.db, s.Name, "开始登记目标池", id)
 		})
 		if err != nil {
@@ -133,6 +137,11 @@ func (c *Console) probeTarget(w http.ResponseWriter, r *http.Request, s session,
 	var report backup.ProbeResult
 	var err error
 	if register {
+		reserved.SaveDeadline = func(deadline int64) error {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			return c.db.Exec("INSERT OR REPLACE INTO pending_pool_locks(pool,deadline) VALUES(?,?)", reserved.ID, stamp(deadline))
+		}
 		report, err = t.Register(ctx, c.store.Pool, reserved)
 	} else {
 		report, err = t.Probe(ctx, false, c.store.Pool)
@@ -150,10 +159,15 @@ func (c *Console) probeTarget(w http.ResponseWriter, r *http.Request, s session,
 		}
 	} else if register {
 		msg = "目标池登记及读回测试通过"
+	} else if t.ObjectLockMode != "" {
+		msg = "目标池标识、桶版本控制和对象锁配置核对通过"
 	}
 	dbErr := c.db.Transaction(func() error {
 		if register && err == nil {
-			if e := c.db.Exec("UPDATE web_pools SET ready=1 WHERE name=? AND pool=?", id, reserved); e != nil {
+			if e := c.db.Exec("UPDATE web_pools SET ready=1 WHERE name=? AND pool=?", id, reserved.ID); e != nil {
+				return e
+			}
+			if e := c.db.Exec("DELETE FROM pending_pool_locks WHERE pool=?", reserved.ID); e != nil {
 				return e
 			}
 		}
@@ -161,7 +175,7 @@ func (c *Console) probeTarget(w http.ResponseWriter, r *http.Request, s session,
 	})
 	if dbErr == nil && err == nil {
 		if register {
-			t.ID = reserved
+			t.ID = reserved.ID
 			c.targets[id] = t
 			c.poolLabels[id] = label
 		}
@@ -660,9 +674,6 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 func copyError(err error) string {
 	if failure := backup.RemoteFailure(err); failure != nil {
 		return failure.Error()
-	}
-	if errors.Is(err, backup.ErrObjectLock) {
-		return backup.ErrObjectLock.Error()
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "复制超时"

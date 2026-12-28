@@ -52,7 +52,7 @@ func RemoteFailure(err error) error {
 	if errors.As(err, &pending) {
 		return pending
 	}
-	for _, kind := range []error{ErrSFTPHostKey, ErrSFTPPending, ErrSFTPSync, ErrS3Throttle, ErrS3Denied, ErrS3Unavailable, ErrS3Transport} {
+	for _, kind := range []error{ErrSFTPHostKey, ErrSFTPPending, ErrSFTPSync, ErrS3Throttle, ErrS3Denied, ErrS3Unavailable, ErrS3Transport, ErrObjectLock, ErrMarkerDeadline} {
 		if errors.Is(err, kind) {
 			return kind
 		}
@@ -125,20 +125,29 @@ func (r *remoteObjects) dropProbe(key string) error {
 	_, err := r.run("delete", key, nil, 0)
 	return err
 }
+func (r *remoteObjects) getLocked(key string, max int64) ([]byte, int64, error) {
+	raw, err := r.run("get-locked", key, nil, max)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(raw) < 8 {
+		return nil, 0, ErrObjectLock
+	}
+	return raw[8:], int64(binary.BigEndian.Uint64(raw)), nil
+}
+
 func (r *remoteObjects) get(key string, max int64) ([]byte, error) {
 	if r.proof != nil && key != marker {
-		raw, err := r.run("get-locked", key, nil, max)
+		data, until, err := r.getLocked(key, max)
 		if err != nil {
 			return nil, err
 		}
-		if len(raw) < 8 {
-			return nil, ErrObjectLock
-		}
-		r.proof.observe(int64(binary.BigEndian.Uint64(raw)))
-		return raw[8:], nil
+		r.proof.observe(until)
+		return data, nil
 	}
 	return r.run("get", key, nil, max)
 }
+
 func (r *remoteObjects) put(key string, data []byte) error {
 	_, err := r.run("put", key, data, 0)
 	return err
