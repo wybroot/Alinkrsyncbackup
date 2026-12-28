@@ -17,6 +17,7 @@ var (
 	ErrCapacity = errors.New("主池或控制目录空间或 inode 使用率达到 95%，已暂停新备份")
 	ErrBudget   = errors.New("预计本次写入会触及主池 95% 上限，已暂停传输")
 	ErrMeasure  = errors.New("无法核对主池、控制目录或传输容量，已暂停新备份")
+	ErrQuota    = errors.New("存储配额已用尽，请检查服务账号或项目的空间和 inode 配额")
 )
 
 type Volume struct {
@@ -26,7 +27,11 @@ type Volume struct {
 }
 
 func CapacityError(err error) error {
-	for _, e := range []error{ErrCapacity, ErrBudget, ErrMeasure} {
+	// A user or project can run out of quota while statfs still reports space.
+	if errors.Is(err, unix.EDQUOT) {
+		return ErrQuota
+	}
+	for _, e := range []error{ErrCapacity, ErrBudget, ErrMeasure, ErrQuota} {
 		if errors.Is(err, e) {
 			return e
 		}

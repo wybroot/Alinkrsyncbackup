@@ -5,6 +5,7 @@ import (
 	"golang.org/x/sys/unix"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -103,5 +104,35 @@ func TestCapacityGuardsAndRecovery(t *testing.T) {
 	must(t, err)
 	if h.WorkDirectories < 1 {
 		t.Fatal("failed work not reported")
+	}
+}
+
+func TestQuotaDiagnostics(t *testing.T) {
+	exit := errors.New("exit status 23")
+	suffix := ": Disk quota exceeded (" + strconv.Itoa(int(unix.EDQUOT)) + ")"
+	for _, line := range []string{
+		"rsync: [receiver] write failed on private-path" + suffix,
+		"rsync: [receiver] mkstemp private-path failed" + suffix,
+		"rsync: [generator] recv_generator: mkdir private-path failed" + suffix,
+	} {
+		err := rsyncFailure(exit, "start\n"+line+"\nother diagnostic")
+		if !errors.Is(err, exit) || !errors.Is(err, ErrQuota) || Failure(err) != ErrQuota.Error() || strings.Contains(err.Error(), "private-path") {
+			t.Fatal(err)
+		}
+	}
+	for _, line := range []string{
+		"rsync: [sender] read failed" + suffix,
+		"SSH banner" + suffix,
+		"rsync: [receiver] mkstemp \"path" + suffix + "\" failed: Permission denied (13)",
+		"rsync: [receiver] write failed: Disk quota exceeded",
+		"rsync: [receiver] write failed: No space left on device (28)",
+	} {
+		if err := rsyncFailure(exit, line); CapacityError(err) != nil || !errors.Is(err, exit) {
+			t.Fatal(err)
+		}
+	}
+	err := &os.PathError{Op: "mkdir", Path: "private-path", Err: unix.EDQUOT}
+	if Failure(err) != ErrQuota.Error() || CapacityError(err) != ErrQuota {
+		t.Fatal(Failure(err))
 	}
 }

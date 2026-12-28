@@ -291,8 +291,13 @@ func (s *Store) dump(ctx context.Context, d Database, tree, id string) error {
 	started := time.Now().UTC()
 	s.Progress("逻辑导出 · " + d.Engine)
 	err = s.dbCommand(ctx, d, tool, args, w, ErrDBDump)
-	if ctx.Err() == nil && (errors.Is(w.writeErr, ErrDBSpace) || errors.Is(w.writeErr, unix.ENOSPC)) {
-		err = ErrDBSpace
+	if ctx.Err() == nil {
+		switch {
+		case errors.Is(w.writeErr, unix.EDQUOT):
+			err = ErrQuota
+		case errors.Is(w.writeErr, ErrDBSpace), errors.Is(w.writeErr, unix.ENOSPC):
+			err = ErrDBSpace
+		}
 	}
 	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return err

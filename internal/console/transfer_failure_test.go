@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -125,6 +126,16 @@ func TestTimeoutWithCapacityBlock(t *testing.T) {
 		err := errors.Join(backup.ErrCapacity, fmt.Errorf("rsync %w timeout in data send/receive", exit))
 		if got := runFailure(err, stage); got != backup.ErrCapacity.Error() || transientTransfer(err) {
 			t.Errorf("%s: %s, retry %v", stage, got, transientTransfer(err))
+		}
+	}
+}
+
+func TestQuotaFailureIsNotNetworkTimeout(t *testing.T) {
+	exit := exec.Command("/bin/sh", "-c", "exit 30").Run()
+	for _, cause := range []error{backup.ErrQuota, &os.PathError{Op: "write", Path: "private", Err: syscall.EDQUOT}} {
+		err := errors.Join(exit, cause)
+		if transientTransfer(err) || runFailure(err, "estimate") != backup.ErrQuota.Error() || runFailure(err, "transfer") != backup.ErrQuota.Error() {
+			t.Fatal(err)
 		}
 	}
 }

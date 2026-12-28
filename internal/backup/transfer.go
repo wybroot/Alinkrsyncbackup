@@ -226,6 +226,19 @@ func ObserveRsync(ctx context.Context, emit func(stage string, code int)) contex
 	return context.WithValue(ctx, rsyncObserverKey{}, emit)
 }
 
+func rsyncFailure(err error, stderr string) error {
+	// Only classify complete C-locale destination diagnostics. A source name
+	// or an SSH banner containing the same phrase is not a quota error.
+	quota := ": Disk quota exceeded (" + strconv.Itoa(int(syscall.EDQUOT)) + ")"
+	for _, line := range strings.Split(stderr, "\n") {
+		if (strings.HasPrefix(line, "rsync: [receiver] ") || strings.HasPrefix(line, "rsync: [generator] ")) &&
+			strings.HasSuffix(line, quota) {
+			return fmt.Errorf("rsync %w: %w", err, ErrQuota)
+		}
+	}
+	return fmt.Errorf("rsync %w %q", err, stderr)
+}
+
 func runRsync(ctx context.Context, args []string, progress io.Writer) error {
 	cmd := exec.CommandContext(ctx, "/usr/bin/rsync", args...)
 	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/bin:/bin"}
@@ -255,7 +268,7 @@ func runRsync(ctx context.Context, args []string, progress io.Writer) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return fmt.Errorf("rsync %w %q", err, stderr.String())
+		return rsyncFailure(err, stderr.String())
 	}
 	return nil
 }
