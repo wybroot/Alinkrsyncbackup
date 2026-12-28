@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -307,7 +308,8 @@ func TestSFTPFailedUploadCleanup(t *testing.T) {
 			if tc.warning {
 				want = ErrSFTPPending
 			}
-			if !errors.Is(err, want) || RemoteFailure(err) != want {
+			public := RemoteFailure(err)
+			if !errors.Is(err, want) || !errors.Is(public, want) {
 				t.Fatalf("expected failed upload with cleanup warning %v, got %v", tc.warning, err)
 			}
 			if _, err = os.Stat(filepath.Join(dir, key)); !os.IsNotExist(err) {
@@ -318,6 +320,30 @@ func TestSFTPFailedUploadCleanup(t *testing.T) {
 			if len(pending) != tc.leftovers {
 				t.Fatal("unexpected leftover count", len(pending))
 			}
+			if len(pending) == 1 && !strings.Contains(public.Error(), filepath.Base(pending[0])) {
+				t.Fatal("missing pending name", public)
+			}
 		})
 	}
+	t.Run("probe published before cleanup denied", func(t *testing.T) {
+		deny.Store("remove")
+		dir := filepath.Join(root, newID())
+		must(t, os.Mkdir(dir, 0700))
+		target := Target{Driver: "sftp", Root: dir, Host: ssh.Host, Port: ssh.Port, User: ssh.User, Identity: ssh.Identity, KnownHosts: ssh.KnownHosts}
+		_, err := target.Preview(ctx, t.TempDir())
+		if !errors.Is(err, ErrSFTPPending) || RemoteFailure(err) == nil {
+			t.Fatal(err)
+		}
+		msg := RemoteFailure(err).Error()
+		items, err := os.ReadDir(dir)
+		must(t, err)
+		if len(items) != 2 || !strings.HasPrefix(items[0].Name(), ".pending-") || !strings.HasPrefix(items[1].Name(), "probe-") {
+			t.Fatal(items)
+		}
+		for _, item := range items {
+			if !strings.Contains(msg, item.Name()) || strings.Contains(msg, root) {
+				t.Fatal(msg)
+			}
+		}
+	})
 }

@@ -214,3 +214,51 @@ func TestS3ArchiveRecovery(t *testing.T) {
 		t.Fatal("restored content mismatch")
 	}
 }
+
+func TestS3ProbeDeleteDenied(t *testing.T) {
+	var refused atomic.Value
+	var created atomic.Bool
+	target := s3Fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		key := strings.TrimPrefix(r.URL.Path, "/vault/archive/")
+		if key == marker && r.Method == "GET" {
+			w.WriteHeader(404)
+			io.WriteString(w, "<Error><Code>NoSuchKey</Code></Error>")
+			return
+		}
+		if !strings.HasPrefix(key, "probe-") || !idPattern.MatchString(strings.TrimPrefix(key, "probe-")) {
+			t.Errorf("unexpected key %q", key)
+			w.WriteHeader(400)
+			return
+		}
+		switch r.Method {
+		case "PUT":
+			io.Copy(io.Discard, r.Body)
+			if created.Swap(true) {
+				w.WriteHeader(412)
+				io.WriteString(w, "<Error><Code>PreconditionFailed</Code></Error>")
+			}
+		case "GET", "HEAD":
+			w.Header().Set("Content-Length", strconv.Itoa(len(key)))
+			if r.Method == "GET" {
+				io.WriteString(w, key)
+			}
+		case "DELETE":
+			refused.Store(key)
+			w.WriteHeader(403)
+			io.WriteString(w, "<Error><Code>AccessDenied</Code><Message>private detail</Message></Error>")
+		default:
+			t.Error(r.Method)
+			w.WriteHeader(400)
+		}
+	})
+	target.ID = ""
+	_, err := target.Preview(t.Context(), t.TempDir())
+	key, _ := refused.Load().(string)
+	if key == "" || !errors.Is(err, ErrS3Denied) || RemoteFailure(err) == nil {
+		t.Fatal(err, key)
+	}
+	msg := RemoteFailure(err).Error()
+	if !strings.Contains(msg, key) || !strings.Contains(msg, ErrS3Denied.Error()) || strings.Contains(msg, "private") || strings.Contains(msg, target.Endpoint) {
+		t.Fatal(msg)
+	}
+}

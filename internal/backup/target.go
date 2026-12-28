@@ -333,6 +333,23 @@ func (t Target) CheckIdentity(ctx context.Context) error {
 	return checkID(o, t.ID)
 }
 
+// A failed write can have created the probe even when its acknowledgement
+// was lost. Identify the attempt without claiming the object still exists.
+type probeObjectError struct {
+	key       string
+	operation string
+	cause     error
+}
+
+func (e *probeObjectError) Error() string {
+	msg := e.operation + "，请核对探测对象 " + e.key
+	if failure := RemoteFailure(e.cause); failure != nil {
+		msg += "。" + failure.Error()
+	}
+	return msg
+}
+func (e *probeObjectError) Unwrap() error { return e.cause }
+
 type ProbeResult struct {
 	ID, Driver, Placement string
 	Free                  *uint64
@@ -402,7 +419,7 @@ func (t Target) probe(ctx context.Context, init bool, primary, reserved string, 
 	} else {
 		k := "probe-" + newID()
 		if err = o.put(k, []byte(k)); err != nil {
-			return report, err
+			return report, &probeObjectError{key: k, operation: "试写失败", cause: err}
 		}
 		var conflict error
 		if t.Driver == "s3" {
@@ -410,7 +427,7 @@ func (t Target) probe(ctx context.Context, init bool, primary, reserved string, 
 		}
 		data, readErr := o.get(k, 128)
 		if err = o.dropProbe(k); err != nil {
-			return report, fmt.Errorf("无法回收探测对象: %w", err)
+			return report, &probeObjectError{key: k, operation: "清理失败", cause: err}
 		}
 		if t.Driver == "s3" && !errors.Is(conflict, os.ErrExist) {
 			if failure := RemoteFailure(conflict); failure != nil {

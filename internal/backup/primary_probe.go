@@ -58,7 +58,10 @@ func (s *Store) ProbePrimary(name string) (p PrimaryProbe, err error) {
 		cleanup = errors.Join(cleanup, unix.Unlinkat(fd, key, 0), unix.Fsync(fd))
 		p.Cleaned = cleanup == nil
 		if cleanup != nil {
-			p.Message = "探测文件清理或落盘失败"
+			p.Message = "探测文件清理或落盘失败，请核对 " + key
+			if linked {
+				p.Message += " 和 " + link
+			}
 			err = errors.Join(err, cleanup)
 		}
 	}()

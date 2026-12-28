@@ -317,6 +317,15 @@ func (c *Console) connectionAction(w http.ResponseWriter, r *http.Request) {
 		if failure := backup.RemoteFailure(err); failure != nil {
 			message = failure.Error()
 		}
+		if v.dst.Driver != "" {
+			c.mu.Lock()
+			auditErr := auditResult(c.db, s.Name, "目标连接测试 "+message, in.ID, "failed")
+			c.mu.Unlock()
+			if auditErr != nil {
+				internal(w, auditErr)
+				return
+			}
+		}
 		fail(w, 422, message)
 		return
 	}

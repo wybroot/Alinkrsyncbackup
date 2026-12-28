@@ -141,7 +141,9 @@ func (c *Console) probeTarget(w http.ResponseWriter, r *http.Request, s session,
 	delete(c.probing, id)
 	c.probeTimes[id] = now()
 	msg := "目标读写及清理测试通过"
+	state := "succeeded"
 	if err != nil {
+		state = "failed"
 		msg = "目标探测失败，请核对连接、池标识和读写权限"
 		if failure := backup.RemoteFailure(err); failure != nil {
 			msg = failure.Error()
@@ -155,7 +157,7 @@ func (c *Console) probeTarget(w http.ResponseWriter, r *http.Request, s session,
 				return e
 			}
 		}
-		return audit(c.db, s.Name, msg, id)
+		return auditResult(c.db, s.Name, msg, id, state)
 	})
 	if dbErr == nil && err == nil {
 		if register {

@@ -168,3 +168,20 @@ func TestCopyRemoteErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestTargetProbeAuditOutcome(t *testing.T) {
+	f, a, _, target := replicaSetup(t)
+	offline := target.Root + ".offline"
+	must(t, os.Rename(target.Root, offline))
+	msg := a.call(t, "POST", "targets/vault/probe", "{}", 409)
+	must(t, os.Rename(offline, target.Root))
+	if strings.Contains(msg, target.Root) || f.c.selectable("vault") {
+		t.Fatal(msg)
+	}
+	a.post(t, "targets/vault/probe", "{}")
+	rows, err := f.c.db.Query("SELECT outcome FROM activity WHERE target='vault' ORDER BY seq")
+	must(t, err)
+	if fmt.Sprint(rows) != "[[succeeded] [failed] [succeeded]]" {
+		t.Fatal(rows)
+	}
+}

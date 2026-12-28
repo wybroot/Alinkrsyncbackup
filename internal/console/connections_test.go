@@ -112,6 +112,11 @@ func TestConnectionLifecycle(t *testing.T) {
 	file := filepath.Join(replica, "keep")
 	must(t, os.WriteFile(file, []byte("data"), 0600))
 	a.call(t, "POST", save, dst, 422)
+	logs, err := f.c.db.Query("SELECT action FROM activity WHERE target='vault' AND outcome='failed'")
+	must(t, err)
+	if len(logs) != 1 || !strings.Contains(logs[0][0], "目标连接测试") || strings.Contains(logs[0][0], replica) {
+		t.Fatal(logs)
+	}
 	must(t, os.Remove(file))
 	a.call(t, "POST", save, dst, 200)
 	list, err := os.ReadDir(replica)
