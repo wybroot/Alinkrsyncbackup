@@ -163,6 +163,27 @@ SSH 采集在容量估算或传输阶段遇到退出码 30 或 35 时，控制�
 
 提交前中断可能在主池的 `work/<运行 ID>/` 留下文件，重启后仍会占用空间。这些文件不能作为已发布版本恢复。运行 `alinkbackup health -state <控制目录>` 可查看 `WorkDirectories`，其中也包括正在使用的工作目录。排查时请核对运行 ID 和任务状态，避免误删正在写入的数据，也不要修改可能与历史版本共享硬链接的文件。
 
+### 验证数据库备份能否恢复
+
+将[数据库示例](deploy/database.example.json)中需要的条目合并到来源配置。备份节点要安装对应的原生客户端，并配置与服务端证书匹配的主机名、CA 和凭据文件。凭据文件权限设为 `0600`。PostgreSQL 使用 pgpass 格式，MySQL 文件只写两行，第一行是 `[client]`，第二行是 `password=实际密码`。MySQL 仅支持 InnoDB，安排好导出期间暂停 DDL 后再将 `DDLPaused` 设为 `true`。
+
+先在控制台测试连接并执行备份，再把可信版本完整恢复到新的独立目录。以下命令在安装包解压目录运行。将 `batch` 改为恢复目录，里面应只有 `ready.json`、`database.json` 和导出文件。
+
+```bash
+batch=/srv/recovery/orders
+python3 -B check_database.py "$batch"
+```
+
+这一步只核对批次文件和摘要。要验证数据可用性，预先准备兼容的本地 Docker 镜像、只读查询 `check.sql` 和同一批数据的基准 `expected.txt`，都放在恢复目录之外。查询应固定排序，建议核对行数、金额和关键记录。基准文件用 UTF-8、LF 换行、无表头、制表符分列，末尾的空记录也会参与比较。旧版 PostgreSQL 演练使用竖线分列，多列基准需按新格式重新生成。
+
+```bash
+# 按源库选择镜像，例如 postgres:16-alpine 或 mysql:8.4
+python3 -B check_database.py "$batch" --image postgres:16-alpine \
+  --query check.sql --expected expected.txt
+```
+
+脚本会在关闭网络的临时容器中导入并比对查询结果，随后清理容器。仅导入已通过主程序签名核验、来源可信的备份。若业务依赖特定角色、扩展、字符集或表空间，请先在测试镜像中准备相应环境。
+
 ### Linux 恢复提示“部分完成”怎么办
 
 在 **我的恢复记录 → 详情** 核对跳过或属性差异的总数。报告最多显示 100 条提示，新版接收端优先列出属性差异。命令行 `restore` 会输出带有 `Warnings` 的 JSON 报告并以非零状态退出。即使文件内容校验通过，属性差异或跳过了不安全的符号链接也会导致部分完成。

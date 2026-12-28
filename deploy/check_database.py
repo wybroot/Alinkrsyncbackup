@@ -10,17 +10,23 @@ import time
 
 def verify(folder):
     marker = folder / "ready.json"
-    if marker.is_symlink() or not marker.is_file():
+    if folder.is_symlink() or marker.is_symlink() or not marker.is_file():
         raise ValueError("Missing regular ready.json")
     batch = json.loads(marker.read_bytes())
     engine = batch["Database"]
-    dump = {"mysql": "database.sql", "postgresql": "database.dump"}[engine]
+    dump, format_name = {
+        "mysql": ("database.sql", "MySQL SQL, InnoDB single transaction, GTID_PURGED=OFF"),
+        "postgresql": ("database.dump", "PostgreSQL custom"),
+    }[engine]
     files = batch["Files"]
-    if len(files) != 2 or {f["Name"] for f in files} != {dump, "database.json"}:
+    members = {dump, "database.json"}
+    if (len(files) != 2 or {f["Name"] for f in files} != members
+            or {p.name for p in folder.iterdir()} != members | {"ready.json"}):
         raise ValueError("Wrong batch members")
     for f in files:
         path = folder / f["Name"]
-        if path.is_symlink() or not path.is_file() or path.stat().st_size != f["Bytes"] or f["Bytes"] <= 0:
+        if (path.is_symlink() or not path.is_file() or type(f["Bytes"]) is not int
+                or path.stat().st_size != f["Bytes"] or f["Bytes"] <= 0):
             raise ValueError("Invalid file or length")
         sha = hashlib.sha256()
         with path.open("rb") as stream:
@@ -29,10 +35,23 @@ def verify(folder):
         if sha.hexdigest() != f["SHA256"]:
             raise ValueError("File digest mismatch")
     metadata = json.loads((folder / "database.json").read_bytes())
-    db = metadata["Inspection"]["Catalog"]["database"]
+    inspection = metadata["Inspection"]
+    if (metadata["Format"] != format_name or metadata["Started"] != batch["Exported"]
+            or not batch["Tool"] or inspection["Tool"] != batch["Tool"]):
+        raise ValueError("Database metadata differs from batch")
+    db = inspection["Catalog"]["database"]
     if not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]*", db):
         raise ValueError("Invalid database name")
     return engine, db, folder / dump
+
+
+def check_result(actual, expected):
+    # Only a missing final newline in a nonempty baseline is optional.
+    # A blank line can itself represent a row, even the only row.
+    if expected and not expected.endswith(b"\n"):
+        expected += b"\n"
+    if actual != expected:
+        raise ValueError("Query result differs from baseline")
 
 
 def drill(engine, db, dump, args):
@@ -41,13 +60,14 @@ def drill(engine, db, dump, args):
     if mysql:
         command += ["-e", "MYSQL_ALLOW_EMPTY_PASSWORD=yes", "-e", "MYSQL_DATABASE=" + db,
                     args.image, "--skip-networking", "--event-scheduler=OFF"]
-        client = ["mysql", "--protocol=socket", "--batch", "--skip-column-names", "-uroot", db]
+        client = ["mysql", "--protocol=socket", "--default-character-set=utf8mb4",
+                  "--batch", "--skip-column-names", "-uroot", db]
         importer = client + ["--binary-mode"]
         process = "mysqld"
     else:
         command += ["-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", "POSTGRES_DB=" + db,
                     args.image, "postgres", "-c", "listen_addresses="]
-        client = ["psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", db]
+        client = ["psql", "-X", "-qAt", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", db]
         importer = ["pg_restore", "--exit-on-error", "-U", "postgres", "-d", db]
         process = "postgres"
     cid = subprocess.check_output(command, text=True, timeout=120).strip()
@@ -70,8 +90,7 @@ def drill(engine, db, dump, args):
         print("隔离实例导入完成。", flush=True)
         with args.query.open("rb") as stream:
             actual = subprocess.check_output(pipe + client, stdin=stream, timeout=120)
-        if actual.rstrip(b"\r\n") != args.expected.read_bytes().rstrip(b"\r\n"):
-            raise ValueError("Query result differs from baseline")
+        check_result(actual, args.expected.read_bytes())
         print("业务查询结果与基准一致。")
     finally:
         subprocess.run(["docker", "rm", "-f", "-v", cid], check=True, timeout=60)
