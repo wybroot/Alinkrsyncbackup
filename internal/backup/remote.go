@@ -52,27 +52,32 @@ func RemoteFailure(err error) error {
 	if errors.As(err, &pending) {
 		return pending
 	}
-	for _, kind := range []error{ErrSFTPHostKey, ErrSFTPPending, ErrSFTPSync, ErrS3Throttle, ErrS3Denied, ErrS3Unavailable, ErrS3Transport, ErrObjectLock, ErrMarkerDeadline} {
+	for _, kind := range []error{ErrSFTPHostKey, ErrSFTPPending, ErrSFTPSync, ErrMarkerDeadline} {
 		if errors.Is(err, kind) {
 			return kind
 		}
 	}
-	var message error
+	// Only a write failure from the archive writer carries a trusted part number.
+	writeFailure := func(message error) error {
+		var part *partWriteError
+		if errors.As(err, &part) {
+			return fmt.Errorf("分卷 %d 写入失败，%w", part.number, message)
+		}
+		return message
+	}
+	for _, kind := range []error{ErrS3Throttle, ErrS3Denied, ErrS3Unavailable, ErrS3Transport, ErrObjectLock, ErrSFTPUpload} {
+		if errors.Is(err, kind) {
+			return writeFailure(kind)
+		}
+	}
 	switch {
-	case errors.Is(err, ErrSFTPUpload):
-		message = ErrSFTPUpload
 	case CapacityError(err) == ErrQuota:
-		message = ErrQuota
+		return writeFailure(ErrQuota)
 	case errors.Is(err, syscall.ENOSPC):
-		message = errors.New("目标空间或 inode 不足")
+		return writeFailure(errors.New("目标空间或 inode 不足"))
 	default:
 		return nil
 	}
-	var part *partWriteError
-	if errors.As(err, &part) {
-		return fmt.Errorf("分卷 %d 写入失败，%w", part.number, message)
-	}
-	return message
 }
 
 var prefixPattern = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_./-]*$")
