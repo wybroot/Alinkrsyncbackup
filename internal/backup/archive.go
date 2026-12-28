@@ -70,6 +70,17 @@ type archiveWriter struct {
 	progress ProgressFunc
 }
 
+type partWriteError struct {
+	number int
+	cause  error
+}
+
+func (e *partWriteError) Error() string {
+	return fmt.Sprintf("分卷 %d 写入失败: %v", e.number, e.cause)
+}
+
+func (e *partWriteError) Unwrap() error { return e.cause }
+
 // Charge only fresh writes, including the index and receipt. Probe values are
 // estimates, so the caller must also handle errors from the actual write.
 func (w *archiveWriter) reserve(size int) error {
@@ -118,7 +129,7 @@ func (w *archiveWriter) flush() error {
 			return err
 		}
 		if err := w.o.put(key, w.buf); err != nil {
-			return fmt.Errorf("分卷 %d 写入失败: %w", n+1, err)
+			return &partWriteError{number: n + 1, cause: err}
 		}
 	}
 	w.idx.Parts = append(w.idx.Parts, part)

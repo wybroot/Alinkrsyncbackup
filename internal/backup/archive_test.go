@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -302,5 +303,48 @@ func TestArchiveReservesIndexAndReceipt(t *testing.T) {
 	}
 	if free != 1<<20 {
 		t.Fatal("incorrect charge for metadata or reused part", free)
+	}
+}
+
+type noSpaceObjects struct {
+	objects
+	err error
+}
+
+func (o noSpaceObjects) put(string, []byte) error { return o.err }
+
+func TestArchivePartCapacityFailures(t *testing.T) {
+	s, _ := setup(t)
+	target := archiveTarget(t, s)
+	o, err := target.open(t.Context())
+	must(t, err)
+	defer o.close()
+	for _, tc := range []struct {
+		cause error
+		want  string
+	}{
+		{syscall.EDQUOT, ErrQuota.Error()},
+		{syscall.ENOSPC, "目标空间或 inode 不足"},
+		{ErrSFTPPending, ErrSFTPPending.Error()},
+	} {
+		pathErr := &os.PathError{Op: "write", Path: "private", Err: tc.cause}
+		writer := archiveWriter{
+			ctx: t.Context(), r: receipt{Origin: newID()}, buf: []byte("test"),
+			o: noSpaceObjects{objects: o, err: pathErr}, idx: &archiveIndex{Parts: make([]archivePart, 1)},
+		}
+		err := writer.flush()
+		if !errors.Is(err, tc.cause) || len(writer.idx.Parts) != 1 || writer.written != 0 {
+			t.Fatal(err, writer.idx.Parts)
+		}
+		if got := RemoteFailure(pathErr); got == nil || got.Error() != tc.want {
+			t.Fatal(got)
+		}
+		want := tc.want
+		if tc.cause != ErrSFTPPending {
+			want = "分卷 2 写入失败，" + want
+		}
+		if got := RemoteFailure(err); got == nil || got.Error() != want {
+			t.Fatal(got)
+		}
 	}
 }

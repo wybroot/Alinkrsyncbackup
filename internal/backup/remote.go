@@ -31,14 +31,27 @@ var (
 	ErrS3Transport   = errors.New("S3 客户端请求失败，请检查连接、证书及数据传输")
 )
 
-// RemoteFailure returns a fixed public message without vendor or transport details.
+// RemoteFailure returns a public message without paths or vendor diagnostics.
 func RemoteFailure(err error) error {
 	for _, kind := range []error{ErrSFTPHostKey, ErrSFTPPending, ErrSFTPSync, ErrS3Throttle, ErrS3Denied, ErrS3Unavailable, ErrS3Transport} {
 		if errors.Is(err, kind) {
 			return kind
 		}
 	}
-	return nil
+	var capacity error
+	switch {
+	case CapacityError(err) == ErrQuota:
+		capacity = ErrQuota
+	case errors.Is(err, syscall.ENOSPC):
+		capacity = errors.New("目标空间或 inode 不足")
+	default:
+		return nil
+	}
+	var part *partWriteError
+	if errors.As(err, &part) {
+		return fmt.Errorf("分卷 %d 写入失败，%w", part.number, capacity)
+	}
+	return capacity
 }
 
 var prefixPattern = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_./-]*$")
