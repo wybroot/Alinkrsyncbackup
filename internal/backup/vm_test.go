@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/xml"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 )
 
+const testVMFeatures = `<features><acpi/><hyperv mode="passthrough"/></features>`
 const testVM = "bbc030a2-99e9-4332-bc37-c0579ada2156"
 
 func vmFixture(t *testing.T, change func(int) string) (string, vmRunner) {
@@ -23,6 +25,7 @@ func vmFixture(t *testing.T, change func(int) string) (string, vmRunner) {
  <memory unit="KiB">2097152</memory><vcpu>2</vcpu>
  <os><type arch="x86_64" machine="pc-q35-8.2">hvm</type>
  <loader type="pflash" readonly="yes">ROOT/code</loader><nvram>ROOT/vars</nvram></os>
+ `+testVMFeatures+`
  <devices><interface type="bridge"><source bridge="prod"/></interface>
  <disk type="file" device="disk"><driver name="qemu" type="raw"/><source file="ROOT/one"/><target dev="vda" bus="virtio"/></disk>
  <disk type="file" device="disk"><driver name="qemu" type="raw"/><source file="ROOT/two"/><target dev="vdb" bus="virtio"/></disk>
@@ -106,6 +109,9 @@ func TestVMOfflineArchive(t *testing.T) {
 	if len(files) != 4 || len(d.Disks) != 2 {
 		t.Fatal(string(raw))
 	}
+	if d.Features == nil || d.Features.ACPI == nil || bytes.Contains(raw, []byte("hyperv")) {
+		t.Fatal(string(raw))
+	}
 	for k, path := range files {
 		if path != filepath.Join(out, k) {
 			t.Fatal(path)
@@ -120,6 +126,35 @@ func TestVMOfflineArchive(t *testing.T) {
 	}
 	if _, err = PrepareVM(ctx, batch, out, hash); err == nil {
 		t.Fatal("overwritten VM")
+	}
+}
+
+func TestVMGuestACPI(t *testing.T) {
+	_, run := vmFixture(t, nil)
+	raw, err := run(t.Context(), "virsh", "--readonly", "--connect", "qemu:///system", "dumpxml", "--inactive", testVM)
+	must(t, err)
+	for _, tc := range []struct {
+		name, features string
+		enabled        bool
+	}{
+		{"enabled", "<features><acpi/></features>", true},
+		{"absent", "", false},
+		{"other", "<features><apic/></features>", false},
+		{"device", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := strings.Replace(string(raw), testVMFeatures, tc.features, 1)
+			if tc.name == "device" {
+				input = strings.Replace(input, "</disk>", `<acpi index="5"/></disk>`, 1)
+			}
+			d, _, err := domain([]byte(input), testVM)
+			must(t, err)
+			output, err := xml.Marshal(d)
+			must(t, err)
+			if bytes.Contains(output, []byte("<features><acpi>")) != tc.enabled || bytes.Contains(output, []byte("index=")) {
+				t.Fatal(string(output))
+			}
+		})
 	}
 }
 

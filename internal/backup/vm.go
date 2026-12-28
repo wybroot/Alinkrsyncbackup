@@ -82,6 +82,11 @@ type vmConfig struct {
 		Loader   *vmFirmware `xml:"loader"`
 		NVRAM    *vmFirmware `xml:"nvram"`
 	} `xml:"os"`
+	// Without guest ACPI, libvirt can disable PCI discovery on Q35.
+	// Keep only the feature flag, never the source's custom ACPI tables.
+	Features *struct {
+		ACPI *struct{} `xml:"acpi"`
+	} `xml:"features"`
 	Disks []vmDisk `xml:"devices>disk"`
 }
 
@@ -135,6 +140,9 @@ func domain(raw []byte, uuid string) (vmConfig, map[string]string, error) {
 	}
 	if xml.Unmarshal(raw, &d) != nil || d.Type != "kvm" || !vmUUID.MatchString(uuid) || d.UUID != uuid || d.Name == "" || len(d.Disks) == 0 || d.OS.System.Kind != "hvm" || d.OS.System.Arch != "x86_64" || !jobPattern.MatchString(d.OS.System.Machine) || d.Memory.Unit != "KiB" || d.Memory.Value == 0 || d.VCPU <= 0 {
 		return reject()
+	}
+	if d.Features != nil && d.Features.ACPI == nil {
+		d.Features = nil
 	}
 	files := map[string]string{}
 	add := func(key, p string) bool {
