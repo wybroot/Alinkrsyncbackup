@@ -150,7 +150,8 @@ func TestSFTPInterruptedUpload(t *testing.T) {
 	if err = o.put(newID()+".bin", bytes.Repeat([]byte("b"), 1<<20)); !errors.Is(err, ErrSFTPPending) {
 		t.Fatal("missing cleanup warning", err)
 	}
-	if uploads.Load() != 2 {
+	// One upload, one cleanup and one read-only check after cleanup failed.
+	if uploads.Load() != 3 {
 		t.Fatal("unexpected attempts", uploads.Load())
 	}
 	pending, err = filepath.Glob(filepath.Join(root, ".pending-*"))
@@ -262,5 +263,61 @@ func TestSFTPCommitRequiresSync(t *testing.T) {
 	must(t, err)
 	if !ok || !os.SameFile(before, after) {
 		t.Fatal("expected original receipt after retry")
+	}
+}
+
+func TestSFTPFailedUploadCleanup(t *testing.T) {
+	const server = "/usr/lib/openssh/sftp-server"
+	for _, path := range []string{server, "/usr/bin/sftp", "/usr/bin/ssh"} {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			t.Skip(path + " unavailable")
+		}
+	}
+	root := t.TempDir()
+	var deny atomic.Value
+	ctx, ssh, _, _, _ := sshFixture(t, func(ctx context.Context, kind, value string) *exec.Cmd {
+		if kind != "subsystem" || value != "sftp" {
+			return nil
+		}
+		return exec.CommandContext(ctx, server, "-d", root, "-P", deny.Load().(string))
+	})
+	for _, tc := range []struct {
+		name, denied         string
+		missingRoot, warning bool
+		leftovers            int
+	}{
+		{"creation denied", "open", false, false, 0},
+		{"missing directory", "open", true, true, 0},
+		{"cannot inspect file", "open,lstat", false, true, 0},
+		{"cannot remove file", "hardlink,remove", false, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deny.Store(tc.denied)
+			dir := filepath.Join(root, newID())
+			if !tc.missingRoot {
+				must(t, os.Mkdir(dir, 0700))
+			}
+			target := Target{Driver: "sftp", Root: dir, Host: ssh.Host, Port: ssh.Port, User: ssh.User, Identity: ssh.Identity, KnownHosts: ssh.KnownHosts}
+			o, err := target.open(ctx)
+			must(t, err)
+			defer o.close()
+			key := newID() + ".bin"
+			err = o.put(key, []byte("private payload"))
+			want := ErrSFTPUpload
+			if tc.warning {
+				want = ErrSFTPPending
+			}
+			if !errors.Is(err, want) || RemoteFailure(err) != want {
+				t.Fatalf("expected failed upload with cleanup warning %v, got %v", tc.warning, err)
+			}
+			if _, err = os.Stat(filepath.Join(dir, key)); !os.IsNotExist(err) {
+				t.Fatal("unexpected published key", err)
+			}
+			pending, err := filepath.Glob(filepath.Join(dir, ".pending-*"))
+			must(t, err)
+			if len(pending) != tc.leftovers {
+				t.Fatal("unexpected leftover count", len(pending))
+			}
+		})
 	}
 }

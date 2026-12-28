@@ -325,6 +325,7 @@ func TestArchivePartCapacityFailures(t *testing.T) {
 	}{
 		{syscall.EDQUOT, ErrQuota.Error()},
 		{syscall.ENOSPC, "目标空间或 inode 不足"},
+		{ErrSFTPUpload, ErrSFTPUpload.Error()},
 		{ErrSFTPPending, ErrSFTPPending.Error()},
 	} {
 		pathErr := &os.PathError{Op: "write", Path: "private", Err: tc.cause}

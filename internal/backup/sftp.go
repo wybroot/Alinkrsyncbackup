@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -45,6 +46,29 @@ func (t Target) sftpBarrier(ctx context.Context, report *ProbeResult, r receipt,
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
+	return t.withSFTP(ctx, ErrSFTPSync, func(c *sftp.Client) error {
+		return t.syncSFTP(c, report, r, idx)
+	})
+}
+
+// A failed upload may never have created its temporary name. Verify absence
+// with protocol statuses, without relying on remote diagnostic strings or a
+// directory listing (which can omit hidden files).
+func (t Target) pendingAbsent(ctx context.Context, pending string) bool {
+	return t.withSFTP(ctx, ErrSFTPPending, func(c *sftp.Client) error {
+		_, err := c.Lstat(t.Root + "/" + pending)
+		if !errors.Is(err, os.ErrNotExist) {
+			return ErrSFTPPending
+		}
+		dir, err := c.Lstat(t.Root)
+		if err != nil || !dir.IsDir() {
+			return ErrSFTPPending
+		}
+		return nil
+	}) == nil
+}
+
+func (t Target) withSFTP(ctx context.Context, failure error, run func(*sftp.Client) error) error {
 	args := sshCommand(t.User, t.Port, t.Identity, t.KnownHosts)
 	cmd := exec.CommandContext(ctx, "/usr/bin/ssh", append(args, "-T", "-s", t.Host, "sftp")...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
@@ -53,20 +77,20 @@ func (t Target) sftpBarrier(ctx context.Context, report *ProbeResult, r receipt,
 	cmd.Stderr = &stderr
 	in, err := cmd.StdinPipe()
 	if err != nil {
-		return ErrSFTPSync
+		return failure
 	}
 	defer in.Close()
 	out, err := cmd.StdoutPipe()
 	if err != nil {
-		return ErrSFTPSync
+		return failure
 	}
 	defer out.Close()
 	if err := cmd.Start(); err != nil {
-		return ErrSFTPSync
+		return failure
 	}
 	client, err := sftp.NewClientPipe(out, in)
 	if err == nil {
-		err = t.syncSFTP(client, report, r, idx)
+		err = run(client)
 		err = errors.Join(err, client.Close())
 	} else {
 		in.Close()
@@ -74,13 +98,13 @@ func (t Target) sftpBarrier(ctx context.Context, report *ProbeResult, r receipt,
 	}
 	waitErr := cmd.Wait()
 	if ctx.Err() != nil {
-		return errors.Join(ErrSFTPSync, ctx.Err())
+		return errors.Join(failure, ctx.Err())
 	}
 	if err != nil || waitErr != nil {
 		if strings.Contains(stderr.String(), "Host key verification failed") {
 			return ErrSFTPHostKey
 		}
-		return ErrSFTPSync
+		return failure
 	}
 	return nil
 }
