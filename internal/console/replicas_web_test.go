@@ -41,11 +41,30 @@ func TestWebPoolRegistrationAndCopy(t *testing.T) {
 	}
 	// Simulate the marker reaching the target just before a process crash.
 	must(t, c.db.Exec("UPDATE web_pools SET ready=0 WHERE name='vault'"))
+	// A matching ID in the config cannot complete an interrupted registration.
+	alias, err := json.Marshal(map[string]backup.Target{"alias": registered})
+	must(t, err)
+	must(t, os.WriteFile(config, alias, 0600))
+	if c.ConfigureTargets(config) == nil {
+		t.Fatal("pending ID accepted under a different name")
+	}
+	known, err := json.Marshal(map[string]backup.Target{"vault": registered})
+	must(t, err)
+	must(t, os.WriteFile(config, known, 0600))
 	must(t, c.ConfigureTargets(config))
+	if c.targets["vault"].ID != "" {
+		t.Fatal("configured ID made a pending pool ready")
+	}
+	a.call(t, "POST", "targets/vault/probe", "{}", 409)
 	a.call(t, "POST", register, payload, 200)
 	if c.targets["vault"] != registered {
 		t.Fatal("identity changed")
 	}
+	must(t, c.ConfigureTargets(config))
+	if c.targets["vault"] != registered {
+		t.Fatal("explicit ID rejected after completed registration")
+	}
+	must(t, os.WriteFile(config, raw, 0600))
 	must(t, c.ConfigureTargets(config))
 	if c.targets["vault"] != registered || c.selectable("vault") || c.poolLabels["vault"] != "本地二号" {
 		t.Fatal("reload")

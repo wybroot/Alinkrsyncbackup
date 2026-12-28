@@ -41,20 +41,25 @@ func (c *Console) ConfigureStorage(path, profiles string) error {
 	seen := map[string]bool{}
 	for name, t := range targets {
 		if hasPools {
-			rows, e := c.db.Query("SELECT pool,fingerprint,label,ready FROM web_pools WHERE name=?", name)
+			// An ID copied from a remote marker is not proof that registration
+			// finished. A pending reservation must resume under its original name.
+			rows, e := c.db.Query("SELECT pool,fingerprint,label,ready,name FROM web_pools WHERE name=? OR (pool=? AND ready=0)", name, t.ID)
 			if e != nil {
 				return e
 			}
 			if len(rows) > 0 {
-				config := t
-				config.ID = ""
-				if rows[0][1] != config.Fingerprint() || t.ID != "" && t.ID != rows[0][0] {
+				if len(rows) != 1 || rows[0][4] != name {
+					return errors.New("目标池登记尚未完成，请恢复原目标名称和配置后重试登记")
+				}
+				configuredID := t.ID
+				t.ID = ""
+				if rows[0][1] != t.Fingerprint() || configuredID != "" && configuredID != rows[0][0] {
 					return errors.New("目标已绑定其他配置，请恢复原配置或换用新名称")
 				}
 				if rows[0][3] == "1" {
 					t.ID = rows[0][0]
-					targets[name] = t
 				}
+				targets[name] = t
 				c.poolLabels[name] = rows[0][2]
 			}
 		}
