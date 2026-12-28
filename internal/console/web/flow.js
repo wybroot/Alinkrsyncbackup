@@ -42,7 +42,7 @@ function flowForm(id,p){
  <label>开始时间<input type="time" name="Start" value="${esc(f.Start)}"></label>
  <label>结束时间<input type="time" name="End" value="${esc(f.End)}"></label>
  <p class="hint">两项留空表示全天。支持跨午夜，含开始时间，不含结束时间。手动运行和重试同样受限，窗口结束后已启动的备份继续运行。</p>
- <label>远端传输超时重试<select name="Retries">${[0,1,2].map(n=>`<option value="${n}" ${f.Retries===n?"selected":""}>${n?n+" 次":"不重试"}</option>`).join("")}</select></label>
+ <label>远端估算或传输超时重试<select name="Retries">${[0,1,2].map(n=>`<option value="${n}" ${f.Retries===n?"selected":""}>${n?n+" 次":"不重试"}</option>`).join("")}</select></label>
  <p class="hint">重试约在 1 分钟、5 分钟后进行，权限或校验错误需要人工处理。</p>
  <button class="primary">保存任务编排</button></form>`;
 }

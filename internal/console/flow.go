@@ -26,7 +26,7 @@ func (c *Console) flowFor(job string) (flowRule, error) {
 
 func (f flowRule) validate() error {
 	if f.Retries < 0 || f.Retries > 2 {
-		return problem("传输超时重试次数应为 0 至 2")
+		return problem("估算或传输超时重试次数应为 0 至 2")
 	}
 	if f.Start == "" && f.End == "" {
 		return nil

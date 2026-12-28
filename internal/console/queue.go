@@ -351,6 +351,7 @@ func (c *Console) runOne(parent context.Context) (bool, error) {
 	c.mu.Unlock()
 	defer cancel()
 	var progressErr error
+	var failedStage string
 	ctx = backup.ObserveRsync(ctx, func(stage string, code int) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -360,6 +361,9 @@ func (c *Console) runOne(parent context.Context) (bool, error) {
 		column, label := "transfer_exit", "传输"
 		if stage == "estimate" {
 			column, label = "estimate_exit", "估算"
+		}
+		if code != 0 {
+			failedStage = stage
 		}
 		progressErr = c.db.Transaction(func() error {
 			if e := c.db.Exec("UPDATE run_metrics SET "+column+"=? WHERE run=?", strconv.Itoa(code), id); e != nil {
@@ -415,7 +419,7 @@ func (c *Console) runOne(parent context.Context) (bool, error) {
 	}
 	state, msg := "succeeded", "读回校验通过，版本已发布"
 	if err != nil {
-		state, msg = "failed", reason(err)
+		state, msg = "failed", runFailure(err, failedStage)
 		if errors.Is(ctx.Err(), context.Canceled) {
 			if parent.Err() == nil {
 				state, msg = "canceled", "已取消"
@@ -443,10 +447,24 @@ func (c *Console) runOne(parent context.Context) (bool, error) {
 			return e
 		}
 		if state == "failed" && src.Host != "" && ctx.Err() == nil && transientTransfer(err) {
-			return c.retryBackup(id, r[1])
+			return c.retryBackup(id, r[1], failedStage)
 		}
 		return nil
 	})
+}
+
+func timeoutLabel(stage string) string {
+	if stage == "estimate" {
+		return "容量估算超时"
+	}
+	return "传输超时"
+}
+
+func runFailure(err error, failedStage string) string {
+	if failedStage == "estimate" && transientTransfer(err) {
+		return timeoutLabel(failedStage) + "，请检查网络和来源负载"
+	}
+	return reason(err)
 }
 
 func transientTransfer(err error) bool {
@@ -457,7 +475,7 @@ func transientTransfer(err error) bool {
 
 // Runs in the same transaction as the failed attempt. A new attempt gets
 // its own publication ID, while the existing queue still handles cancellation.
-func (c *Console) retryBackup(id, job string) error {
+func (c *Console) retryBackup(id, job, failedStage string) error {
 	rows, err := c.db.Query("SELECT origin,attempt FROM backup_retries WHERE run=?", id)
 	if err != nil {
 		return err
@@ -499,7 +517,7 @@ func (c *Console) retryBackup(id, job string) error {
 	if err = c.db.Exec("INSERT INTO backup_retries VALUES(?,?,?,?)", next, root, strconv.Itoa(number), stamp(now()+int64(delay))); err != nil {
 		return err
 	}
-	msg := fmt.Sprintf("传输超时，第 %d 次重试将在 %d 秒后到期", number, delay)
+	msg := fmt.Sprintf("%s，第 %d 次重试将在 %d 秒后到期", timeoutLabel(failedStage), number, delay)
 	if err = c.db.Exec("UPDATE queue SET phase=? WHERE id=?", msg, next); err != nil {
 		return err
 	}

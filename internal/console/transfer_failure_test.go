@@ -98,3 +98,17 @@ func TestVanishedDuringTransfer(t *testing.T) {
 		t.Fatal("old backup damaged")
 	}
 }
+
+func TestTimeoutPhase(t *testing.T) {
+	exit := exec.Command("/bin/sh", "-c", "exit 30").Run()
+	err := fmt.Errorf("rsync %w timeout in data send/receive", exit)
+	if got := runFailure(err, "estimate"); !strings.HasPrefix(got, "容量估算超时") {
+		t.Fatal(got)
+	}
+	if got := runFailure(err, "transfer"); !strings.HasPrefix(got, "传输超时") {
+		t.Fatal(got)
+	}
+	if got := runFailure(fmt.Errorf("rsync %w Host key verification failed", exit), "estimate"); !strings.Contains(got, "主机公钥") {
+		t.Fatal(got)
+	}
+}

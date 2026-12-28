@@ -78,7 +78,7 @@ func TestFlowRetryAndWindow(t *testing.T) {
 	parent := a.post(t, "jobs/"+first+"/runs", "{}")
 	child := a.post(t, "jobs/"+last+"/runs", "{}")
 	must(t, c.finish(parent, "failed", "timeout"))
-	must(t, c.retryBackup(parent, first))
+	must(t, c.retryBackup(parent, first, "transfer"))
 	// The original attempt failed but this child still follows its retry.
 	otherID := a.post(t, "jobs/"+other+"/runs", "{}")
 	r, e := c.readyRun(time.Now())
@@ -105,7 +105,7 @@ func TestFlowRetryAndWindow(t *testing.T) {
 		}
 	}
 	must(t, c.finish(child, "failed", "timeout"))
-	must(t, c.retryBackup(child, last))
+	must(t, c.retryBackup(child, last, "transfer"))
 	rows, e = c.db.Query("SELECT id FROM queue WHERE state='queued'")
 	must(t, e)
 	if len(rows) != 0 {
