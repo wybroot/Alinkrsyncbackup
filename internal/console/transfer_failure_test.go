@@ -2,6 +2,7 @@ package console
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"alinkbackup/internal/backup"
 )
 
 func TestTransferFailureReasons(t *testing.T) {
@@ -20,6 +23,9 @@ func TestTransferFailureReasons(t *testing.T) {
 		{"exit 24", "", "源文件消失", false},
 		{"exit 30", "timeout in data send/receive", "传输超时", true},
 		{"exit 30", "Permission denied", "访问被拒绝", false},
+		{"exit 30", "Permission denied (publickey) timeout in data send/receive", "身份验证失败", false},
+		{"exit 30", "Load key private: invalid format", "身份验证失败", false},
+		{"exit 35", "REMOTE HOST IDENTIFICATION HAS CHANGED", "主机公钥核对失败", false},
 		{"exit 35", "Host key verification failed", "主机公钥核对失败", false},
 		{"exit 24", "file has vanished", "源文件消失", false},
 		{"exit 35", "", "连接超时", true},
@@ -110,5 +116,15 @@ func TestTimeoutPhase(t *testing.T) {
 	}
 	if got := runFailure(fmt.Errorf("rsync %w Host key verification failed", exit), "estimate"); !strings.Contains(got, "主机公钥") {
 		t.Fatal(got)
+	}
+}
+
+func TestTimeoutWithCapacityBlock(t *testing.T) {
+	exit := exec.Command("/bin/sh", "-c", "exit 30").Run()
+	for _, stage := range []string{"estimate", "transfer"} {
+		err := errors.Join(backup.ErrCapacity, fmt.Errorf("rsync %w timeout in data send/receive", exit))
+		if got := runFailure(err, stage); got != backup.ErrCapacity.Error() || transientTransfer(err) {
+			t.Errorf("%s: %s, retry %v", stage, got, transientTransfer(err))
+		}
 	}
 }

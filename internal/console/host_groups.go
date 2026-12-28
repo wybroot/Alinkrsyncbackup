@@ -61,27 +61,42 @@ func probeReason(src backup.Source, err error) string {
 	}
 }
 
+type diagnostic string
+
+func (d diagnostic) has(parts ...string) bool {
+	for _, p := range parts {
+		if strings.Contains(string(d), p) {
+			return true
+		}
+	}
+	return false
+}
+
+// A timeout can accompany a key error. Use the same evidence for the
+// public message and the decision to suppress automatic retries.
+func (d diagnostic) sshFailure() string {
+	switch {
+	case d.has("Host key verification failed", "REMOTE HOST IDENTIFICATION HAS CHANGED"):
+		return "SSH 主机公钥核对失败"
+	case d.has("Permission denied (publickey", "Load key ", "Bad permissions", "UNPROTECTED PRIVATE KEY FILE", "invalid format"):
+		return "SSH 身份验证失败，请检查账号与密钥权限"
+	}
+	return ""
+}
+
 // Both connection checks and failed transfers use these fixed public labels.
 // Never include the SSH banner or the original rsync diagnostic.
 func connectionFailure(err error) string {
-	text := err.Error()
-	has := func(parts ...string) bool {
-		for _, p := range parts {
-			if strings.Contains(text, p) {
-				return true
-			}
-		}
-		return false
+	d := diagnostic(err.Error())
+	if label := d.sshFailure(); label != "" {
+		return label
 	}
+	has := d.has
 	switch {
 	case has("timeout in data send/receive"):
 		return "传输超时，请检查网络和来源负载"
 	case has("Connection timed out", "Connection timeout", "Timeout, server", "timed out during banner exchange"):
 		return "连接超时，请检查网络和来源负载"
-	case has("Host key verification failed", "REMOTE HOST IDENTIFICATION HAS CHANGED"):
-		return "SSH 主机公钥核对失败"
-	case has("Permission denied (publickey", "Load key ", "Bad permissions", "UNPROTECTED PRIVATE KEY FILE", "invalid format"):
-		return "SSH 身份验证失败，请检查账号与密钥权限"
 	case has("Could not resolve hostname", "Name or service not known", "Temporary failure in name resolution"):
 		return "SSH 名称解析失败，请检查主机名与 DNS"
 	case has("No route to host", "Connection refused", "Network is unreachable", "Connection reset by peer"):

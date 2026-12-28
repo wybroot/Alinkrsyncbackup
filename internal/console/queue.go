@@ -469,8 +469,11 @@ func runFailure(err error, failedStage string) string {
 
 func transientTransfer(err error) bool {
 	var e *exec.ExitError
-	return errors.As(err, &e) && (e.ExitCode() == 30 || e.ExitCode() == 35) &&
-		!strings.Contains(err.Error(), "Permission denied") && !strings.Contains(err.Error(), "Host key verification failed")
+	if !errors.As(err, &e) || (e.ExitCode() != 30 && e.ExitCode() != 35) || backup.CapacityError(err) != nil {
+		return false
+	}
+	d := diagnostic(err.Error())
+	return !d.has("Permission denied") && d.sshFailure() == ""
 }
 
 // Runs in the same transaction as the failed attempt. A new attempt gets
