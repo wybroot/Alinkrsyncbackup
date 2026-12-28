@@ -261,14 +261,26 @@ func reason(err error) string {
 	case errors.Is(err, os.ErrPermission):
 		return "访问被拒绝，请检查权限"
 	case errors.As(err, &exit):
-		switch {
-		case strings.Contains(err.Error(), "Host key verification failed"):
-			return "SSH 主机公钥核对失败"
-		case strings.Contains(err.Error(), "Permission denied"):
-			return "SSH 或源目录访问被拒绝"
-		default:
-			return fmt.Sprintf("rsync 退出码 %d，请检查网络和源端配置", exit.ExitCode())
+		if exit.ExitCode() < 0 {
+			return "rsync 进程异常终止，请检查系统日志和资源占用"
 		}
+		if label := connectionFailure(err); label != "" {
+			return label
+		}
+		if strings.Contains(err.Error(), "Permission denied") {
+			return "SSH 或源目录访问被拒绝"
+		}
+		switch exit.ExitCode() {
+		case 23:
+			return "rsync 退出码 23，部分文件或属性未能传输，请检查读取权限和文件系统支持"
+		case 24:
+			return "rsync 退出码 24，传输期间有源文件消失，请在来源稳定后重试"
+		case 30:
+			return "rsync 退出码 30，传输超时，请检查网络和来源负载"
+		case 35:
+			return "rsync 退出码 35，连接超时，请检查网络和源端服务"
+		}
+		return fmt.Sprintf("rsync 退出码 %d，请检查网络和源端配置", exit.ExitCode())
 	case strings.Contains(err.Error(), "源目录为空"):
 		return "源目录为空，未发布版本"
 	case strings.Contains(err.Error(), "暂停发布"):

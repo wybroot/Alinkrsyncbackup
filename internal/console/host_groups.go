@@ -42,6 +42,28 @@ func probeReason(src backup.Source, err error) string {
 	if src.Database != nil {
 		return reason(err)
 	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "连接超时，请检查网络和来源负载"
+	case strings.Contains(err.Error(), "来源已移除或变更"):
+		return "来源配置已变化，请核对登记信息"
+	}
+	if label := connectionFailure(err); label != "" {
+		return label
+	}
+	switch {
+	case src.Host != "" && errors.Is(err, os.ErrNotExist):
+		return "SSH 身份或主机公钥配置文件缺失"
+	case src.Local != "" && (errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission)):
+		return "源目录不可用，请检查路径和读取权限"
+	default:
+		return reason(err)
+	}
+}
+
+// Both connection checks and failed transfers use these fixed public labels.
+// Never include the SSH banner or the original rsync diagnostic.
+func connectionFailure(err error) string {
 	text := err.Error()
 	has := func(parts ...string) bool {
 		for _, p := range parts {
@@ -52,10 +74,10 @@ func probeReason(src backup.Source, err error) string {
 		return false
 	}
 	switch {
-	case errors.Is(err, context.DeadlineExceeded), has("Connection timed out", "timeout in data send/receive"):
+	case has("timeout in data send/receive"):
+		return "传输超时，请检查网络和来源负载"
+	case has("Connection timed out", "Connection timeout", "Timeout, server", "timed out during banner exchange"):
 		return "连接超时，请检查网络和来源负载"
-	case has("来源已移除或变更"):
-		return "来源配置已变化，请核对登记信息"
 	case has("Host key verification failed", "REMOTE HOST IDENTIFICATION HAS CHANGED"):
 		return "SSH 主机公钥核对失败"
 	case has("Permission denied (publickey", "Load key ", "Bad permissions", "UNPROTECTED PRIVATE KEY FILE", "invalid format"):
@@ -68,11 +90,6 @@ func probeReason(src backup.Source, err error) string {
 		return "传输工具不可用，请检查 rsync 与 SSH 的安装和版本"
 	case has("change_dir", "unable to chdir to restricted dir", "opendir", "link_stat", "本地源目录不可用", "源必须是独立", "源目录为空"):
 		return "源目录不可用，请检查路径和读取权限"
-	case src.Host != "" && errors.Is(err, os.ErrNotExist):
-		return "SSH 身份或主机公钥配置文件缺失"
-	case src.Local != "" && (errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission)):
-		return "源目录不可用，请检查路径和读取权限"
-	default:
-		return reason(err)
 	}
+	return ""
 }
