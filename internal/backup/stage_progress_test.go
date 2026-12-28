@@ -68,3 +68,57 @@ func TestRsyncProgressFragments(t *testing.T) {
 		t.Fatal(lines)
 	}
 }
+
+func TestStageProgressSmallFirstFile(t *testing.T) {
+	var meter StageProgress
+	start := time.Unix(1000, 0)
+	line := func(phase string, done, total int64, seconds int) string {
+		return meter.Update(CopyProgress{Phase: phase, Done: done, Total: total}, start.Add(time.Duration(seconds)*time.Second))
+	}
+	const total = (128 << 10) + 5
+	line("传输", 0, total, 0)
+	// rsync can report a tiny marker while its first large block is in flight.
+	if got := line("传输", 5, total, 2); !strings.Contains(got, "5/131077 B") || strings.Contains(got, "剩余") {
+		t.Fatalf("extrapolated from a five-byte file: %s", got)
+	}
+	if got := line("传输", 10, total, 3); strings.Contains(got, "剩余") {
+		t.Fatalf("extrapolated from two tiny files: %s", got)
+	}
+	if got := line("传输", 32773, total, 4); !strings.Contains(got, "8.0 KiB/s · 本阶段预计剩余 6s") {
+		t.Fatal(got)
+	}
+	if got := line("传输", 65541, total, 6); !strings.Contains(got, "本阶段预计剩余 4s") {
+		t.Fatal(got)
+	}
+	if got := line("传输", total, total, 8); !strings.Contains(got, "100%") || strings.Contains(got, "剩余") {
+		t.Fatal(got)
+	}
+	line("读回", 0, total, 9)
+	if got := line("读回", 65538, total, 11); !strings.Contains(got, "本阶段预计剩余 3s") {
+		t.Fatalf("previous phase skewed estimate: %s", got)
+	}
+}
+
+func TestStageProgressSparseSamples(t *testing.T) {
+	var meter StageProgress
+	start := time.Unix(100, 0)
+	const total = 46<<20 + 5
+	for _, tc := range []struct {
+		seconds, done int
+		want          string
+	}{
+		{0, 0, ""},
+		{32, 32773, ""},
+		{48, 65541, "6h32m"},
+		{64, 65541, ""},
+		{80, 98309, "9h47m36s"},
+		{81, 5, ""},
+		{83, 10, ""},
+		{97, 32773, "6h32m16s"},
+	} {
+		s := meter.Update(CopyProgress{Phase: "传输", Done: int64(tc.done), Total: total}, start.Add(time.Duration(tc.seconds)*time.Second))
+		if tc.want == "" && strings.Contains(s, "剩余") || tc.want != "" && !strings.Contains(s, tc.want) {
+			t.Errorf("%+v: %s", tc, s)
+		}
+	}
+}

@@ -12,6 +12,9 @@ type StageProgress struct {
 	phase         string
 	started, last time.Time
 	complete      bool
+	lastDone      int64
+	estimateStart time.Time
+	estimateBase  int64
 }
 
 func (m *StageProgress) Update(p CopyProgress, at time.Time) string {
@@ -22,7 +25,11 @@ func (m *StageProgress) Update(p CopyProgress, at time.Time) string {
 	if !m.last.IsZero() && at.Sub(m.last) < time.Second && (!complete || m.complete) {
 		return ""
 	}
-	m.last, m.complete = at, complete
+	advanced := p.Done > m.lastDone
+	if p.Done < m.lastDone {
+		m.estimateStart, m.estimateBase = at, p.Done
+	}
+	m.last, m.complete, m.lastDone = at, complete, p.Done
 	line := p.Phase
 	if p.Total > 0 && p.Done <= p.Total {
 		percent := min(99, int(100*float64(p.Done)/float64(p.Total)))
@@ -51,8 +58,24 @@ func (m *StageProgress) Update(p CopyProgress, at time.Time) string {
 	default:
 		return line
 	}
-	if p.Total > p.Done {
-		remaining := math.Ceil(float64(p.Total-p.Done) / rate)
+	if p.Total > p.Done && advanced {
+		// A tiny first file may be reported only after a slow startup.
+		// Keep the displayed average over the whole phase, but measure the
+		// forecast from that first sample when it is below one percent.
+		if m.estimateStart.IsZero() {
+			m.estimateStart, m.estimateBase = m.started, 0
+			if float64(p.Done) < float64(p.Total)/100 {
+				m.estimateStart, m.estimateBase = at, p.Done
+				return line
+			}
+		}
+		// Require a full rsync block or one percent of a smaller job.
+		bytes := p.Done - m.estimateBase
+		duration := at.Sub(m.estimateStart)
+		if duration < time.Second || (bytes < 32<<10 && float64(bytes) < float64(p.Total)/100) {
+			return line
+		}
+		remaining := math.Ceil(float64(p.Total-p.Done) * duration.Seconds() / float64(bytes))
 		if remaining <= 365*86400 {
 			line += " · 本阶段预计剩余 " + (time.Duration(remaining) * time.Second).String()
 		}
