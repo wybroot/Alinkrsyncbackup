@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -194,4 +195,98 @@ func TestReplicaCleanup(t *testing.T) {
 	must(t, e)
 	_, _, e = f.c.store.Verify(t.Context(), old)
 	must(t, e)
+}
+
+// A read-only mount can leave a durable intent with the original commit
+// still published. Retrying that intent must not remove the last good copy.
+func TestReplicaCleanupRetryBeforeUnlink(t *testing.T) {
+	f, a, job, target := replicaSetup(t)
+	rep := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	run := func() backup.CopyPoint {
+		t.Helper()
+		a.key = token()
+		id := a.post(t, "jobs/"+job+"/runs", "{}")
+		_, e := f.c.runOne(t.Context())
+		must(t, e)
+		_, e = f.c.copyOne(t.Context())
+		must(t, e)
+		rows, e := f.c.db.Query("SELECT digest,data_time,bytes FROM copies WHERE origin=?", id)
+		must(t, e)
+		if len(rows) != 1 {
+			t.Fatal(rows)
+		}
+		size, e := strconv.ParseInt(rows[0][2], 10, 64)
+		must(t, e)
+		return backup.CopyPoint{ID: id, Digest: rows[0][0], DataTime: rows[0][1], Bytes: size}
+	}
+	old, keep := run(), run()
+	manifest, e := target.PrepareRemoval(t.Context(), f.c.store.Config, job, old, keep)
+	must(t, e)
+	must(t, f.c.db.Exec("INSERT INTO replica_cleanup(copy,ticket,state,due,manifest) VALUES(1,?,'deleting',0,?)", token(), manifest))
+	must(t, f.c.db.Exec("UPDATE copies SET state='retiring' WHERE id=1"))
+	retry := func() {
+		t.Helper()
+		must(t, f.c.db.Exec("UPDATE replica_cleanup SET due=0 WHERE copy=1"))
+		more, e := f.c.cleanupOne(t.Context())
+		must(t, e)
+		if !more {
+			t.Fatal("no retry")
+		}
+	}
+	protected := func() {
+		t.Helper()
+		retry()
+		rows, e := f.c.db.Query("SELECT x.state,x.manifest,x.due>unixepoch(),c.state FROM replica_cleanup x JOIN copies c ON x.copy=c.id WHERE x.copy=1")
+		must(t, e)
+		if len(rows) != 1 || rows[0][0] != "deleting" || rows[0][1] != manifest || rows[0][2] != "1" || rows[0][3] != "retiring" {
+			t.Fatal("unsafe retry", rows)
+		}
+		_, e = target.ReadArchive(t.Context(), filepath.Join(f.state, "config.json"), old.ID, filepath.Join(t.TempDir(), "restored"), false)
+		must(t, e)
+	}
+	commit := filepath.Join(target.Root, keep.ID+".commit")
+	must(t, os.Rename(commit, commit+".offline"))
+	protected()
+	must(t, os.Rename(commit+".offline", commit))
+	parts, e := filepath.Glob(filepath.Join(target.Root, keep.ID+"-*.bin"))
+	must(t, e)
+	if len(parts) != 1 {
+		t.Fatal(parts)
+	}
+	data, e := os.ReadFile(parts[0])
+	must(t, e)
+	data[0] ^= 1
+	must(t, os.WriteFile(parts[0], data, 0600))
+	protected()
+	data[0] ^= 1
+	must(t, os.WriteFile(parts[0], data, 0600))
+	must(t, f.c.db.Exec("INSERT INTO replica_cleanup(copy,ticket,state,due) VALUES(2,?,'waiting',unixepoch()+86400)", token()))
+	protected()
+	must(t, f.c.db.Exec("DELETE FROM replica_cleanup WHERE copy=2"))
+	must(t, f.c.db.Exec("UPDATE copies SET data_time=? WHERE id=2", old.DataTime))
+	protected()
+	must(t, f.c.db.Exec("UPDATE copies SET data_time=? WHERE id=2", keep.DataTime))
+	// A valid receipt must never authorize a journal with a different
+	// part list, even if the receipt digest itself still matches.
+	original := manifest
+	var altered map[string]json.RawMessage
+	must(t, json.Unmarshal([]byte(manifest), &altered))
+	altered["Parts"] = json.RawMessage("[]")
+	raw, e := json.Marshal(altered)
+	must(t, e)
+	manifest = string(raw)
+	must(t, f.c.db.Exec("UPDATE replica_cleanup SET manifest=? WHERE copy=1", manifest))
+	protected()
+	manifest = original
+	must(t, f.c.db.Exec("UPDATE replica_cleanup SET manifest=? WHERE copy=1", manifest))
+	// A newer verified replacement can keep the retry from stalling forever.
+	replacement := run()
+	must(t, os.Rename(commit, commit+".offline"))
+	retry()
+	rows, e := f.c.db.Query("SELECT origin FROM copies WHERE replica=? AND state='expired'", rep)
+	must(t, e)
+	if len(rows) != 1 || rows[0][0] != old.ID {
+		t.Fatal(rows)
+	}
+	must(t, target.Recheck(t.Context(), f.c.store.Config, job, replacement, nil))
 }

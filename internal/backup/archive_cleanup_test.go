@@ -51,13 +51,13 @@ func TestArchiveCleanupResume(t *testing.T) {
 	must(t, e)
 	var m archiveRemoval
 	must(t, json.Unmarshal([]byte(manifest), &m))
-	if other.FinishRemoval(t.Context(), v.ID, manifest) == nil {
+	if other.FinishRemoval(t.Context(), v.ID, manifest, nil) == nil {
 		t.Fatal("wrong pool accepted")
 	}
 	for _, driver := range []string{"s3", "sftp", "nas"} {
 		remote := target
 		remote.Driver = driver
-		if remote.FinishRemoval(t.Context(), v.ID, manifest) == nil {
+		if remote.FinishRemoval(t.Context(), v.ID, manifest, nil) == nil {
 			t.Fatal(driver)
 		}
 	}
@@ -65,18 +65,41 @@ func TestArchiveCleanupResume(t *testing.T) {
 	file := func(name string) string { return filepath.Join(target.Root, name) }
 	sentinel := file(v.ID + "-other.bin")
 	must(t, os.WriteFile(sentinel, []byte("keep"), 0600))
+	denied := errors.New("keeper not available")
+	if err := target.FinishRemoval(t.Context(), v.ID, manifest, func() error { return denied }); !errors.Is(err, denied) {
+		t.Fatal("ignored failed pre-unlink recheck", err)
+	}
+	// A successful but slow readback must not authorize a swapped receipt
+	// or a different pool in the same directory.
+	for _, name := range []string{r.key(), "alink-archive.id"} {
+		original, err := os.ReadFile(file(name))
+		must(t, err)
+		err = target.FinishRemoval(t.Context(), v.ID, manifest, func() error {
+			return os.WriteFile(file(name), []byte("changed"), 0600)
+		})
+		if err == nil {
+			t.Fatal("accepted replacement", name)
+		}
+		current, err := os.ReadFile(file(name))
+		must(t, err)
+		if string(current) != "changed" {
+			t.Fatal("modified replacement", name)
+		}
+		must(t, os.WriteFile(file(name), original, 0600))
+	}
 	// Simulate a crash after unlinking only the commit, then a changed part.
+	unexpected := func() error { t.Fatal("rechecked an unpublished archive"); return denied }
 	must(t, os.Remove(file(r.key())))
 	part := file(r.part(0, m.Parts[0].Tag))
 	original, e := os.ReadFile(part)
 	must(t, e)
 	must(t, os.WriteFile(part, []byte("different"), 0600))
-	if target.FinishRemoval(t.Context(), v.ID, manifest) == nil {
+	if target.FinishRemoval(t.Context(), v.ID, manifest, unexpected) == nil {
 		t.Fatal("removed changed part")
 	}
 	must(t, os.WriteFile(part, original, 0600))
-	must(t, target.FinishRemoval(t.Context(), v.ID, manifest))
-	must(t, target.FinishRemoval(t.Context(), v.ID, manifest))
+	must(t, target.FinishRemoval(t.Context(), v.ID, manifest, unexpected))
+	must(t, target.FinishRemoval(t.Context(), v.ID, manifest, unexpected))
 	for _, path := range []string{part, file(r.key()), file(r.index())} {
 		if _, e = os.Stat(path); !os.IsNotExist(e) {
 			t.Fatal(path, e)

@@ -80,14 +80,22 @@ func (c *Console) validateCleanup(w *cleanupWork) error {
 	if v.TimeInvalid {
 		return problem("副本数据时间异常，请核对时间后重新申请")
 	}
+	state := "waiting"
 	keeper, ok := cleanupCandidate(v, w.origin)
+	if w.manifest != "" {
+		// A retiring point is no longer a preview candidate. Its committed
+		// intent survives policy changes, but it still needs a healthy keeper.
+		state, keeper, ok = "deleting", v.keeper, v.keeper != ""
+	}
 	if !ok || w.preview != "" && w.preview != v.Token {
 		return problem("保留条件已变化")
 	}
 	rows, e := c.db.Query(`SELECT k.digest,k.data_time,c.data_time,k.bytes,c.bytes FROM copies k JOIN replicas r ON r.id=k.replica
  JOIN copies c ON c.id=? AND c.replica=k.replica AND c.origin=? AND c.digest=?
- JOIN replica_cleanup x ON x.copy=c.id WHERE k.replica=? AND k.origin=? AND r.enabled=1
- AND x.ticket=? AND x.state='waiting' AND x.due<=unixepoch()`, w.copy, w.origin, w.sum, w.replica, keeper, w.ticket)
+ JOIN replica_cleanup x ON x.copy=c.id WHERE k.replica=? AND k.origin=?
+ AND x.ticket=? AND x.state=? AND x.due<=unixepoch() AND x.manifest=?
+ AND ((x.state='waiting' AND r.enabled=1) OR (x.state='deleting' AND c.state='retiring'))`,
+		w.copy, w.origin, w.sum, w.replica, keeper, w.ticket, state, w.manifest)
 	if e != nil {
 		return e
 	}
@@ -106,6 +114,28 @@ func (c *Console) validateCleanup(w *cleanupWork) error {
 	}
 	w.preview, w.candidate, w.keeper = v.Token, candidate, retained
 	return nil
+}
+
+// A failure before the first unlink (e.g. a read-only mount) can leave
+// both receipts published for days. Rebuild the exact intent from signed
+// data and check the ledger again after I/O, including for older journals.
+func (c *Console) recheckRemoval(ctx context.Context, w *cleanupWork) error {
+	validate := func() error {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.validateCleanup(w)
+	}
+	if err := validate(); err != nil {
+		return err
+	}
+	manifest, err := w.target.PrepareRemoval(ctx, c.store.Config, w.job, w.candidate, w.keeper)
+	if err != nil {
+		return err
+	}
+	if manifest != w.manifest {
+		return problem("副本清理清单已变化")
+	}
+	return validate()
 }
 
 // Run on the single copy worker. No network or disk reads under c.mu.
@@ -142,7 +172,10 @@ func (c *Console) cleanupOne(parent context.Context) (bool, error) {
 	ctx, cancel := context.WithTimeout(parent, time.Duration(settings.CopyHours)*time.Hour)
 	defer cancel()
 	ctx = backup.WithBandwidth(ctx, settings.CopyKiB)
-	if w.manifest == "" && err == nil {
+	var recheck func() error
+	if w.manifest != "" {
+		recheck = func() error { return c.recheckRemoval(ctx, &w) }
+	} else if err == nil {
 		var manifest string
 		manifest, err = w.target.PrepareRemoval(ctx, c.store.Config, w.job, w.candidate, w.keeper)
 		if err == nil && ctx.Err() == nil {
@@ -166,7 +199,7 @@ func (c *Console) cleanupOne(parent context.Context) (bool, error) {
 		}
 	}
 	if w.manifest != "" && err == nil {
-		err = w.target.FinishRemoval(ctx, w.origin, w.manifest)
+		err = w.target.FinishRemoval(ctx, w.origin, w.manifest, recheck)
 	}
 	if parent.Err() != nil {
 		return false, nil
@@ -195,7 +228,7 @@ func (c *Console) cleanupOne(parent context.Context) (bool, error) {
 			return audit(c.db, "@replica", "清理已停止 "+r[7]+" · "+msg, w.origin)
 		}
 		if err != nil {
-			msg := "清理未完成，请核对目标和对象，5 分钟后重试"
+			msg := "清理未完成，请核对目标、保留副本和待清理对象，5 分钟后重试"
 			if e := c.db.Exec("UPDATE replica_cleanup SET due=?,detail=? WHERE copy=?", stamp(now()+300), msg, w.copy); e != nil {
 				return e
 			}

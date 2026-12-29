@@ -33,6 +33,7 @@ type replicaPreview struct {
 	Candidates                    int
 	TimeInvalid                   bool `json:",omitempty"`
 	Versions                      []replicaPoint
+	keeper                        string // Newest verified point not scheduled for removal, even if no candidate remains.
 }
 
 // This is a forecast over the copy ledger, never a deletion authorization.
@@ -199,6 +200,7 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 		d.Reason = strings.Join(reasons, " · ")
 		view.Versions = append(view.Versions, d)
 	}
+	view.keeper = keeper
 	body, e := json.Marshal([]any{id, r, view})
 	if e != nil {
 		return nil, e

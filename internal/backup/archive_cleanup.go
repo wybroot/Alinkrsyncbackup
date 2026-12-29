@@ -90,7 +90,9 @@ func (t Target) PrepareRemoval(ctx context.Context, cfg Config, job string, cand
 
 // Only committed removal intents may call this. Missing objects are expected
 // after a crash. A changed object stops the operation without unlinking it.
-func (t Target) FinishRemoval(ctx context.Context, id, manifest string) error {
+// On retries, recheck must revalidate both archives if the old commit is
+// still present. A nil callback is only for a freshly verified intent.
+func (t Target) FinishRemoval(ctx context.Context, id, manifest string, recheck func() error) error {
 	var m archiveRemoval
 	if json.Unmarshal([]byte(manifest), &m) != nil || m.Pool != t.ID || m.Origin != id || !idPattern.MatchString(id) || !idPattern.MatchString(m.Attempt) {
 		return errors.New("副本清理记录与目标不符")
@@ -106,7 +108,7 @@ func (t Target) FinishRemoval(ctx context.Context, id, manifest string) error {
 	}
 	defer f.close()
 	r := receipt{Origin: id, Attempt: m.Attempt}
-	remove := func(name, hash string, limit int64) error {
+	remove := func(name, hash string, limit int64, before func() error) error {
 		if e := checkID(f, t.ID); e != nil {
 			return e
 		}
@@ -120,23 +122,37 @@ func (t Target) FinishRemoval(ctx context.Context, id, manifest string) error {
 		if digest(b) != hash {
 			return errors.New("对象内容已变化，停止清理")
 		}
+		if before != nil {
+			if e = before(); e != nil {
+				return e
+			}
+			// Verification may have taken a long time. Re-read the pool
+			// marker and the exact receipt through the original directory.
+			if e = checkID(f, t.ID); e != nil {
+				return e
+			}
+			current, err := f.get(name, limit)
+			if err != nil || digest(current) != hash {
+				return errors.New("副本提交已变化")
+			}
+		}
 		if e = f.check(); e != nil {
 			return e
 		}
 		return unix.Unlinkat(int(f.dir.Fd()), name, 0)
 	}
-	if err = remove(r.key(), m.Commit, 4096); err != nil {
+	if err = remove(r.key(), m.Commit, 4096, recheck); err != nil {
 		return err
 	}
 	if err = f.dir.Sync(); err != nil {
 		return err
 	}
 	for n, p := range m.Parts {
-		if err = remove(r.part(n, p.Tag), p.Sum, partSize); err != nil {
+		if err = remove(r.part(n, p.Tag), p.Sum, partSize, nil); err != nil {
 			return err
 		}
 	}
-	if err = remove(r.index(), m.Index, indexLimit); err != nil {
+	if err = remove(r.index(), m.Index, indexLimit, nil); err != nil {
 		return err
 	}
 	if err = f.dir.Sync(); err != nil {
