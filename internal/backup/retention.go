@@ -99,22 +99,25 @@ func (p Policy) Validate() (*time.Location, error) {
 	return loc, nil
 }
 
+// ValidProtectionSQL checks the protection row (alias k) of a live snapshot.
+// An explicit unlock clears the minimum hold and requires any warning to
+// have been reviewed. Readback alone cannot detect lost lock bits.
+const ValidProtectionSQL = `(k.id IS NOT NULL AND k.locked IN (0,1) AND k.drill IN (0,1) AND k.requested IN (0,1)
+ AND (k.locked=1 OR NOT EXISTS(SELECT 1 FROM version_guards g WHERE g.id=k.id AND (g.until_at<>0 OR g.warning<>''))))`
+
 func Plan(db *catalog.DB, job string, p Policy, now time.Time) (Preview, error) {
 	result := Preview{Policy: p, Versions: []Decision{}}
 	loc, err := p.Validate()
 	if err != nil {
 		return result, err
 	}
-	// An explicit unlock clears the minimum hold and requires any warning
-	// to have been reviewed. Readback alone cannot detect lost lock bits.
 	rows, err := db.Query(`SELECT id,data_time,bytes,coalesce(expires,0),locked,drill,status,requested,
  EXISTS(SELECT 1 FROM copies c WHERE c.origin=runs.id AND c.state NOT IN ('succeeded','abandoned','expired')), EXISTS(SELECT 1 FROM deliveries d WHERE d.origin=runs.id AND d.state IN ('running','previewing','downloading')),
  EXISTS(SELECT 1 FROM deliveries d WHERE d.origin=runs.id AND d.state='preview'
  AND CAST(json_extract(d.request,'$.Expires') AS INTEGER)>CAST(? AS INTEGER)),
  coalesce((SELECT exported FROM batches WHERE version=runs.id),runs.started),
- locked IN (0,1) AND drill IN (0,1) AND requested IN (0,1)
- AND (locked=1 OR NOT EXISTS(SELECT 1 FROM version_guards g WHERE g.id=runs.id AND (g.until_at<>0 OR g.warning<>'')))
- FROM snapshots JOIN runs USING(id) LEFT JOIN protection USING(id) WHERE job=?`, strconv.FormatInt(now.Unix(), 10), job)
+ `+ValidProtectionSQL+`
+ FROM snapshots JOIN runs USING(id) LEFT JOIN protection k USING(id) WHERE job=?`, strconv.FormatInt(now.Unix(), 10), job)
 	if err != nil {
 		return result, err
 	}

@@ -84,6 +84,9 @@ func (c *Console) validateCleanup(w *cleanupWork) error {
 	if v.TimeInvalid {
 		return problem("副本数据时间异常，请核对时间后重新申请")
 	}
+	if v.ProtectionInvalid {
+		return problem("主池保护记录异常，请核对版本保护后重新申请")
+	}
 	state := "waiting"
 	keeper, ok := cleanupCandidate(v, w.origin)
 	if w.manifest != "" {

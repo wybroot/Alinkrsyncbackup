@@ -1,6 +1,7 @@
 package console
 
 import (
+	"alinkbackup/internal/backup"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -33,6 +34,7 @@ type replicaPreview struct {
 	Used, Pending, CandidateBytes int64
 	Candidates                    int
 	TimeInvalid                   bool `json:",omitempty"`
+	ProtectionInvalid             bool `json:",omitempty"`
 	Versions                      []replicaPoint
 	keeper                        string // Newest verified point not scheduled for removal, even if no candidate remains.
 }
@@ -108,7 +110,8 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 	copies, err := c.db.Query(`SELECT c.origin,c.state,c.data_time,c.bytes,c.checked,coalesce(g.published,c.checked),coalesce(g.locked_through,0),
  coalesce(k.locked,0),coalesce(k.requested,0),coalesce(b.status,''),
  EXISTS(SELECT 1 FROM deliveries WHERE origin=c.origin AND state IN ('running','previewing','downloading'))
- OR `+replicaInUse+`,x.state,x.ticket,x.detail,coalesce(x.due,0),EXISTS(SELECT 1 FROM readback_warnings WHERE copy=c.id),coalesce(l.protected_until,0),c.digest
+ OR `+replicaInUse+`,x.state,x.ticket,x.detail,coalesce(x.due,0),EXISTS(SELECT 1 FROM readback_warnings WHERE copy=c.id),coalesce(l.protected_until,0),c.digest,
+ b.id IS NULL OR `+backup.ValidProtectionSQL+`
  FROM copies c LEFT JOIN replica_cleanup x ON x.copy=c.id LEFT JOIN replica_copy_facts g ON g.copy=c.id
  LEFT JOIN replica_lock_checks l ON l.copy=c.id AND l.checked=c.checked LEFT JOIN protection k ON k.id=c.origin
  LEFT JOIN snapshots b ON b.id=c.origin WHERE c.replica=? AND c.state<>'expired' ORDER BY `+dataTimeKey("c.data_time")+` DESC,c.id DESC`, id)
@@ -124,10 +127,14 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 		if v[1] == "abandoned" {
 			continue
 		}
+		// Primary expiry removes both rows. A surviving snapshot without
+		// consistent protection must not authorize any removal in this set.
+		if v[18] != "1" {
+			view.ProtectionInvalid = true
+		}
 		times[i], err = time.Parse(time.RFC3339Nano, v[2])
 		if err != nil || times[i].After(instant) {
 			view.TimeInvalid = true
-			break
 		}
 	}
 	healthy := 0
@@ -157,6 +164,13 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 		reasons := []string{}
 		if view.TimeInvalid {
 			reasons = append(reasons, "副本数据时间异常，清理冻结")
+		}
+		if view.ProtectionInvalid {
+			if v[18] != "1" {
+				reasons = append(reasons, "主池保护记录异常，清理冻结")
+			} else {
+				reasons = append(reasons, "其他版本的主池保护记录异常，清理冻结")
+			}
 		}
 		if !p.Enabled {
 			reasons = append(reasons, "保留全部")
@@ -216,7 +230,7 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 			view.Candidates++
 			view.CandidateBytes += d.Bytes
 		}
-		if keeper == "" && !d.Candidate && !view.TimeInvalid && !d.ReadbackWarning && verified && d.Cleanup != "waiting" && d.Cleanup != "deleting" {
+		if keeper == "" && !d.Candidate && !view.TimeInvalid && !view.ProtectionInvalid && !d.ReadbackWarning && verified && d.Cleanup != "waiting" && d.Cleanup != "deleting" {
 			keeper, keeperAt = d.Origin, when
 		}
 		d.Reason = strings.Join(reasons, " · ")

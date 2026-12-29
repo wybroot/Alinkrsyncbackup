@@ -288,6 +288,11 @@ func TestReplicaCleanupRetryBeforeUnlink(t *testing.T) {
 	must(t, f.c.db.Exec("UPDATE replica_cleanup SET detail='清理未完成，请核对目标和对象，5 分钟后重试' WHERE copy=1"))
 	checkRetry(true)
 	must(t, os.Rename(commit+".offline", commit))
+	// Until the original commit is removed, a retry can still preserve
+	// both copies when the primary's lock and hold disagree.
+	must(t, f.c.db.Exec("INSERT INTO version_guards(id,until_at,revision) VALUES(?,unixepoch()+3600,'test')", old.ID))
+	protected()
+	must(t, f.c.db.Exec("DELETE FROM version_guards WHERE id=?", old.ID))
 	parts, e := filepath.Glob(filepath.Join(target.Root, keep.ID+"-*.bin"))
 	must(t, e)
 	if len(parts) != 1 {
@@ -330,4 +335,113 @@ func TestReplicaCleanupRetryBeforeUnlink(t *testing.T) {
 	}
 	checkRetry(false)
 	must(t, target.Recheck(t.Context(), f.c.store.Config, job, replacement, nil))
+}
+
+func TestReplicaCleanupProtectionDrift(t *testing.T) {
+	f, a, job, target := replicaSetup(t)
+	c := f.c
+	rep := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	save := func() string {
+		t.Helper()
+		a.key = token()
+		id := a.post(t, "jobs/"+job+"/runs", "{}")
+		_, err := c.runOne(t.Context())
+		must(t, err)
+		ok, err := c.copyOne(t.Context())
+		must(t, err)
+		if !ok {
+			t.Fatal("copy not run")
+		}
+		return id
+	}
+	old := save()
+	must(t, os.WriteFile(filepath.Join(f.src, "报告"), []byte("new version"), 0600))
+	keep := save()
+	must(t, os.Rename(f.src, f.src+".offline"))
+	admin := session{Role: "admin", Name: "boss"}
+	policy := &replicaPolicy{Enabled: true, Recent: 1}
+	preview := func() replicaPreview {
+		t.Helper()
+		v, err := c.replicaRetention(admin, rep, action{ReplicaPolicy: policy})
+		must(t, err)
+		return v.(replicaPreview)
+	}
+	_, err := c.replicaRetention(admin, rep, action{ReplicaPolicy: policy, Token: preview().Token})
+	must(t, err)
+	request := func(token string) error {
+		return c.cleanupAction(admin, rep, "cleanup", action{Origin: old, Name: old, Token: token, Reason: "保留最新版本"})
+	}
+	must(t, request(preview().Token))
+	checkFrozen := func() {
+		t.Helper()
+		v := preview()
+		if v.Candidates != 0 || v.CandidateBytes != 0 || !strings.Contains(v.Versions[1].Reason, "保护记录异常") {
+			t.Errorf("unexpected preview: candidates=%d, reason=%s", v.Candidates, v.Versions[1].Reason)
+		}
+	}
+	// The active hold survives loss of the lock bit. Even a healthy
+	// replacement does not authorize removing the older held copy.
+	must(t, c.db.Exec("INSERT INTO version_guards(id,until_at,revision) VALUES(?,unixepoch()+3600,'test')", old))
+	checkFrozen()
+	must(t, c.db.Exec("UPDATE replica_cleanup SET due=unixepoch()-1 WHERE state='waiting'"))
+	more, err := c.cleanupOne(t.Context())
+	must(t, err)
+	rows, err := c.db.Query("SELECT state,detail FROM replica_cleanup")
+	must(t, err)
+	if !more || len(rows) != 1 || rows[0][0] != "blocked" || !strings.Contains(rows[0][1], "保护记录异常") {
+		t.Fatalf("cleanup not blocked: %v", rows)
+	}
+	rows, err = c.db.Query("SELECT action FROM activity WHERE target=? AND actor='@replica' AND action LIKE '清理已停止%'", old)
+	must(t, err)
+	if len(rows) != 1 || !strings.Contains(rows[0][0], "保护记录异常") {
+		t.Fatal("missing cleanup audit", rows)
+	}
+	must(t, c.db.Exec("UPDATE version_guards SET until_at=0,warning='review' WHERE id=?", old))
+	checkFrozen()
+	must(t, c.db.Exec("UPDATE version_guards SET warning='' WHERE id=?", old))
+	for _, change := range []string{"locked=NULL", "requested=2", "drill=-1"} {
+		must(t, c.db.Exec("UPDATE protection SET "+change+" WHERE id=?", keep))
+		checkFrozen()
+		if request(preview().Token) == nil {
+			t.Fatal("cleanup accepted with invalid keeper protection")
+		}
+		must(t, c.db.Exec("UPDATE protection SET locked=0,requested=0,drill=0 WHERE id=?", keep))
+	}
+	tokenBefore := preview().Token
+	must(t, c.db.Exec("DELETE FROM protection WHERE id=?", old))
+	checkFrozen()
+	if request(tokenBefore) == nil {
+		t.Fatal("stale preview accepted")
+	}
+	// Missing protection for a live primary is different from a normal
+	// cascade after retention removes that primary.
+	must(t, c.db.Exec("INSERT INTO protection(id,data_time) SELECT id,started FROM runs WHERE id=?", old))
+	at := time.Now().Truncate(time.Second).Add(time.Second)
+	p := backup.Policy{Enabled: true, Zone: "UTC", Recent: 1}
+	plan, err := backup.Plan(c.db, job, p, at)
+	must(t, err)
+	must(t, c.db.Transaction(func() error { return backup.Apply(c.db, job, p, plan.Token, at) }))
+	must(t, c.store.Maintain(t.Context(), at.Add(24*time.Hour)))
+	rows, err = c.db.Query("SELECT 1 FROM removals WHERE id=? AND deleted>0", old)
+	must(t, err)
+	if len(rows) != 1 {
+		t.Fatal("primary did not expire")
+	}
+	dest := filepath.Join(t.TempDir(), "restored")
+	_, err = target.ReadArchive(t.Context(), filepath.Join(f.state, "config.json"), old, dest, false)
+	must(t, err)
+	got, err := os.ReadFile(filepath.Join(dest, "报告"))
+	must(t, err)
+	if string(got) != "secret file" {
+		t.Fatal("wrong restored contents")
+	}
+	v := preview()
+	if k, ok := cleanupCandidate(v, old); !ok || k != keep {
+		t.Fatal("expired primary froze independent copy")
+	}
+	earliest := time.Now().Add(24 * time.Hour)
+	must(t, request(v.Token))
+	if d := preview().Versions[1]; d.Cleanup != "waiting" || time.Unix(d.Due, 0).Before(earliest) {
+		t.Fatal(d)
+	}
 }
