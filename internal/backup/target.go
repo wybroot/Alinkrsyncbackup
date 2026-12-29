@@ -510,10 +510,9 @@ func (t Target) probe(ctx context.Context, init bool, primary string, reserved P
 		}
 		var stat unix.Statfs_t
 		if unix.Fstatfs(int(f.dir.Fd()), &stat) == nil {
-			free := stat.Bavail * uint64(stat.Bsize)
-			report.Free = &free
-			total := stat.Blocks * uint64(stat.Bsize)
-			report.Total = &total
+			if total, free, valid := volumeBytes(stat); valid {
+				report.Total, report.Free = &total, &free
+			}
 		}
 		var src, dst unix.Stat_t
 		if unix.Stat(primary, &src) == nil && unix.Fstat(int(f.dir.Fd()), &dst) == nil && src.Dev == dst.Dev {

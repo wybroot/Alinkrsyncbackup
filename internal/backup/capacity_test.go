@@ -51,6 +51,123 @@ func TestCapacityThresholds(t *testing.T) {
 	}
 }
 
+func TestCapacityFragmentSize(t *testing.T) {
+	s, src := setup(t)
+	previous := save(t, s, src)
+	must(t, os.WriteFile(filepath.Join(src, "new"), make([]byte, 256<<10), 0600))
+	st := unix.Statfs_t{Blocks: 1000, Bavail: 300, Bsize: 4096, Frsize: 1024}
+	s.statfs = func(path string, out *unix.Statfs_t) error {
+		*out = st
+		return nil
+	}
+	// An optimal I/O size of 4 KiB does not give us 4 KiB per free block.
+	if v := s.Capacity().Pool; v.Total != 1000<<10 || v.Free != 300<<10 {
+		t.Errorf("incorrect block accounting: %+v", v)
+	}
+	transferred := false
+	s.Progress = func(msg string) {
+		if msg == "传输" {
+			transferred = true
+		}
+	}
+	got, err := s.Backup(t.Context(), "documents", Source{Local: src})
+	if !errors.Is(err, ErrBudget) || transferred {
+		t.Errorf("expected the estimate to block transfer, transferred=%t err=%v", transferred, err)
+	}
+	if _, err := os.Stat(s.version(got.ID)); !os.IsNotExist(err) {
+		t.Error("unexpected publication")
+	}
+	_, _, err = s.Verify(t.Context(), previous.ID)
+	must(t, err)
+	st.Bavail = 800
+	save(t, s, src)
+	st.Frsize = -1
+	if err := s.Capacity().Check(0, 0); err != ErrMeasure {
+		t.Errorf("invalid fragment size: %v", err)
+	}
+	st.Frsize = 8192
+	st.Blocks = 1 << 51
+	if err := s.Capacity().Check(0, 0); err != ErrMeasure {
+		t.Errorf("fragment size overflow: %v", err)
+	}
+}
+
+func TestRsyncEstimateStream(t *testing.T) {
+	s, _ := setup(t)
+	const summary = "Number of files: 505 (reg: 502, dir: 2, link: 1)\nTotal transferred file size: 11 bytes\n"
+	output := strings.Repeat("item:cf...p.....:1024\n", 500) +
+		"item:>f+++++++++:11\nitem:cd..t......:4096\nitem:cL+++++++++:5\nitem:hf         :99\n" + summary
+	var stats rsyncEstimate
+	for len(output) > 0 {
+		n := min(17, len(output))
+		_, err := stats.Write([]byte(output[:n]))
+		must(t, err)
+		output = output[n:]
+	}
+	payload, err := s.checkEstimate(&stats)
+	must(t, err)
+	if payload != 11 || stats.copied != 500*1024 || stats.summary.String() != summary {
+		t.Fatal("local copies must affect the disk estimate only")
+	}
+	for _, bad := range []string{
+		"item:cf...p.....:invalid\n",
+		"item:cf:100\n",
+		"item:cf...p.....:18446744073709551615\n",
+		"item:cf...p.....:18446744073709551615\nitem:cf..t......:1\n",
+		strings.Repeat("x", 4097) + "\n",
+	} {
+		var broken rsyncEstimate
+		_, err := broken.Write([]byte(bad + summary))
+		must(t, err)
+		if _, err := s.checkEstimate(&broken); !errors.Is(err, ErrMeasure) {
+			t.Fatal("invalid estimate accepted", err)
+		}
+	}
+}
+
+func TestCapacityLinkDestMetadata(t *testing.T) {
+	s, src := setup(t)
+	path := filepath.Join(src, "large")
+	must(t, os.WriteFile(path, make([]byte, 512<<10), 0600))
+	original := save(t, s, src)
+	s.statfs = func(_ string, out *unix.Statfs_t) error {
+		*out = unix.Statfs_t{Blocks: 1000, Bavail: 300, Bsize: 1024}
+		return nil
+	}
+	// An unchanged file fits by hard link. A mode-only change needs a
+	// separate file even though rsync transfers no content from the source.
+	linked := save(t, s, src)
+	info := func(v Version) os.FileInfo {
+		t.Helper()
+		fi, err := os.Stat(filepath.Join(s.version(v.ID), "tree", "large"))
+		must(t, err)
+		return fi
+	}
+	if !os.SameFile(info(original), info(linked)) {
+		t.Fatal("unchanged file not linked")
+	}
+	must(t, os.Chmod(path, 0640))
+	transferred := false
+	s.Progress = func(stage string) {
+		if stage == "传输" {
+			transferred = true
+		}
+	}
+	_, err := s.Backup(t.Context(), "documents", Source{Local: src})
+	if !errors.Is(err, ErrBudget) || transferred {
+		t.Errorf("expected local copy to exceed budget, transferred=%t err=%v", transferred, err)
+	}
+	s.statfs = nil
+	newer := save(t, s, src)
+	if os.SameFile(info(original), info(newer)) {
+		t.Fatal("mode change reused old inode")
+	}
+	for _, v := range []Version{original, linked, newer} {
+		_, _, err = s.Verify(t.Context(), v.ID)
+		must(t, err)
+	}
+}
+
 func TestCapacityGuardsAndRecovery(t *testing.T) {
 	s, src := setup(t)
 	v := save(t, s, src)

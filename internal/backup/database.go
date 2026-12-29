@@ -216,8 +216,11 @@ func (w *dumpWriter) Write(p []byte) (n int, err error) {
 		if unix.Fstatfs(int(w.file.Fd()), &st) != nil {
 			return 0, ErrDBSpace
 		}
-		free := st.Bavail * uint64(st.Bsize)
-		reserve := max(w.reserve, st.Blocks*uint64(st.Bsize)/20+1)
+		total, free, ok := volumeBytes(st)
+		if !ok {
+			return 0, ErrDBSpace
+		}
+		reserve := max(w.reserve, total/20+1)
 		if free < reserve || free-reserve < uint64(len(p)) {
 			return 0, ErrDBSpace
 		}

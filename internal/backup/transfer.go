@@ -198,11 +198,15 @@ func (s *Store) transfer(ctx context.Context, source string, flags []string, bas
 		args = append(args, "--link-dest="+basis)
 	}
 	s.Progress("估算传输容量")
-	var stats limitedError
-	if err := runRsync(ctx, append(args, "--dry-run", "--no-human-readable", "--", source, tree+"/"), &stats); err != nil {
+	var stats rsyncEstimate
+	dry := append(args, "--dry-run", "--no-human-readable")
+	if basis != "" {
+		dry = append(dry, "--out-format=item:%i:%l")
+	}
+	if err := runRsync(ctx, append(dry, "--", source, tree+"/"), &stats); err != nil {
 		return err
 	}
-	total, err := s.checkEstimate(stats.String())
+	total, err := s.checkEstimate(&stats)
 	if err != nil {
 		return err
 	}

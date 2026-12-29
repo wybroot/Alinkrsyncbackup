@@ -17,11 +17,13 @@ function volumeChart(ops,key,name){
  for(const row of ops.trend){
   const at=Number(row.at),hour=Math.floor(at/3600)-first;
   if(!Number.isSafeInteger(at)||at<=0||at>ops.at)continue;
-  const total=Number(row[key+"Total"]),free=Number(row[key+"Free"]);
-  if(hour<0||hour>167||!Number.isFinite(total)||total<=0||!/^\d+$/.test(row[key+"Total"]))continue;
-  if(!/^\d+$/.test(row[key+"Free"])||!(free>=0&&free<=total))continue;
+  const capacity=row[key+"Total"],available=row[key+"Free"];
+  if(hour<0||hour>167||!/^\d{1,20}$/.test(capacity)||!/^\d{1,20}$/.test(available))continue;
+  const total=BigInt(capacity),free=BigInt(available);
+  if(total===0n||total>0xffffffffffffffffn||free>total)continue;
   last=Math.max(last,at);
-  const percent=100*(total-free)/total;
+  // Keep uint64 samples exact and truncate tenths so labels never round up to a warning or stop threshold.
+  const percent=Number(1000n*(total-free)/total)/10;
   used.push(percent);
   const detail=when(row.at)+" · 已用 "+percent.toFixed(1)+"% · 剩余 "+size(free);
   const height=Math.max(percent,0.7);

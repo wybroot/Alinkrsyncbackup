@@ -1131,6 +1131,13 @@ test("recovery preview distinguishes estimated space, free space and the compari
  assert.match(html,/80%/);
  assert.match(html,/可用空间/);
  assert.match(html,/预计写入/);
+ assert.match(html,/2 \/ 未报告/);
+ const inodeWarning=run('archiveBudgetHTML({Estimate:8242,Files:1,Inodes:2,Free:1000000,FreeInodes:170,Warning:true})');
+ assert.match(inodeWarning,/2 \/ 170/);
+ assert.match(inodeWarning,/空间或 inode 使用率已达到 80%/);
+ const unknown=run('archiveBudgetHTML({Estimate:8242,Files:1,Inodes:2,Free:1000000,FreeInodes:0,Warning:false})');
+ assert.match(unknown,/2 \/ 未报告/);
+ assert.doesNotMatch(unknown,/80%/);
 });
 
 test("archive path timeline distinguishes unreadable, deleted and verified points",()=>{
@@ -1613,6 +1620,8 @@ test("capacity charts exclude future and invalid readings and explain forecast r
   {at:"1992000",poolTotal:"100",poolFree:"20"},
   {at:"2000001",poolTotal:"100",poolFree:"1"},
   {at:"1999999",poolTotal:"100",poolFree:""},
+  {at:"1999999",poolTotal:"18446744073709551616",poolFree:"1"},
+  {at:"1999999",poolTotal:"1000000000000000000",poolFree:"1000000000000000001"},
   {at:"bad",poolTotal:"100",poolFree:"0"},
   {at:"1999900",poolTotal:"1e2",poolFree:"1"}
  ]},"pool","默认主池")`);
@@ -1622,6 +1631,24 @@ test("capacity charts exclude future and invalid readings and explain forecast r
  const report=run(`forecastTable({Samples:2,First:3600,Last:7200,Total:800,Free:200,Status:"连续采样不足",ResetReason:"文件系统已变更<img>"})`);
  assert.match(report,/文件系统已变更&lt;img&gt; · 从 .* 重新统计/);
  assert.doesNotMatch(report,/<img>|约 \d+ 天/);
+});
+
+test("capacity trend labels stay on the same side of each threshold as the bar",()=>{
+ const {run}=consoleUI();
+ for(const [total,free,expected,level] of [
+  ["10000","2004","79.9","normal"],
+  ["10000","2000","80.0","warning"],
+  ["10000","504","94.9","warning"],
+  ["10000","500","95.0","critical"],
+  ["1000000000000000000","50000000000000001","94.9","warning"],
+  ["10000","1","99.9","critical"],
+  ["10000","0","100.0","critical"]
+ ]){
+  const chart=run(`volumeChart({at:2000000,trend:[{at:"1999999",poolTotal:"${total}",poolFree:"${free}"}]},"pool","默认主池")`);
+  assert.ok(chart.includes("最高使用率 "+expected+"%"),chart);
+  assert.ok(chart.includes("已用 "+expected+"%"),chart);
+  assert.ok(chart.includes('class="'+level+'"'),chart);
+ }
 });
 
 test("interrupted previews cannot roll back and replay reports only actual changes",()=>{

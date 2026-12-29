@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
@@ -51,13 +52,27 @@ type Health struct {
 	Status          string
 }
 
+// Block counts use the filesystem fragment size. Older filesystems may
+// report only the preferred I/O size, in which case it is also the unit.
+func volumeBytes(st unix.Statfs_t) (total, free uint64, ok bool) {
+	unit := int64(st.Frsize)
+	if unit == 0 {
+		unit = int64(st.Bsize)
+	}
+	if st.Blocks == 0 || st.Bsize <= 0 || unit <= 0 || st.Blocks > math.MaxUint64/uint64(unit) || st.Bavail > st.Blocks {
+		return 0, 0, false
+	}
+	return st.Blocks * uint64(unit), st.Bavail * uint64(unit), true
+}
+
 // At exactly 95% there is no room for another write. Integer division of
 // the total avoids multiplying very large filesystems by a percentage.
 func volume(st unix.Statfs_t) Volume {
-	if st.Blocks == 0 || st.Bsize <= 0 || st.Blocks > math.MaxUint64/uint64(st.Bsize) || st.Bavail > st.Blocks || st.Files > 0 && st.Ffree > st.Files {
+	total, free, ok := volumeBytes(st)
+	if !ok || st.Files > 0 && st.Ffree > st.Files {
 		return Volume{Status: "unknown", Message: ErrMeasure.Error()}
 	}
-	v := Volume{Filesystem: fmt.Sprintf("%x-%x-%x", st.Type, st.Fsid.Val[0], st.Fsid.Val[1]), Total: st.Blocks * uint64(st.Bsize), Free: st.Bavail * uint64(st.Bsize), Inodes: st.Files, FreeInodes: st.Ffree, Status: "ok"}
+	v := Volume{Filesystem: fmt.Sprintf("%x-%x-%x", st.Type, st.Fsid.Val[0], st.Fsid.Val[1]), Total: total, Free: free, Inodes: st.Files, FreeInodes: st.Ffree, Status: "ok"}
 	var reasons []string
 	check := func(label string, free, total uint64) {
 		if free <= total/20 {
@@ -215,11 +230,58 @@ func estimate(stats string) (size, files uint64, payload int64, err error) {
 	return size + n*4096, n + 8, int64(size), nil
 }
 
-func (s *Store) checkEstimate(stats string) (int64, error) {
-	size, files, payload, err := estimate(stats)
-	if err != nil {
-		return 0, err
+// A metadata-only change can require a local copy of the basis file
+// (rsync item code cf) without contributing any transferred bytes.
+// Keep only the summary and one bounded line, never a list of paths.
+type rsyncEstimate struct {
+	pending []byte
+	summary bytes.Buffer
+	copied  uint64
+	invalid bool
+}
+
+func (w *rsyncEstimate) Write(p []byte) (int, error) {
+	n := len(p)
+	for len(p) != 0 && !w.invalid {
+		line, rest, complete := bytes.Cut(p, []byte{'\n'})
+		if len(w.pending)+len(line) > 4096 {
+			w.invalid = true
+			break
+		}
+		w.pending = append(w.pending, line...)
+		if !complete {
+			break
+		}
+		line = w.pending
+		w.pending = w.pending[:0]
+		p = rest
+		switch {
+		case bytes.HasPrefix(line, []byte("item:cf")):
+			code, length, ok := bytes.Cut(line[len("item:"):], []byte{':'})
+			size, err := strconv.ParseUint(string(length), 10, 64)
+			if !ok || len(code) != 11 || err != nil || size > math.MaxUint64-w.copied {
+				w.invalid = true
+				break
+			}
+			w.copied += size
+		case bytes.HasPrefix(line, []byte("Number of files:")), bytes.HasPrefix(line, []byte("Total transferred file size:")):
+			if w.summary.Len()+len(line)+1 > 4096 {
+				w.invalid = true
+				break
+			}
+			w.summary.Write(line)
+			w.summary.WriteByte('\n')
+		}
 	}
+	return n, nil
+}
+
+func (s *Store) checkEstimate(stats *rsyncEstimate) (int64, error) {
+	size, files, payload, err := estimate(stats.summary.String())
+	if err != nil || stats.invalid || len(stats.pending) != 0 || stats.copied > math.MaxUint64-size {
+		return 0, ErrMeasure
+	}
+	size += stats.copied
 	s.Progress(fmt.Sprintf("预估写入 %d 字节 · 最多约 %d 个 inode", size, files))
 	return payload, s.Capacity().Check(size, files)
 }

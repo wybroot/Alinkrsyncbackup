@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -26,6 +27,47 @@ func emptyVolume(t *testing.T) string {
 	must(t, e)
 	t.Cleanup(func() { must(t, os.RemoveAll(dir)) })
 	return dir
+}
+
+func TestDeliverySpaceAfterSkippingConflicts(t *testing.T) {
+	dir := emptyVolume(t)
+	s, src := setup(t)
+	must(t, os.WriteFile(filepath.Join(src, "large"), make([]byte, 9<<20), 0600))
+	v := save(t, s, src)
+	must(t, os.Rename(src, src+"-offline"))
+	d := Destination{Root: filepath.Join(dir, "out"), Work: filepath.Join(dir, "work"), Replace: []string{"boss"}}
+	must(t, os.Mkdir(d.Root, 0700))
+	must(t, os.Mkdir(d.Work, 0700))
+	large := filepath.Join(d.Root, "large")
+	must(t, os.WriteFile(large, []byte("original"), 0600))
+	q := Delivery{Target: "local", Version: v.ID, Job: v.Job, Digest: v.Digest, Actor: "boss", Expires: time.Now().Unix() + 600, Operation: "preview"}
+	for _, policy := range []string{"replace", "rename", "skip"} {
+		q.ID, q.Policy = newID(), policy
+		report, err := s.Deliver(t.Context(), d, q, nil)
+		if policy != "skip" {
+			if err == nil || err.Error() != "目标空间或 inode 不足" {
+				t.Fatalf("%s needs space for the large file: %v", policy, err)
+			}
+			continue
+		}
+		must(t, err)
+		if report.Skipped != 1 || report.Conflicts != 1 || report.Bytes != v.Bytes || uint64(report.Bytes) <= report.Free {
+			t.Fatal(report)
+		}
+		q.Operation, q.Before = "apply", report.Before
+		report, err = s.Deliver(t.Context(), d, q, nil)
+		must(t, err)
+		if report.State != "partial" || report.Written != 1 || report.Skipped != 1 {
+			t.Fatal(report)
+		}
+	}
+	for name, want := range map[string]string{"large": "original", "keep": "keep"} {
+		got, err := os.ReadFile(filepath.Join(d.Root, name))
+		must(t, err)
+		if string(got) != want {
+			t.Errorf("%s: unexpected restored content", name)
+		}
+	}
 }
 
 func TestFullVolume(t *testing.T) {

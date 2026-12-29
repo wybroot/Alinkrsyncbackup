@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -86,7 +87,17 @@ func (i *installation) plan(entries []Entry) error {
 	if err := unix.Fstatfs(i.root, &stat); err != nil {
 		return err
 	}
-	r.Free = stat.Bavail * uint64(stat.Bsize)
+	total, free, ok := volumeBytes(stat)
+	if !ok || stat.Files > 0 && stat.Ffree > stat.Files {
+		return errors.New("无法核对目标空间或 inode")
+	}
+	r.Free = free
+	blockSize := total / stat.Blocks
+	blocks := stat.Bavail
+	inodes := uint64(2) // Staging directory and rollback journal.
+	if i.Isolated {
+		inodes++ // The payload directory becomes the published root.
+	}
 	root, err := stateAt(i.root, ".")
 	if err != nil {
 		return err
@@ -131,6 +142,9 @@ func (i *installation) plan(entries []Entry) error {
 			}
 		case unix.S_IFREG, unix.S_IFLNK:
 			if e.Mode&unix.S_IFMT == unix.S_IFREG {
+				if e.Size > math.MaxInt64-r.Bytes {
+					return errors.New("恢复文件总大小异常")
+				}
 				r.Bytes += e.Size
 			}
 			if old.Inode != 0 {
@@ -156,12 +170,26 @@ func (i *installation) plan(entries []Entry) error {
 		default:
 			return errors.New("不支持的文件类型")
 		}
-		if m.Action == "skip" {
+		// Bytes describes the whole selection. Skipped files travel over
+		// the stream but are discarded without creating a staging file.
+		switch m.Action {
+		case "skip":
 			r.Skipped++
+		case "merge":
+			// Keep the existing directory.
+		default:
+			inodes++
+			if e.Size > 0 && e.Mode&unix.S_IFMT == unix.S_IFREG {
+				required := 1 + uint64(e.Size-1)/blockSize
+				if required >= blocks { // Leave at least one block for the journal.
+					return errors.New("目标空间或 inode 不足")
+				}
+				blocks -= required
+			}
 		}
 		i.moves = append(i.moves, m)
 	}
-	if r.Bytes < 0 || uint64(r.Bytes) > r.Free || stat.Files > 0 && stat.Ffree < uint64(len(entries)+2) {
+	if blocks == 0 || stat.Files > 0 && stat.Ffree < inodes {
 		return errors.New("目标空间或 inode 不足")
 	}
 	r.Items = len(i.moves)

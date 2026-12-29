@@ -608,9 +608,11 @@ function archiveReportHTML({Run:r,Scope:s,Result:x,Progress,Reviews=[],CanReview
 
 function archiveBudgetHTML(b){
  if(!b)return "";
- return table("隔离目录容量预检",["普通文件","预计写入（含条目开销）","可用空间","所需 inode"],[
-  [esc(b.Files),size(b.Estimate),size(b.Free),esc(b.Inodes)]
- ])+'<p class="hint">'+(b.Warning?"工作卷使用率已达到 80%，请留意剩余容量。":"")+"预检不预留空间，任务启动时会再次检查。</p>";
+ // A measured volume with no free inodes cannot pass the restore preflight.
+ const freeInodes=b.FreeInodes>0?esc(b.FreeInodes):"未报告";
+ return table("隔离目录容量预检",["普通文件","预计写入（含条目开销）","可用空间","所需 inode / 可用 inode"],[
+  [esc(b.Files),size(b.Estimate),size(b.Free),esc(b.Inodes)+" / "+freeInodes]
+ ])+'<p class="hint">'+(b.Warning?"工作卷空间或 inode 使用率已达到 80%，请核对余量。":"")+"预检不预留空间，任务启动时会再次检查。</p>";
 }
 
 function archiveBasesHTML(b,before){
