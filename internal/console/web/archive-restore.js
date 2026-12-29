@@ -149,6 +149,8 @@ async function archiveCommand(op,id=""){
  if(!v||v.writing||(!opening&&!dialog.open))return;
  const destSelect=opening?null:$("#archiveDest");
  v.dest=destSelect?.value??v.dest;
+ const retrySelect=opening?null:$("#archiveRetryDest");
+ if(op==="archive-retry"||op==="archive-alt-restore")v.retryDest=retrySelect?.value;
  if(op==="archive-apply"&&(!v.plan||!confirm("确认从 "+v.plan.Pool+(v.plan.Scope?" 恢复选中的 "+v.plan.Scope.Paths.length+" 个路径到 ":" 恢复整个版本到 ")+v.plan.Destination+" 的新目录？")))return;
  if(op==="archive-review-start"&&!confirm("确认按原范围复查隔离目录？系统会重新读取已恢复文件并核对签名清单。"))return;
  if(op==="archive-review-cancel"&&!confirm("确认取消本次复查？"))return;
@@ -167,7 +169,7 @@ async function archiveCommand(op,id=""){
  const current=()=>archiveView===v&&seq===v.seq&&v.csrf===data?.me.CSRF&&(page==="versions"||page===v.entryPage);
  const valid=()=>current()&&Boolean(dialog.open)!==opening;
  $("#dialogError").textContent="";
- let html,watch=false;
+ let html,watch=false,reportStart=false;
  if(op==="archive-retry"){
   if(v.report.Run.id!==id)throw Error("请刷新恢复详情");
   const plan=await archiveRetryPreview(v.report,v.report.Run.copy,$("#archiveRetryDest").value);
@@ -177,7 +179,7 @@ async function archiveCommand(op,id=""){
   const picked=op==="archive-alt-selected";
   const retry=op==="archive-alt-restore"?v.report:null;
   if(op==="archive-alt-restore"&&(!retry?.RetryAvailable||retry.Run.copy!==id||!["failed","interrupted","stopped"].includes(retry.Run.state)))throw Error("请刷新恢复详情");
-  const dest=retry?($("#archiveRetryDest")?.value||retry.Run.destination):picked?v.files.dest:op==="archive-alt-report"?v.checked.Run.destination:$("#archiveDest")?.value;
+  const dest=retry?(retrySelect?.value??retry.Run.destination):picked?v.files.dest:op==="archive-alt-report"?v.checked.Run.destination:$("#archiveDest")?.value;
   const paths=retry?(retry.Scope===null?[]:retry.Scope?.Paths):picked?[...v.files.chosen]:[];
   if(retry&&retry.Scope!==null&&(!Array.isArray(paths)||!paths.length))throw Error("无法核对原选择范围");
   if(picked&&!paths.length)throw Error("请先选择文件或目录");
@@ -411,13 +413,17 @@ async function archiveCommand(op,id=""){
   if(v.historyFilter&&v.historyFilter!=="all")q.set("filter",v.historyFilter);
   const result=await api("archive-restores"+(q.toString()?"?"+q:""));
   if(!valid())return;
+  v.report=null;
   v.cursor=id;watch=result.Items.some(active);
   html=archiveHistoryHTML(result,id,v.historyFilter);
  }else if(op==="archive-report"){
   const report=await api("archive-restores/"+encodeURIComponent(id));
   if(!valid())return;
+  const previous=v.report?.Run;
+  reportStart=previous?.id!==id||(previous.state!==report.Run.state&&["failed","interrupted"].includes(report.Run.state));
+  v.retryDest=previous?.id===id&&report.RetryAvailable?(retrySelect?.value??v.retryDest):undefined;
   v.report=report;watch=active(report.Run)||Boolean(report.NextRetry&&active(report.NextRetry))||report.Reviews?.some(active);
-  html=archiveReportHTML(report,v.cursor);
+  html=archiveReportHTML(report,v.cursor,v.retryDest);
  }else if(op==="archive-review-export"){
   const a=document.createElement("a");
   a.href="/api/v1/restore-reviews/"+encodeURIComponent(v.review.Run.id)+"/export";
@@ -560,7 +566,7 @@ async function archiveCommand(op,id=""){
   const scroll=op==="archive-pick"?$("#archiveRestore .scroll")?.scrollTop:0;
   $("#detail").innerHTML=html;
   if(scroll)$("#archiveRestore .scroll").scrollTop=scroll;
-  if(!["archive-pick","archive-remove","archive-history","archive-report","archive-check-history","archive-check-report"].includes(op))dialog.scrollTop=0;
+  if(reportStart||!["archive-pick","archive-remove","archive-history","archive-report","archive-check-history","archive-check-report"].includes(op))dialog.scrollTop=0;
  }
  if(watch)v.timer=setTimeout(()=>{
   if(current()&&dialog.open)archiveCommand(op,id).catch(e=>{
@@ -594,11 +600,11 @@ function archiveFilesHTML(f){
   '<div class="pager">'+button("archive-first","返回副本列表")+(picked?button("archive-clear","清空选择")+button("archive-check-preview","批量读回")+(f.reference?"":button("archive-alt-selected","从同版本副本恢复",f.copy)):"")+button("archive-selection","预览所选 · "+f.chosen.size,"","primary")+"</div></section>";
 }
 
-function archiveReportHTML({Run:r,Scope:s,Result:x,Progress,Reviews=[],CanReview,RetryAvailable,Destinations:dest=[],NextRetry:next},before){
+function archiveReportHTML({Run:r,Scope:s,Result:x,Progress,Reviews=[],CanReview,RetryAvailable,Destinations:dest=[],NextRetry:next},before,selected=r.destination){
  const counts=archivePublishedCounts(r,x);
  const retryDest=RetryAvailable&&dest.length?'<label>重试隔离目标<select id="archiveRetryDest">'+
-  (dest.includes(r.destination)?"":'<option value="" disabled selected>原目标不可用，请重新选择</option>')+
-  dest.map(d=>'<option value="'+esc(d)+'"'+(d===r.destination?" selected":"")+'>'+esc(d)+"</option>").join("")+"</select></label>":"";
+  (dest.includes(selected)?"":'<option value="" disabled selected>原目标不可用，请重新选择</option>')+
+  dest.map(d=>'<option value="'+esc(d)+'"'+(d===selected?" selected":"")+'>'+esc(d)+"</option>").join("")+"</select></label>":"";
  return '<section id="archiveRestore"><h3>恢复详情 · '+esc(r.name)+"</h3><p>"+esc(r.pool)+" · "+esc(r.origin)+" → "+esc(r.destination)+" / archive-"+esc(r.id)+"</p>"+
   (r.review?button("archive-review-show","来源复查报告",r.review):"")+
   (r.retryOf?button("archive-report","查看原任务",r.retryOf):"")+
@@ -610,6 +616,7 @@ function archiveReportHTML({Run:r,Scope:s,Result:x,Progress,Reviews=[],CanReview
   (x?.Notes?.length?'<details open><summary>提示明细，最多 100 条</summary><ol>'+x.Notes.map(n=>"<li>"+esc(n)+"</li>").join("")+"</ol></details>":"")+
   (!x&&!Progress?'<p class="hint">此记录没有读回统计。</p>':"")+
   reviewHistoryHTML(r,Reviews,CanReview)+
+  (RetryAvailable&&["failed","interrupted"].includes(r.state)?'<p class="hint">重试会创建新目录，请先核对原恢复目录和存储状态。</p>':"")+
   (active(r)||next&&active(next)?'<p class="hint">任务状态每 3 秒刷新。</p>':"")+retryDest+
   '<div class="pager">'+button("archive-history","返回记录",before)+button("archive-report","刷新详情",r.id)+
   archiveStopButton(r)+

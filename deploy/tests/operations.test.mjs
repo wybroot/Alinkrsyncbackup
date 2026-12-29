@@ -1331,6 +1331,47 @@ test("retry details require a fresh destination and preserve previous reports",(
  assert.match(queued,/每 3 秒刷新/);
  assert.doesNotMatch(queued,/换池重试/);
 });
+test("archive reports expose final publication failures after an automatic refresh",async()=>{
+ const {run}=consoleUI();
+ await run(`page="versions";dialog.open=true;archiveView={seq:0};let refreshReport;
+ globalThis.setTimeout=fn=>{refreshReport=fn};
+ const phase="隔离目录已生成，但同步失败，请核对目标目录和存储状态";
+ const record={id:"r",copy:"1",destination:"alpha",state:"running",phase:"正在发布隔离目录"};
+ api=async()=>({Run:{...record},RetryAvailable:record.state==="failed",Scope:null,Destinations:["alpha","beta"]});
+ archiveCommand("archive-report","r")`);
+ await run(`dialog.scrollTop=360;record.phase=phase;record.state="failed";refreshReport()`);
+ const detail=run('$("#detail").innerHTML');
+ assert.equal(run("dialog.scrollTop"),0);
+ assert.ok(detail.includes(run("phase")));
+ assert.ok(run('archiveHistoryHTML({Items:[record]})').includes(run("phase")));
+ assert.doesNotMatch(detail,/未发布隔离目录|停止恢复|已恢复 0 项/);
+ assert.match(detail,/重试会创建新目录/);
+ await run(`record.state="interrupted";record.phase="服务中断，请核对隔离目录 <test>";dialog.scrollTop=360;archiveCommand("archive-report","r")`);
+ assert.equal(run("dialog.scrollTop"),0);
+ assert.match(run('$("#detail").innerHTML'),/服务中断，请核对隔离目录 &lt;test&gt;/);
+});
+test("refreshing a failed restore keeps the retry destination only for that run",async()=>{
+ const {run}=consoleUI();
+ const detail=()=>run('$("#detail").innerHTML');
+ await run(`page="versions";dialog.open=true;archiveView={seq:0};let destinations=["alpha","beta"];
+ api=async path=>({Run:{id:path.split("/").pop(),state:"failed",copy:"1",destination:"alpha"},RetryAvailable:true,Scope:null,Destinations:destinations});
+ archiveCommand("archive-report","r")`);
+ await run('dialog.scrollTop=200;$("#archiveRetryDest").value="beta";archiveCommand("archive-report","r")');
+ assert.match(detail(),/value="beta" selected/);
+ assert.equal(run("dialog.scrollTop"),200);
+ await run(`const loadReport=api;
+ api=async(path,method,body)=>({RetryOf:"r",Copy:"1",Destination:body.Target,Scope:null});
+ archiveCommand("archive-retry","r")`);
+ assert.match(detail(),/隔离目标 · beta/);
+ await run('api=loadReport;$("#archiveRetryDest").value=undefined;archiveCommand("archive-report","r")');
+ assert.match(detail(),/value="beta" selected/);
+ await run('destinations=["alpha"];archiveCommand("archive-report","r")');
+ assert.match(detail(),/原目标不可用，请重新选择/);
+ assert.doesNotMatch(detail(),/value="alpha" selected/);
+ await run('destinations=["alpha","beta"];archiveCommand("archive-report","other")');
+ assert.match(detail(),/value="alpha" selected/);
+ assert.doesNotMatch(detail(),/value="beta" selected/);
+});
 test("history displays retry links and filtered pagination",()=>{
  const {run}=consoleUI();
  const html=run(`archiveHistoryHTML({Items:[{state:"failed",retryOf:"<abc>"}],Next:"12"},"18","retry")`);
