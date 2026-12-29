@@ -316,7 +316,7 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 	case "POST /api/v1/jobs/sample":
 		out, err = c.samplePlan(r, s, in)
 	case "POST /api/v1/jobs/preview":
-		out, err = c.previewPlan(s, in, time.Now())
+		out, err = c.previewPlanForJob(s, in, r.URL.Query().Get("job"), time.Now())
 	case "GET /api/v1/copies/{id}":
 		out, err = c.copyDetail(s, id)
 	case "GET /api/v1/runs/{id}":

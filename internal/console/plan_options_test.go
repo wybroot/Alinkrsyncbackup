@@ -86,6 +86,43 @@ func TestPrimaryPlanOptions(t *testing.T) {
 	}
 }
 
+func TestPlanPreviewCapacity(t *testing.T) {
+	f := setupWithPrimary(t, "cold")
+	a := f.login(t, "boss", "admin", "")
+	job := a.job(t)
+	other := a.post(t, "jobs", strings.Replace(planBody, "文档备份", "默认池任务", 1))
+	must(t, f.c.writePlanOptions(job, backup.PlanOptions{Primary: "cold"}))
+	op := f.login(t, "oncall", "operator", "job:"+job)
+	root := f.c.store.Primaries["cold"].Root
+	const preview = "jobs/preview?job="
+	check := func(user *client, id, primary string, offline bool) {
+		t.Helper()
+		var result struct {
+			Primary  *string
+			Capacity backup.Capacity
+		}
+		raw := user.call(t, "POST", preview+id, planBody, 200)
+		must(t, json.Unmarshal([]byte(raw), &result))
+		pool := result.Capacity.Pool
+		if result.Primary == nil || *result.Primary != primary || strings.Contains(raw, root) {
+			t.Errorf("wrong primary or exposed path, expected %q, pool status %q", primary, pool.Status)
+		}
+		if (pool.Status == "unknown") != offline || (pool.Total == 0) != offline || result.Capacity.Control.Total == 0 {
+			t.Errorf("unexpected capacity for %q (offline=%t): %+v", primary, offline, result.Capacity)
+		}
+	}
+	must(t, os.Rename(root, root+".offline"))
+	check(op, job, "cold", true)
+	check(a, other, "", false)
+	must(t, os.Rename(root+".offline", root))
+	check(op, job, "cold", false)
+	op.call(t, "POST", preview+other, planBody, 403)
+	a.call(t, "POST", preview+token(), planBody, 403)
+	a.post(t, "hosts", `{"Name":"其他主机","Host":"db"}`)
+	a.call(t, "POST", preview+job, strings.Replace(planBody, "web", "db", 1), 403)
+	a.call(t, "POST", preview+job, strings.TrimSuffix(planBody, "}")+`,"Setup":{}}`, 403)
+}
+
 func TestPlanSettingsPriority(t *testing.T) {
 	for _, tc := range []struct{ global, job, hours, rate, wantHours int }{
 		{0, 0, 0, 0, 6}, {1024, 0, 1, 1024, 1}, {0, 2048, 7, 2048, 7}, {1024, 4096, 0, 1024, 6}, {1024, 512, 3, 512, 3},

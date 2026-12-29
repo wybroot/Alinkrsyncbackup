@@ -227,6 +227,38 @@ test("primary selection and exclusion settings escape values and preserve glob s
  assert.doesNotMatch(html,/<img>|<unsafe>/);
  assert.deepEqual(JSON.parse(run(`JSON.stringify(planValues(new Map([["Primary","cold"],["RsyncKiB","500"],["BackupHours","4"],["Exclude","*.tmp\\r\\n\\n/cache/"]])))`)),{Primary:"cold",RsyncKiB:500,BackupHours:4,Exclude:["*.tmp","/cache/"]});
 });
+test("schedule edits preview capacity for the job's own primary and distinguish an unavailable reading from a full disk",async()=>{
+ const {run}=consoleUI();
+ await run(`data.hosts=[{id:"files",name:"docs",type:"SSH"}];
+  data.jobs[0].primary="cold";
+  dialog.showModal=()=>{dialog.open=true};
+  const edit=$("#editor");
+  Object.assign(edit,{isConnected:true,querySelector:()=>({}),elements:{Cron:{value:"0 2 * * *"}}});
+  $("#preset").options=[];
+  globalThis.FormData=class extends Map{constructor(){super([["Name","docs"],["Enabled","yes"]])}};
+  let currentPool={Free:1024,Status:"warning",Message:"空间预警"},requestPath;
+  api=async path=>{
+   requestPath=path;
+   const Pool=path==="jobs/preview?job=first"?currentPool:{Free:8192};
+   return {times:[],capacity:{Pool,Control:{Message:"<control>"}},primary:"cold",repo:"local"};
+  };
+  editor(true,"first");
+  const preview=()=>edit.onsubmit({target:edit,preventDefault(){}});
+  preview()`);
+ const review=()=>run('$("#review").innerHTML');
+ assert.equal(run("requestPath"),"jobs/preview?job=first");
+ assert.match(review(),/主池 · cold/);
+ assert.match(review(),/1\.0 KiB/);
+ assert.match(review(),/主池 · 空间预警/);
+ assert.match(review(),/控制目录 · &lt;control&gt;/);
+ assert.doesNotMatch(review(),/8\.0 KiB|<control>/);
+ await run('$("#back").onclick();currentPool={Free:0,Status:"unknown",Message:"未测量"};preview()');
+ assert.match(review(),/主池剩余 未报告/);
+ assert.doesNotMatch(review(),/0 B/);
+ await run('$("#back").onclick();currentPool={Free:0,Status:"blocked"};preview()');
+ assert.match(review(),/主池剩余 0 B/);
+});
+
 test("wizard back, re-preview, confirm and copy schedule",async()=>{
  const {run}=consoleUI();
  await run(`(async()=>{
@@ -242,7 +274,7 @@ test("wizard back, re-preview, confirm and copy schedule",async()=>{
   globalThis.calls=[];
   api=async(path,method,payload)=>{
    calls.push({path,payload});
-   return {times:["main"],copyTimes:["copy"],capacity:{Control:{},Pool:{Free:1024}},repo:"local"};
+   return {times:["main"],copyTimes:["copy"],capacity:{Control:{},Pool:{Free:0,Status:"unknown",Message:"未测量"}},repo:"local"};
   };
   refresh=async()=>{};toast=()=>{};
   jobWizard();
@@ -254,6 +286,8 @@ test("wizard back, re-preview, confirm and copy schedule",async()=>{
  assert.match(run('reviewText'),/&lt;vault&gt;/);
  assert.match(run('reviewText'),/&lt;docs&gt;/);
  assert.match(run('reviewText'),/copy/);
+ assert.match(run('reviewText'),/主池剩余 未报告/);
+ assert.match(run('reviewText'),/主池 · 未测量/);
  assert.equal(run('calls.map(x=>x.path).join(",")'),"jobs/preview,jobs/preview,jobs");
  assert.equal(run("calls[0].payload.Setup.CopyCron"),"0 5 * * *");
  assert.equal(run("calls[2].payload.Setup.CopyCron"),"0 6 * * *");

@@ -152,8 +152,7 @@ function wizardReview(body,info,host,target){
  const routes=body.Setup.Routes,policy=body.Policy;
  return `<section class="review"><h2>${esc(body.Name)}</h2>
  <p>${esc(host.name)} · ${esc(host.type)}<small>上次检查 · ${esc(info.probe||"未检查")} ${when(info.checked)}</small></p>
- ${planInfo(body.Setup.Options)}<p>主池剩余 ${size(info.capacity.Pool.Free)}<small>${esc(info.repo)}</small></p>
- ${[info.capacity.Pool,info.capacity.Control].map(v=>v.Message?'<p class="alert">'+esc(v.Message)+'</p>':"").join("")}
+ ${planInfo(body.Setup.Options)}${planCapacityHTML(info)}
  <h3>${body.Enabled?"自动执行":"计划停用，启用后预计执行"} · ${esc(body.Zone)}</h3>
  <small>${esc(body.Cron)}</small>${times(info.times)}
  <p>${policy?.Enabled?"开启自动清理":"自动清理停用，保留全部版本"}

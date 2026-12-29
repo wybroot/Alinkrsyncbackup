@@ -88,10 +88,33 @@ func (c *Console) versions(s session, q url.Values) ([]record, string, error) {
 }
 
 func (c *Console) previewPlan(s session, in action, at time.Time) (any, error) {
+	return c.previewPlanForJob(s, in, "", at)
+}
+
+func (c *Console) previewPlanForJob(s session, in action, job string, at time.Time) (any, error) {
 	if !s.canRun() || in.Host == "" {
 		return nil, problem("无权预览此来源")
 	}
-	if !s.allowed(in.Host) {
+	primary := ""
+	if job != "" {
+		// Schedule edits don't carry storage options. Use the saved pool
+		// only after checking both the job grant and its actual source.
+		if in.Setup != nil || in.Options != nil || !s.allowsJob(in.Host, job) {
+			return nil, problem("无权操作或任务来源已变化")
+		}
+		rows, err := c.db.Query("SELECT 1 FROM plans WHERE id=? AND host=?", job, in.Host)
+		if err != nil {
+			return nil, err
+		}
+		if len(rows) != 1 {
+			return nil, problem("无权操作或任务来源已变化")
+		}
+		opts, err := c.planOptions(job)
+		if err != nil {
+			return nil, err
+		}
+		primary = opts.Primary
+	} else if !s.allowed(in.Host) {
 		host, err := c.scopeHost(s)
 		if err != nil {
 			return nil, err
@@ -116,7 +139,6 @@ func (c *Console) previewPlan(s session, in action, at time.Time) (any, error) {
 		return nil, err
 	}
 	var copyTimes []string
-	primary := ""
 	if in.Setup != nil {
 		if in.Setup.Options != nil {
 			primary = in.Setup.Options.Primary
@@ -126,7 +148,7 @@ func (c *Console) previewPlan(s session, in action, at time.Time) (any, error) {
 			return nil, err
 		}
 	}
-	return map[string]any{"times": times, "copyTimes": copyTimes, "probe": rows[0][1], "checked": rows[0][2], "capacity": c.store.PrimaryCapacity(primary), "repo": c.store.Repo}, nil
+	return map[string]any{"times": times, "copyTimes": copyTimes, "probe": rows[0][1], "checked": rows[0][2], "primary": primary, "capacity": c.store.PrimaryCapacity(primary), "repo": c.store.Repo}, nil
 }
 
 func planTimes(cron, zone string, at time.Time) ([]string, error) {

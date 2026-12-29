@@ -38,6 +38,11 @@ function primaryTable(d){
   return [id==="default"?"默认主池":esc(id),"本地文件系统",flag("identity"),flag("written"),flag("readback"),flag("hardlink"),flag("cleaned"),p?esc(p.message)+"<small>"+when(p.checked)+"</small>":"未检测",button("primary-probe","检测主池",id)];
  }))+'<p class="hint">检测在工作目录试写 4 KiB，读回后创建硬链接并清理。结果仅代表检测当时的状态。</p>';
 }
+function planCapacityHTML({capacity:{Pool,Control},repo}){
+ const free=Pool.Status==="unknown"?"未报告":size(Pool.Free);
+ return '<p>主池剩余 '+free+'<small>'+esc(repo)+'</small></p>'+
+  [["主池",Pool],["控制目录",Control]].map(([name,v])=>v.Message?'<p class="alert">'+name+' · '+esc(v.Message)+'</p>':"").join("");
+}
 function capacityTable(capacity,additional){
  if(!capacity)return "";
  const gauge=(free,total,format)=>{
@@ -679,15 +684,15 @@ function editor(job,id){
   btn.disabled=true;back.disabled=true;
   try{
    if(job&&!confirmed){
-    const info=await api("jobs/preview","POST",payload);
+    const info=await api("jobs/preview"+(item?"?job="+encodeURIComponent(item.id):""),"POST",payload);
     if(!form.isConnected||!dialog.open)return;
     const host=choices.find(h=>h.id===payload.Host);
     review.innerHTML=`<section class="review"><h2>${esc(payload.Name)}</h2><p>${esc(host.name)} · ${esc(host.type)}</p>
      <p>来源上次检查 · ${esc(info.probe||"未检查")} ${when(info.checked)}</p>
-     <p>主池剩余 ${size(info.capacity.Pool.Free)}<small>${esc(info.repo)}</small></p>
+     <p>主池 · ${esc(info.primary||"默认主池")}</p>
+     ${planCapacityHTML(info)}
      <h3>启用后预计执行时间 · ${esc(payload.Zone)}</h3>
      <ol>${info.times.map(t=>"<li>"+esc(t)+"</li>").join("")}</ol>
-     ${[info.capacity.Pool,info.capacity.Control].map(v=>v.Message?'<p class="alert">'+esc(v.Message)+'</p>':"").join("")}
      <p>${payload.Enabled?"保存后按计划运行":"保存后计划停用，可手动执行"}</p></section>`;
     confirmed=payload;settings.hidden=true;review.hidden=back.hidden=false;
     btn.textContent="确认保存";$("#dialogError").textContent="";return;
