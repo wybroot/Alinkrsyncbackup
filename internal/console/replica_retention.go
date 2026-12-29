@@ -20,6 +20,7 @@ type replicaPoint struct {
 	Due                                      int64
 	Origin, State, DataTime, Reason          string
 	Bytes, Published, Checked, LockedThrough int64
+	ProtectedUntil                           int64 `json:",omitempty"`
 	Candidate, ReadbackWarning               bool
 	Keeper                                   string `json:",omitempty"`
 }
@@ -91,8 +92,9 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 	copies, err := c.db.Query(`SELECT c.origin,c.state,c.data_time,c.bytes,c.checked,coalesce(g.published,c.checked),coalesce(g.locked_through,0),
  coalesce(k.locked,0),coalesce(k.requested,0),coalesce(b.status,''),
  EXISTS(SELECT 1 FROM deliveries WHERE origin=c.origin AND state IN ('running','previewing','downloading'))
- OR `+replicaInUse+`,x.state,x.ticket,x.detail,coalesce(x.due,0),EXISTS(SELECT 1 FROM readback_warnings WHERE copy=c.id)
- FROM copies c LEFT JOIN replica_cleanup x ON x.copy=c.id LEFT JOIN replica_copy_facts g ON g.copy=c.id LEFT JOIN protection k ON k.id=c.origin
+ OR `+replicaInUse+`,x.state,x.ticket,x.detail,coalesce(x.due,0),EXISTS(SELECT 1 FROM readback_warnings WHERE copy=c.id),coalesce(l.protected_until,0)
+ FROM copies c LEFT JOIN replica_cleanup x ON x.copy=c.id LEFT JOIN replica_copy_facts g ON g.copy=c.id
+ LEFT JOIN replica_lock_checks l ON l.copy=c.id AND l.checked=c.checked LEFT JOIN protection k ON k.id=c.origin
  LEFT JOIN snapshots b ON b.id=c.origin WHERE c.replica=? AND c.state<>'expired' ORDER BY `+dataTimeKey("c.data_time")+` DESC,c.id DESC`, id)
 	if err != nil {
 		return nil, err
@@ -124,6 +126,9 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 			if *n, err = strconv.ParseInt(v[i+3], 10, 64); err != nil {
 				return nil, err
 			}
+		}
+		if d.ProtectedUntil, err = strconv.ParseInt(v[16], 10, 64); err != nil {
+			return nil, err
 		}
 		if d.Checked > 0 {
 			view.Used += d.Bytes
@@ -164,10 +169,16 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 		if v[7] == "1" || v[8] == "1" || v[9] == "suspect" {
 			reasons = append(reasons, "主池保护或待核验")
 		}
-		if d.LockedThrough > at {
+		switch {
+		case view.Mode != "" && (d.ProtectedUntil <= 0 || d.ProtectedUntil > d.LockedThrough):
+			d.ProtectedUntil = 0
+			reasons = append(reasons, "整份副本的对象锁期限未知，请复核")
+		case d.LockedThrough > at && (!verified || d.ReadbackWarning):
+			reasons = append(reasons, "上次核验记录的对象锁期限尚未结束，当前保护待复核")
+		case d.ProtectedUntil > at:
 			reasons = append(reasons, "对象锁保护期内")
-		} else if view.Mode != "" && d.LockedThrough <= 0 {
-			reasons = append(reasons, "对象锁期限未知")
+		case d.LockedThrough > at:
+			reasons = append(reasons, "部分对象锁期限尚未结束")
 		}
 		when := times[pos]
 		// A tie is not evidence of a newer recovery point. Never count a

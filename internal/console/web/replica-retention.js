@@ -10,15 +10,21 @@ function targetSpace(t){
  const ratio=Number(t.free)/Number(t.total);
  return size(t.free)+" / "+size(t.total)+(t.selectable==="true"&&ratio<=0.1?'<small class="bad">剩余空间不超过 10%</small>':"");
 }
+function replicaLockDates(d,mode){
+ if(!mode&&!d.LockedThrough)return "—";
+ const whole=d.ProtectedUntil?when(d.ProtectedUntil):"未知，请复核";
+ const latest=d.LockedThrough&&d.LockedThrough!==d.ProtectedUntil?"<small>最晚记录 "+when(d.LockedThrough)+"</small>":"";
+ return "整份 "+whole+latest;
+}
 function replicaForecast(v){
  const limit=v.Policy.WarnMiB*1048576;
  return `<p>已核验 ${size(v.Used)} · 待首次核验 ${size(v.Pending)}</p>
  ${limit&&v.Used>=limit?'<p class="alert">已达到逻辑容量预警值</p>':""}
  <p class="review">超出保留范围 · ${v.Candidates} 份 · ${size(v.CandidateBytes)}</p>
- <p class="hint">此处只预览，不会删除副本。逻辑大小不含存储开销或失败残留。对象锁日期来自上次核验，实际保护期可能已延长。</p>`+
+ <p class="hint">此处只预览，不会删除副本。逻辑大小不含存储开销或失败残留。${v.Mode?"整份期限取上次成功核验时所有分卷、索引和提交记录中最早的到期时间。最晚记录只用于清理保护。":""}</p>`+
  table("副本保留明细",["数据时间 / 版本","逻辑大小","上次核验","对象锁截止","判定依据"],v.Versions.map(d=>[
  when(d.DataTime)+"<small>"+esc(d.Origin)+"</small>",size(d.Bytes),when(d.Checked),
- d.LockedThrough?when(d.LockedThrough):v.Mode?"未知":"—",
+ replicaLockDates(d,v.Mode),
  (d.Candidate?"候选":"保留")+"<small>"+esc(d.Reason)+"</small>"
  ]),"还没有副本记录");
 }

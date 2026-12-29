@@ -556,17 +556,17 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 	defer cancel()
 	var progressErr error
 	var meter backup.StageProgress
-	var phase string
-	var lockedThrough int64
+	var lockPhase string
+	var protectedUntil, lockedThrough int64
 	progress := func(p backup.CopyProgress) {
-		if p.LockedThrough > lockedThrough {
-			lockedThrough = p.LockedThrough
+		if p.ProtectedUntil > 0 {
+			protectedUntil, lockedThrough = p.ProtectedUntil, p.LockedThrough
+			lockPhase = p.Phase
 		}
 		line := meter.Update(p, time.Now())
 		if line == "" {
 			return
 		}
-		phase = p.Phase
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if progressErr == nil {
@@ -628,8 +628,12 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 		} else if row[8] != "0" {
 			msg = "副本复核通过"
 		}
-		if err == nil && t.ObjectLockMode != "" && strings.HasPrefix(phase, "Object Lock ") {
-			msg += " · " + phase
+		if err == nil && t.ObjectLockMode != "" {
+			if protectedUntil <= now() || lockedThrough < protectedUntil {
+				err = backup.ErrObjectLock
+			} else {
+				msg += " · " + lockPhase
+			}
 		}
 		if err != nil {
 			state, msg, checked = "failed", copyError(err), row[8]
@@ -662,6 +666,14 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 			if e := c.db.Exec(`INSERT INTO replica_copy_facts(copy,published,locked_through) VALUES(?,?,?)
  ON CONFLICT(copy) DO UPDATE SET locked_through=max(locked_through,excluded.locked_through)`, id, checked, stamp(lockedThrough)); e != nil {
 				return e
+			}
+			// Keep the latest full-copy observation separate from the historical
+			// maximum. A legacy maximum alone cannot prove whole-copy protection.
+			if protectedUntil > 0 {
+				if e := c.db.Exec(`INSERT INTO replica_lock_checks(copy,checked,protected_until) VALUES(?,?,?)
+ ON CONFLICT(copy) DO UPDATE SET checked=excluded.checked,protected_until=excluded.protected_until`, id, checked, stamp(protectedUntil)); e != nil {
+					return e
+				}
 			}
 			if e := c.replicaBudget(row[9]); e != nil {
 				return e

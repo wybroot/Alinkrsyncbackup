@@ -122,6 +122,7 @@ func openDB(state string) (*catalog.DB, error) {
  PRIMARY KEY(copy,attempt))`,
 			"CREATE TABLE IF NOT EXISTS replica_copy_facts(copy INTEGER PRIMARY KEY REFERENCES copies(id) ON DELETE CASCADE,published INTEGER NOT NULL,locked_through INTEGER NOT NULL)",
 			"INSERT OR IGNORE INTO replica_copy_facts SELECT id,checked,0 FROM copies WHERE checked>0",
+			"CREATE TABLE IF NOT EXISTS replica_lock_checks(copy INTEGER PRIMARY KEY REFERENCES replica_copy_facts(copy) ON DELETE CASCADE,checked INTEGER NOT NULL,protected_until INTEGER NOT NULL CHECK(protected_until>0))",
 			"CREATE TABLE IF NOT EXISTS policy_templates(id TEXT PRIMARY KEY,name TEXT UNIQUE NOT NULL,revision TEXT NOT NULL,body TEXT NOT NULL,actor TEXT NOT NULL,updated INTEGER NOT NULL)",
 			"CREATE TABLE IF NOT EXISTS web_connections(id TEXT PRIMARY KEY,body TEXT NOT NULL,fingerprint TEXT NOT NULL)",
 			"CREATE TABLE IF NOT EXISTS web_pools(name TEXT PRIMARY KEY, pool TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, label TEXT NOT NULL, ready INTEGER DEFAULT 0)",

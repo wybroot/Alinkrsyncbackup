@@ -44,7 +44,8 @@ func (r receipt) part(n int, tag string) string {
 }
 
 type CopyProgress struct {
-	LockedThrough  int64
+	ProtectedUntil int64 // Earliest observed expiry across the complete archive.
+	LockedThrough  int64 // Latest observed object expiry, used for cleanup.
 	Phase          string
 	Done, Total    int64
 	VerifiedBytes  int64 `json:",omitempty"`

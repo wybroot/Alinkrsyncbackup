@@ -95,16 +95,21 @@ func (p *lockProof) verify(t Target, idx *archiveIndex, committed bool, progress
 	if lock == nil || lock.Mode != t.ObjectLockMode || lock.Days != t.ObjectLockDays || lock.Until <= 0 || p.count != expected {
 		return ErrObjectLock
 	}
-	if lock.Until <= time.Now().Unix() {
-		return errors.New("S3 Object Lock 已到期，请单独核对副本可恢复性")
-	}
+	// The signed deadline is a lower bound. The store may have extended
+	// retention on every object since publication.
 	if p.minimum < lock.Until {
 		return ErrObjectLock
+	}
+	if p.minimum <= time.Now().Unix() {
+		return errors.New("S3 Object Lock 已到期，请单独核对副本可恢复性")
 	}
 	if committed && progress != nil {
 		// Cleanup must respect the last object to expire, even if the service
 		// retained some objects beyond the original requested date.
-		progress(CopyProgress{Phase: "Object Lock 已核验至 " + time.Unix(lock.Until, 0).UTC().Format(time.RFC3339), LockedThrough: p.maximum})
+		progress(CopyProgress{
+			Phase:          "Object Lock 已核验至 " + time.Unix(p.minimum, 0).UTC().Format(time.RFC3339),
+			ProtectedUntil: p.minimum, LockedThrough: p.maximum,
+		})
 	}
 	return nil
 }

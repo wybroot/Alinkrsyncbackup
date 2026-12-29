@@ -832,6 +832,18 @@ test("replica budgets, free space freshness and non-destructive forecast",()=>{
  assert.match(preview,/&lt;x&gt;/);
 });
 
+test("replica lock dates distinguish complete protection from the cleanup bound",()=>{
+ const {run}=consoleUI();
+ const early=run("when(1800000000)"),late=run("when(1800086400)");
+ const dates=run('replicaLockDates({ProtectedUntil:1800000000,LockedThrough:1800086400},"COMPLIANCE")');
+ assert.ok(dates.includes("整份 "+early));
+ assert.ok(dates.includes("最晚记录 "+late));
+ const old=run('replicaLockDates({LockedThrough:1800086400},"COMPLIANCE")');
+ assert.ok(old.includes("未知，请复核")&&old.includes("最晚记录 "+late));
+ assert.equal(run('replicaLockDates({ProtectedUntil:1800000000,LockedThrough:1800000000},"GOVERNANCE")'),"整份 "+early);
+ assert.equal(run('replicaLockDates({},"")'),"—");
+});
+
 test("cleanup works on saved local policies with explicit per-version withdrawal",()=>{
  const {run}=consoleUI();
  run('const cleanupView={Driver:"local",Versions:[{Origin:"<id>",Keeper:"<new>",Candidate:true,Detail:"<script>",Reason:"older",Bytes:1}]}');

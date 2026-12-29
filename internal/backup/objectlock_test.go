@@ -108,3 +108,62 @@ func TestObjectLockArchive(t *testing.T) {
 		}
 	}
 }
+
+func TestObjectLockObservedRange(t *testing.T) {
+	target := Target{ObjectLockMode: "COMPLIANCE", ObjectLockDays: 1}
+	required := time.Now().Unix() + 86400
+	idx := &archiveIndex{
+		Parts: []archivePart{{}, {}},
+		Lock:  &objectRetention{Mode: target.ObjectLockMode, Days: target.ObjectLockDays, Until: required},
+	}
+	var p lockProof
+	var updates []CopyProgress
+	progress := func(update CopyProgress) { updates = append(updates, update) }
+	for _, end := range []int64{required + 3600, required + 7200, required + 86400} {
+		p.observe(end)
+	}
+	must(t, p.verify(target, idx, false, progress))
+	if len(updates) != 0 {
+		t.Fatal("reported protection before reading the receipt")
+	}
+	p.observe(required + 1800)
+	must(t, p.verify(target, idx, true, progress))
+	if len(updates) != 1 || updates[0].ProtectedUntil != required+1800 || updates[0].LockedThrough != required+86400 ||
+		!strings.Contains(updates[0].Phase, time.Unix(required+1800, 0).UTC().Format(time.RFC3339)) {
+		t.Fatal(updates)
+	}
+}
+
+func TestObjectLockExtendedAfterOriginalDeadline(t *testing.T) {
+	target := Target{ObjectLockMode: "COMPLIANCE", ObjectLockDays: 1}
+	now := time.Now().Unix()
+	idx := &archiveIndex{Lock: &objectRetention{Mode: target.ObjectLockMode, Days: 1, Until: now - 3600}}
+	for _, tc := range []struct {
+		name     string
+		earliest int64
+		ok       bool
+	}{
+		{"all extended", now + 3600, true},
+		{"one expired", now - 30, false},
+		{"missing lock proof", 0, false},
+		{"shorter than signed", now - 7200, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var p lockProof
+			p.observe(now + 86400)
+			p.observe(tc.earliest)
+			var got CopyProgress
+			err := p.verify(target, idx, true, func(report CopyProgress) { got = report })
+			if !tc.ok {
+				if err == nil || got != (CopyProgress{}) {
+					t.Fatal(err, got)
+				}
+				return
+			}
+			must(t, err)
+			if got.ProtectedUntil != tc.earliest || got.LockedThrough != now+86400 {
+				t.Fatal(got)
+			}
+		})
+	}
+}

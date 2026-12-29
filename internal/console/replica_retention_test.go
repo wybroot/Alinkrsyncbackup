@@ -98,6 +98,31 @@ func TestReplicaRetention(t *testing.T) {
 	if v = query(&p); v.Candidates != 0 || !strings.Contains(v.Versions[1].Reason, "期限未知") {
 		t.Fatal(v)
 	}
+	// The historical maximum of a legacy copy is not a guarantee for all objects.
+	latest := time.Now().Unix() + 7200
+	must(t, c.db.Exec("UPDATE replica_copy_facts SET locked_through=?", stamp(latest)))
+	if v = query(&p); v.Candidates != 0 || v.Versions[1].ProtectedUntil != 0 || v.Versions[1].LockedThrough != latest || !strings.Contains(v.Versions[1].Reason, "期限未知") {
+		t.Fatal(v)
+	}
+	must(t, c.db.Exec("INSERT INTO replica_lock_checks SELECT id,checked,? FROM copies", stamp(latest-3600)))
+	apply(v, 403)
+	if v = query(&p); v.Candidates != 0 || v.Versions[1].ProtectedUntil != latest-3600 || !strings.Contains(v.Versions[1].Reason, "对象锁保护期内") {
+		t.Fatal(v)
+	}
+	must(t, c.db.Exec("UPDATE copies SET state='failed' WHERE origin=?", first))
+	if v = query(&p); v.Candidates != 0 || v.Versions[1].ProtectedUntil != latest-3600 || !strings.Contains(v.Versions[1].Reason, "当前保护待复核") || strings.Contains(v.Versions[1].Reason, "对象锁保护期内") {
+		t.Fatal(v)
+	}
+	must(t, c.db.Exec("UPDATE copies SET state='succeeded' WHERE origin=?", first))
+	must(t, c.db.Exec("UPDATE replica_lock_checks SET protected_until=unixepoch()-1"))
+	if v = query(&p); v.Candidates != 0 || !strings.Contains(v.Versions[1].Reason, "部分对象") || strings.Contains(v.Versions[1].Reason, "对象锁保护期内") {
+		t.Fatal(v)
+	}
+	// A verification on a downgraded application may have replaced checked.
+	must(t, c.db.Exec("UPDATE replica_lock_checks SET checked=checked-1"))
+	if v = query(&p); v.Candidates != 0 || v.Versions[1].ProtectedUntil != 0 || !strings.Contains(v.Versions[1].Reason, "期限未知") {
+		t.Fatal(v)
+	}
 	_, e := target.ReadArchive(t.Context(), filepath.Join(f.state, "config.json"), first, filepath.Join(t.TempDir(), "restored"), false)
 	must(t, e)
 }
