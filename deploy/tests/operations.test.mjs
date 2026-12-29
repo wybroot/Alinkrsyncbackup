@@ -1426,6 +1426,60 @@ test("review paging keeps global indices and flags truncated legacy reports",()=
  assert.match(html,/下一页/);
  assert.doesNotMatch(html,/<file>|<other>|<tag>/);
 });
+test("review pagination and manual selection preserve the batch size for this report only",async()=>{
+ const {run}=consoleUI();
+ await run(`page="versions";dialog.open=true;archiveView={seq:0};
+  const report={Run:{id:"r",state:"partial"},Coverage:{Pending:1200,Total:1200},Next:"100",
+   Result:{Differences:1200,Counts:{content:1200},Issues:[{Index:5,Path:"a",Kinds:["content","mode"],Recoverable:true}]}};
+  api=async()=>report;
+  archiveCommand("archive-review-show","r")`);
+ const detail=()=>run('$("#detail").innerHTML');
+ assert.match(detail(),/内容变化、权限变化/);
+ await run('$("#reviewQuery").value="";$("#reviewLimit").value="7";archiveCommand("archive-review-page-add")');
+ assert.match(detail(),/id="reviewLimit" value="7"/);
+ await run('archiveCommand("archive-review-next","100")');
+ assert.match(detail(),/第 2 页/);
+ assert.match(detail(),/id="reviewLimit" value="7"/);
+ assert.equal(run('archiveView.reviewPage.chosen.get(5)'),"a");
+ await run('api=async()=>({...report,Run:{id:"other",state:"partial"}});archiveCommand("archive-review-show","other")');
+ assert.match(detail(),/id="reviewLimit" value="1000"/);
+ assert.equal(run('archiveView.reviewPage.chosen.size'),0);
+});
+
+test("pending batch preview checks the latest size and filter without replacing manual picks",async()=>{
+ const {run}=consoleUI();
+ run(`page="versions";dialog.open=true;
+  $("#reviewQuery").value="";$("#reviewLimit").value="7";
+  const chosen=new Map([[5,"a"]]);
+  archiveView={seq:0,review:{Run:{id:"r",copy:"c",origin:"v",destination:"safe"}},reviewPage:{chosen,query:"",filter:"all"}};
+  confirm=()=>true;
+  api=async(path,method,body)=>({Review:"r",Copy:"c",Origin:"v",Destination:"safe",Batch:{Limit:body.Limit,Pending:1},Scope:{Paths:["b"],Files:1}});
+  const batch=()=>archiveCommand("archive-review-batch","r");`);
+ await assert.rejects(run('const first=batch();$("#reviewLimit").value="1";first'),/每批文件数发生变化/);
+ await assert.rejects(run('const second=batch();$("#reviewQuery").value="new";second'),/请先搜索路径/);
+ assert.equal(run("archiveView.plan"),undefined);
+ await run('$("#reviewQuery").value="";batch()');
+ assert.equal(run("archiveView.plan.Batch.Limit"),1);
+ assert.equal(run("archiveView.plan.Scope.Paths[0]"),"b");
+ assert.equal(run("chosen.get(5)"),"a");
+});
+
+test("manual repair preview refuses a response for files unchecked while waiting",async()=>{
+ const {run}=consoleUI();
+ run(`page="versions";dialog.open=true;
+  const chosen=new Map([[5,"a"]]);
+  archiveView={seq:0,review:{Run:{id:"r",copy:"c",origin:"v",destination:"safe"}},reviewPage:{chosen}};
+  const plan={Review:"r",Copy:"c",Origin:"v",Destination:"safe",Scope:{Paths:["a"],Files:1,Entries:1,Bytes:1}};
+  let release;
+  api=()=>new Promise(resolve=>release=resolve);
+  const pending=archiveCommand("archive-review-repair","r");
+  toggleReviewFile(chosen,{Index:5,Path:"a",Recoverable:true},false)`);
+ await assert.rejects(run("release(plan);pending"),/已选文件发生变化/);
+ assert.equal(run("archiveView.plan"),undefined);
+ await run('chosen.set(5,"a");api=async()=>plan;archiveCommand("archive-review-repair","r")');
+ assert.match(run('$("#detail").innerHTML'),/确认按路径恢复/);
+});
+
 test("review selection enforces the 1000-file limit across pages",()=>{
  const {run}=consoleUI();
  run(`globalThis.picks=new Map();for(let i=0;i<1000;i++) toggleReviewFile(picks,{Index:i,Path:String(i),Recoverable:true},true)`);

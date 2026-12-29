@@ -149,6 +149,8 @@ async function archiveCommand(op,id=""){
  if(!v||v.writing||(!opening&&!dialog.open))return;
  const destSelect=opening?null:$("#archiveDest");
  v.dest=destSelect?.value??v.dest;
+ const reviewLimit=opening?null:$("#reviewLimit");
+ if(v.reviewPage&&reviewLimit)v.reviewPage.limit=reviewLimit.value;
  const retrySelect=opening?null:$("#archiveRetryDest");
  if(op==="archive-retry"||op==="archive-alt-restore")v.retryDest=retrySelect?.value;
  if(op==="archive-apply"&&(!v.plan||!confirm("确认从 "+v.plan.Pool+(v.plan.Scope?" 恢复选中的 "+v.plan.Scope.Paths.length+" 个路径到 ":" 恢复整个版本到 ")+v.plan.Destination+" 的新目录？")))return;
@@ -364,6 +366,7 @@ async function archiveCommand(op,id=""){
   if(page.pages.at(-1))params.set("from",page.pages.at(-1));
   const report=await api("restore-reviews/"+encodeURIComponent(key)+(params.size?"?"+params:""));
   if(!valid())return;
+  if(v.review?.Run.id===key&&reviewLimit)page.limit=reviewLimit.value;
   v.review=report;v.reviewPage=page;watch=active(report.Run);
   html=reviewHTML(report,page);
  }else if(["archive-review-page-add","archive-review-page-remove","archive-review-add-all"].includes(op)){
@@ -374,6 +377,8 @@ async function archiveCommand(op,id=""){
    const params=new URLSearchParams({kind:page.filter,q:page.query});
    const files=await api("restore-reviews/"+encodeURIComponent(v.review.Run.id)+"/selection?"+params);
    if(!valid())return;
+   if($("#reviewQuery").value!==page.query)throw Error("请先点击搜索路径，确认筛选结果");
+   if(reviewLimit)page.limit=reviewLimit.value;
    if(!files.length)throw Error("当前筛选范围内没有可恢复的普通文件");
    page.chosen=addReviewFiles(page.chosen,files);
   }else if(op==="archive-review-page-add")page.chosen=addReviewFiles(page.chosen,items);
@@ -386,22 +391,25 @@ async function archiveCommand(op,id=""){
  }else if(op==="archive-review-batch"){
   const page=v.reviewPage;
   if($("#reviewQuery").value!==page.query)throw Error("请先搜索路径，确认筛选范围");
-  const limit=Number($("#reviewLimit").value);
+  const limit=Number(reviewLimit.value);
   if(!Number.isInteger(limit)||limit<1||limit>1000)throw Error("每批文件数应为 1 至 1000 的整数");
   if(page.chosen.size&&!confirm("下一批会按当前筛选自动选择待恢复文件，保留手动勾选供稍后使用。继续预览？"))return;
   const plan=await api("restore-reviews/"+encodeURIComponent(id)+"/next-preview","POST",{Limit:limit,Filter:page.filter,Query:page.query});
   if(!valid())return;
+  if($("#reviewQuery").value!==page.query)throw Error("请先搜索路径，确认筛选范围");
+  if(Number(reviewLimit.value)!==limit)throw Error("每批文件数发生变化，请重新预览");
   if(!plan.Batch||plan.Batch.Limit!==limit||plan.Review!==id||plan.Copy!==v.review.Run.copy||plan.Origin!==v.review.Run.origin||plan.Destination!==v.review.Run.destination||
     !plan.Scope?.Paths.length||plan.Scope.Files!==plan.Scope.Paths.length||plan.Scope.Files>limit)throw Error("复查范围已变化，请刷新进度");
   page.limit=limit;
   v.plan=plan;html=archivePreviewHTML(plan);
  }else if(op==="archive-review-repair"){
-  const issues=[...v.reviewPage.chosen.keys()];
-  const expected=[...v.reviewPage.chosen.values()];
+  const chosen=v.reviewPage.chosen;
+  const issues=[...chosen.keys()];
+  const expected=[...chosen.values()];
   if(!issues.length)throw Error("请选择需要恢复的差异文件");
   const plan=await api("restore-reviews/"+encodeURIComponent(id)+"/repair-preview","POST",{Issues:issues});
   if(!valid())return;
-
+  if(chosen.size!==issues.length||issues.some((index,i)=>chosen.get(index)!==expected[i]))throw Error("已选文件发生变化，请重新预览");
   if(!plan.Scope||plan.Review!==id||plan.Copy!==v.review.Run.copy||plan.Origin!==v.review.Run.origin||plan.Destination!==v.review.Run.destination||JSON.stringify(plan.Scope.Paths)!==JSON.stringify(expected))throw Error("复查范围已变化，请重新核对");
   v.plan=plan;html=archivePreviewHTML(plan);
  }else if(op==="archive-filter"){
