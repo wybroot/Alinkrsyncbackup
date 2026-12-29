@@ -316,6 +316,7 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 		}
 		defer unix.Close(dest)
 	}
+	staged := 0
 	for n, m := range i.moves {
 		if err = ctx.Err(); err != nil {
 			return err
@@ -324,10 +325,12 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 		case "skip", "merge":
 			continue
 		}
-		if _, err = installOne(ctx, dest, fd, n, m, install); err != nil {
-			return fmt.Errorf("写入 %q 失败，已写 %d 项: %w", m.Name, i.result.Written, err)
+		if err = i.applyMove(ctx, dest, fd, n, m); err != nil {
+			return err
 		}
-		i.result.Written++
+		if i.Isolated {
+			staged++
+		}
 	}
 	for n := len(i.moves) - 1; n >= 0; n-- {
 		m := i.moves[n]
@@ -358,8 +361,9 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 		if err = unix.Renameat2(fd, "payload", i.root, i.ID, unix.RENAME_NOREPLACE); err != nil {
 			return err
 		}
+		i.result.Written = staged
 		if err = errors.Join(unix.Fsync(i.root), stage.Sync()); err != nil {
-			return err
+			return fmt.Errorf("隔离目录已发布，但目录同步失败，请核对恢复结果: %w", err)
 		}
 	}
 	i.result.State = "succeeded"
@@ -368,6 +372,23 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 	}
 	return nil
 }
+
+// A live rename or mkdir is visible even when the following sync fails.
+// Isolated entries are only visible after publishing the whole payload.
+func (i *installation) applyMove(ctx context.Context, dest, stage, n int, m move) error {
+	written, err := installOne(ctx, dest, stage, n, m, install)
+	if written && !i.Isolated {
+		i.result.Written++
+		if err != nil {
+			return fmt.Errorf("已写入 %q，但目录同步失败，已写 %d 项: %w", m.Name, i.result.Written, err)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("写入 %q 失败，已写 %d 项: %w", m.Name, i.result.Written, err)
+	}
+	return nil
+}
+
 func (i *installation) warn(name string, err error) {
 	r := i.result
 	r.Skipped++
@@ -451,6 +472,13 @@ func installOne(ctx context.Context, root, stage, n int, m move, mode installMod
 		return false, err
 	}
 	if mode != install && current == after && saved == before {
+		if mode == undoInstall {
+			// The previous exchange may have completed without a successful
+			// directory sync. Retry durability without exchanging again.
+			if err := errors.Join(unix.Fsync(parent), unix.Fsync(stage)); err != nil {
+				return false, fmt.Errorf("文件已是原状，但目录同步失败，请核对后重试: %w", err)
+			}
+		}
 		return false, nil
 	}
 	if current != before || saved != after {
@@ -586,6 +614,9 @@ func (i *installation) rollback(ctx context.Context, work int) error {
 			written, err := installOne(ctx, i.root, stage, n, m, mode)
 			if written {
 				i.result.Written++
+				if err != nil {
+					return fmt.Errorf("已回退 %q，但目录同步失败，请核对后重试: %w", m.Name, err)
+				}
 			} else if mode == undoInstall && err == nil {
 				i.result.Unchanged++
 			}
