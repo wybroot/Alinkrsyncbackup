@@ -215,10 +215,18 @@ func (c *Console) cleanupOne(parent context.Context) (bool, error) {
 	defer c.mu.Unlock()
 	return true, c.db.Transaction(func() error {
 		var bad problem
+		var storage string
+		if errors.Is(err, backup.ErrRemovalListing) {
+			storage = backup.ErrRemovalListing.Error()
+		} else if failure := backup.RemoteFailure(err); failure != nil {
+			storage = failure.Error()
+		}
 		if err != nil && w.manifest == "" {
 			msg := "副本读回或目标校验失败，请检查后重新申请"
 			if errors.Is(err, backup.ErrRemovalTime) || errors.Is(err, backup.ErrCopyTime) {
 				msg = backup.ErrRemovalTime.Error()
+			} else if storage != "" {
+				msg = storage + "，请检查后重新申请"
 			} else if errors.As(err, &bad) {
 				msg = bad.Error()
 			}
@@ -233,6 +241,9 @@ func (c *Console) cleanupOne(parent context.Context) (bool, error) {
 		}
 		if err != nil {
 			msg := "清理未完成，请核对目标、保留副本和待清理对象，5 分钟后重试"
+			if storage != "" {
+				msg = "清理未完成，" + storage + "，5 分钟后重试"
+			}
 			if e := c.db.Exec("UPDATE replica_cleanup SET due=?,detail=? WHERE copy=?", stamp(now()+300), msg, w.copy); e != nil {
 				return e
 			}

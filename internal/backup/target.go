@@ -144,6 +144,14 @@ func (t Target) open(ctx context.Context) (objects, error) {
 		dir.Close()
 		return nil, err
 	}
+	if t.Driver == "nas" {
+		var stat unix.Statfs_t
+		if err = unix.Fstatfs(int(dir.Fd()), &stat); err != nil {
+			dir.Close()
+			return nil, err
+		}
+		f.nfs = stat.Type == unix.NFS_SUPER_MAGIC
+	}
 	return f, nil
 }
 
@@ -177,6 +185,7 @@ type fileObjects struct {
 	ctx       context.Context
 	target    Target
 	mountInfo func() ([]byte, error)
+	nfs       bool
 }
 
 func (f *fileObjects) close() { f.dir.Close() }
@@ -212,7 +221,14 @@ func (f *fileObjects) get(key string, limit int64) ([]byte, error) {
 	if err := f.check(); err != nil {
 		return nil, err
 	}
-	fd, err := unix.Openat(int(f.dir.Fd()), key, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	flags := unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
+	// A same-size, same-mtime server-side rewrite can leave the NFS
+	// page cache stale even with actimeo=0. Fail closed on direct I/O
+	// errors. Linux NFS supports unaligned reads including tiny receipts.
+	if f.nfs {
+		flags |= unix.O_DIRECT
+	}
+	fd, err := unix.Openat(int(f.dir.Fd()), key, flags, 0)
 	if err != nil {
 		if f.target.Driver == "nas" && errors.Is(err, os.ErrNotExist) {
 			if verify := f.check(); verify != nil {
@@ -408,6 +424,9 @@ func (t Target) probe(ctx context.Context, init bool, primary string, reserved P
 		}
 		if f, ok := o.(*fileObjects); ok {
 			list, err := f.dir.ReadDir(1)
+			if err != nil && err != io.EOF {
+				return report, errors.New("无法读取目标目录，请核对目录权限和存储挂载")
+			}
 			if len(list) != 0 || err != io.EOF {
 				return report, errors.New("请使用已有的空目录")
 			}

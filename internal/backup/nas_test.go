@@ -107,3 +107,66 @@ func TestNASLinkPublication(t *testing.T) {
 		}
 	}
 }
+
+// Simulate an NFS lookup that returned an archive before the directory
+// stopped listing one of its objects. A stale read alone cannot authorize removal.
+func TestNASRemovalListing(t *testing.T) {
+	s, src := setup(t)
+	target := archiveTarget(t, s)
+	v := save(t, s, src)
+	_, err := s.Replicate(t.Context(), target, v.ID, nil)
+	must(t, err)
+	// Exercise more than one batch, including an unrelated probe-like name.
+	for i := range 520 {
+		must(t, os.WriteFile(filepath.Join(target.Root, fmt.Sprintf("probe-%d", i)), nil, 0600))
+	}
+	check := func(hide string) {
+		t.Helper()
+		f, err := target.cleanupFiles(t.Context())
+		must(t, err)
+		defer f.close()
+		required := map[string]bool{marker: true}
+		r, parts, err := verifyRemovalPoint(t.Context(), f, target, s.Config, v.Job, v.copyPoint(), required)
+		must(t, err)
+		if len(parts) != 1 || len(required) != 4 {
+			t.Fatal(required)
+		}
+		name := map[string]string{"marker": marker, "commit": r.key(), "index": r.index(), "part": r.part(0, parts[0].Tag)}[hide]
+		if name != "" {
+			file := filepath.Join(target.Root, name)
+			must(t, os.Rename(file, file+".hidden"))
+			defer func() { must(t, os.Rename(file+".hidden", file)) }()
+		}
+		err = f.checkRemovalListing(required)
+		if name == "" && err != nil || name != "" && (!errors.Is(err, ErrRemovalListing) || !required[name]) {
+			t.Fatal(hide, err, required)
+		}
+	}
+	for _, name := range []string{"marker", "commit", "index", "part", ""} {
+		check(name)
+	}
+	probes, err := filepath.Glob(filepath.Join(target.Root, "probe-*"))
+	must(t, err)
+	if len(probes) != 520 {
+		t.Fatal("unexpected change to unrelated objects or leftover probe", len(probes))
+	}
+}
+
+func TestNASRemovalListingRequiresFreshProbe(t *testing.T) {
+	target := Target{Driver: "local", Root: t.TempDir()}
+	o, err := target.open(t.Context())
+	must(t, err)
+	defer o.close()
+	f := o.(*fileObjects)
+	// Consume the directory before the new probe is created, like a server
+	// replaying a listing from before this request.
+	must(t, f.walkNames(func(string) {}))
+	if err = f.checkRemovalListing(map[string]bool{}); !errors.Is(err, ErrRemovalListing) {
+		t.Fatal("accepted a stale directory stream", err)
+	}
+	files, err := os.ReadDir(target.Root)
+	must(t, err)
+	if len(files) != 0 {
+		t.Fatal(files)
+	}
+}

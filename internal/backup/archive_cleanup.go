@@ -35,7 +35,55 @@ func (t Target) cleanupFiles(ctx context.Context) (*fileObjects, error) {
 	return o.(*fileObjects), nil
 }
 
+var ErrRemovalListing = errors.New("无法从 NFS 目录确认两份副本完整，请核对共享和目录读取权限")
+
 var ErrRemovalTime = errors.New("副本数据时间与签名记录不符或保留副本不够新，请核对后重新申请")
+
+// A cached NFS handle may outlive its directory entry. Require a listing
+// that includes a fresh probe and all objects from both verified archives.
+func (f *fileObjects) checkRemovalListing(required map[string]bool) error {
+	key := "probe-" + newID()
+	if err := f.put(key, []byte(key)); err != nil {
+		return &probeObjectError{key: key, operation: "清理前试写失败", cause: err}
+	}
+	required[key] = true
+	listErr := f.walkNames(func(name string) { delete(required, name) })
+	if err := f.dropProbe(key); err != nil {
+		return &probeObjectError{key: key, operation: "回收清理探测对象失败", cause: err}
+	}
+	if listErr != nil || len(required) != 0 {
+		return ErrRemovalListing
+	}
+	return nil
+}
+
+func verifyRemovalPoint(ctx context.Context, o objects, t Target, cfg Config, job string, point CopyPoint, required map[string]bool) (receipt, []archivePart, error) {
+	r, err := readReceipt(o, t, cfg, point.ID)
+	if err != nil {
+		return r, nil, err
+	}
+	idx, err := readIndex(o, r, cfg, nil)
+	if err != nil {
+		return r, nil, err
+	}
+	if idx.Lock != nil {
+		return r, nil, errors.New("副本包含保留策略")
+	}
+	if err = point.check(job, idx.Source.Version); err != nil {
+		return r, nil, err
+	}
+	reader := archiveReader{ctx: ctx, o: o, r: r, idx: idx}
+	if err = reader.verify(); err != nil {
+		return r, nil, err
+	}
+	if required != nil {
+		required[r.key()], required[r.index()] = true, true
+		for n, part := range idx.Parts {
+			required[r.part(n, part.Tag)] = true
+		}
+	}
+	return r, idx.Parts, nil
+}
 
 // Recheck both signed times before journaling a deletion. Either archive can
 // outlive its primary, so this cannot depend on the primary being online.
@@ -48,33 +96,34 @@ func (t Target) PrepareRemoval(ctx context.Context, cfg Config, job string, cand
 	if e1 != nil || e2 != nil || candidate.ID == keeper.ID || !newer.After(older) || newer.After(time.Now()) {
 		return "", ErrRemovalTime
 	}
-	if err := t.Recheck(ctx, cfg, job, keeper, nil); err != nil {
-		return "", err
-	}
-	id := candidate.ID
 	f, err := t.cleanupFiles(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer f.close()
+	var required map[string]bool
+	if f.nfs {
+		required = map[string]bool{marker: true}
+	}
 	o := pacedObjects(ctx, f)
-	r, err := readReceipt(o, t, cfg, id)
+	kept, _, err := verifyRemovalPoint(ctx, o, t, cfg, job, keeper, required)
 	if err != nil {
 		return "", err
 	}
-	idx, err := readIndex(o, r, cfg, nil)
+	r, parts, err := verifyRemovalPoint(ctx, o, t, cfg, job, candidate, required)
 	if err != nil {
 		return "", err
 	}
-	if idx.Lock != nil {
-		return "", errors.New("副本包含保留策略")
+	if required != nil {
+		if err = f.checkRemovalListing(required); err != nil {
+			return "", err
+		}
 	}
-	if err := candidate.check(job, idx.Source.Version); err != nil {
+	if err = checkID(f, t.ID); err != nil {
 		return "", err
 	}
-	reader := archiveReader{ctx: ctx, o: o, r: r, idx: idx}
-	if err = reader.verify(); err != nil {
-		return "", err
+	if current, e := readReceipt(f, t, cfg, keeper.ID); e != nil || current.Attempt != kept.Attempt || current.Index != kept.Index {
+		return "", errors.New("保留副本提交已变化")
 	}
 	raw, err := f.get(r.key(), 4096)
 	if err != nil {
@@ -84,7 +133,7 @@ func (t Target) PrepareRemoval(ctx context.Context, cfg Config, job string, cand
 	if err != nil || digest(raw) != digest(expected) {
 		return "", errors.New("副本提交已变化")
 	}
-	manifest, err := json.Marshal(archiveRemoval{t.ID, id, r.Attempt, digest(raw), r.Index, idx.Parts})
+	manifest, err := json.Marshal(archiveRemoval{t.ID, candidate.ID, r.Attempt, digest(raw), r.Index, parts})
 	return string(manifest), err
 }
 

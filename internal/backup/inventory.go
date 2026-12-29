@@ -37,6 +37,26 @@ func RecoveryConfig(file, key string) (Config, error) {
 	return cfg, nil
 }
 
+// walkNames consumes the current directory stream. Check mount identity
+// on every batch, including EOF, before trusting the listing.
+func (f *fileObjects) walkNames(visit func(string)) error {
+	for {
+		if err := f.check(); err != nil {
+			return err
+		}
+		names, err := f.dir.Readdirnames(512)
+		for _, name := range names {
+			visit(name)
+		}
+		if errors.Is(err, io.EOF) {
+			return f.check()
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
 func commitIDs(o objects) ([]string, error) {
 	var ids []string
 	seen := map[string]bool{}
@@ -49,23 +69,8 @@ func commitIDs(o objects) ([]string, error) {
 	}
 	switch x := o.(type) {
 	case *fileObjects:
-		for {
-			if err := x.check(); err != nil {
-				return nil, err
-			}
-			names, err := x.dir.Readdirnames(512)
-			for _, name := range names {
-				add(name)
-			}
-			if errors.Is(err, io.EOF) {
-				if err = x.check(); err != nil {
-					return nil, err
-				}
-				break
-			}
-			if err != nil {
-				return nil, err
-			}
+		if err := x.walkNames(add); err != nil {
+			return nil, err
 		}
 	case *remoteObjects:
 		raw, err := x.run("list", "", nil, 64<<20)
