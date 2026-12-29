@@ -415,6 +415,56 @@ test("opening a deleted path requires a new choice if the restore destination di
  run('target.value="alpha";target.onchange();form.onsubmit({preventDefault(){}})');
  assert.equal(run("calls.at(-1).body.Target"),"alpha");
 });
+test("primary preview drops responses after the selected files, scope, destination or policy change",async()=>{
+ for(const change of [
+  '$("#fileResults").onchange({target:{dataset:{pick:"0"},checked:false}})',
+  '$("#fileScope").value="all";$("#fileScope").onchange()',
+  'target.value="alpha";target.onchange()',
+  'policy.value="replace"'
+ ]){
+  const run=await openDeletedPath(false);
+  run('form.onsubmit({preventDefault(){}})');
+  run(change);
+  await new Promise(setImmediate);
+  assert.doesNotMatch(run('$("#detail").innerHTML'),/id="applyRestore"/,change);
+  assert.match(run('$("#dialogError").textContent'),/重新预览/);
+  assert.equal(run("form.inert"),false);
+ }
+});
+test("primary preview rechecks the destination after dashboard refreshes",async()=>{
+ const run=await openDeletedPath(false);
+ run('form.onsubmit({preventDefault(){}});const original=data.destinations;data.destinations=[original[0],{...original[1],owners:"true"}]');
+ await new Promise(setImmediate);
+ assert.doesNotMatch(run('$("#detail").innerHTML'),/id="applyRestore"/);
+ assert.match(run('$("#dialogError").textContent'),/恢复目标已变化/);
+ run('data.destinations=[];form.onsubmit({preventDefault(){}})');
+ await new Promise(setImmediate);
+ assert.equal(run('calls.filter(c=>c.path==="restores/preview").length'),1);
+ run('data.destinations=original.map(d=>({...d}));policy.value="replace";form.onsubmit({preventDefault(){}})');
+ await new Promise(setImmediate);
+ const body=run('$("#detail").innerHTML');
+ assert.match(body,/id="applyRestore"/);
+ assert.match(body,/版本 old/);
+ assert.match(body,/<li>docs\/old<\/li>/);
+ assert.match(body,/beta · 覆盖重名/);
+ assert.match(body,/输入目标名称 beta 确认/);
+});
+test("whole-version preview confirms only in the editor that requested it",async()=>{
+ for(const replaced of [false,true]){
+  const run=await openDeletedPath(false);
+  run('$("#fileScope").value="all";$("#fileScope").onchange();form.onsubmit({preventDefault(){}})');
+  if(replaced)run('form.isConnected=false;show("浏览与恢复","新版本")');
+  await new Promise(setImmediate);
+  assert.equal(run("calls.at(-1).body.Paths"),undefined);
+  const body=run('$("#detail").innerHTML');
+  if(replaced)assert.equal(body,"新版本");
+  else{
+   assert.match(body,/id="applyRestore"/);
+   assert.match(body,/整个版本/);
+   assert.doesNotMatch(body,/docs\/old/);
+  }
+ }
+});
 
 test("manifest entries show changes, skip links and prevent deleted-file selection",()=>{
  const {run}=consoleUI();

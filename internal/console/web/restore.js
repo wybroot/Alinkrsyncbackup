@@ -203,14 +203,27 @@ function restoreEditor(id,initial=null){
  scope.onchange=displayChosen;displayChosen();
  target.onchange=()=>{policy.value="skip";policy.options[2].disabled=choices.find(t=>t.id===target.value)?.replace!=="true"};
  target.onchange();
+ function checkDestination(dest){
+  // The dashboard can refresh while this dialog keeps its original options.
+  const current=data?.destinations?.find(t=>t.id===dest.id);
+  if(!current||["type","original","replace","owners"].some(key=>current[key]!==dest[key]))
+   throw Error("恢复目标已变化，请重新打开浏览与恢复");
+ }
  form.onsubmit=e=>{
   e.preventDefault();
   run(async()=>{
    const request={Version:id,Target:target.value,Policy:policy.value,...restoreSelection(chosen,scope.value==="all")};
    const dest=choices.find(t=>t.id===request.Target);
    if(!dest)throw Error("请重新选择恢复目标");
+   checkDestination(dest);
    const result=await api("restores/preview","POST",request);
-   if(dialog.open&&form.isConnected)confirmDelivery(result.id,dest.id,request.Policy==="replace",false,`<section class="review"><strong>${esc(version.name)} · ${when(version.dataTime)}</strong><small>版本 ${esc(version.id)}</small>
+   if(!dialog.open||!form.isConnected)return;
+   checkDestination(dest);
+   const paths=request.Paths;
+   const sameScope=paths?scope.value==="selected"&&paths.length===chosen.size&&paths.every(p=>chosen.has(p)):scope.value==="all";
+   if(!sameScope||request.Target!==target.value||request.Policy!==policy.value)
+    throw Error("恢复范围、目标或重名处理已变化，请重新预览");
+   confirmDelivery(result.id,dest.id,request.Policy==="replace",false,`<section class="review"><strong>${esc(version.name)} · ${when(version.dataTime)}</strong><small>版本 ${esc(version.id)}</small>
    ${selectionSummary(request.Paths)}
    <p>→ ${esc(dest.type)} · ${esc(dest.id)} · ${({skip:"跳过重名",rename:"重名另存",replace:"覆盖重名"})[request.Policy]}</p></section>
    <p>${dest.owners==="true"?"尝试还原数字属主":"按目标账号写入"} · 有效至 ${when(result.expires)}</p>${reportHTML(result.report)}`);
