@@ -1003,6 +1003,69 @@ test("replica lock dates distinguish complete protection from the cleanup bound"
  assert.equal(run('replicaLockDates({},"")'),"—");
 });
 
+function delayedReplicaRetention(){
+ const {run}=consoleUI();
+ run(`page="copies";data.me.CSRF="active";
+  data.replicas=["a","b"].map(id=>({id,name:"任务"+id,target:"vault",enabled:"1"}));
+  dialog.showModal=()=>{dialog.open=true};dialog.close=()=>{dialog.open=false};
+  const calls=[],pending={},title=()=>$("dialog h2").textContent;
+  const view={Target:"vault",Driver:"local",Policy:{Recent:2,Days:5,WarnMiB:0},Token:"preview",
+    Versions:[{Origin:"old",Candidate:true,Keeper:"new"},{Origin:"pending",Cleanup:"waiting",Ticket:"ticket"}]};
+  api=async(path,method,body)=>{
+   calls.push({path,body});
+   if(path.endsWith("/retention"))return new Promise((resolve,reject)=>pending[path.split("/")[1]]={resolve,reject});
+  };
+  refresh=async()=>{};toast=()=>{};
+  const policyForm=$("#replicaRetention"),values={Enabled:"yes",Recent:"2",Days:"5",WarnMiB:"0"};
+  Object.assign(policyForm,{isConnected:true,querySelector:()=>({}),querySelectorAll:()=>[]});
+  globalThis.FormData=class{get(key){return values[key]}};
+  Object.assign($("#cleanupConfirm"),{isConnected:true,querySelector:()=>({}),elements:{Name:{value:"old"},Reason:{value:"容量"}}});
+  const choose=i=>$("#cleanupList").onclick({target:{closest:()=>({dataset:{cleanup:i}})}});
+  const submit=form=>form.onsubmit({preventDefault(){}});`);
+ return run;
+}
+test("late retention preview cannot replace another task's cleanup confirmation",async()=>{
+ for(const cancel of [false,true]){
+  const run=delayedReplicaRetention();
+  await run('const earlier=replicaRetentionEditor("a"),latest=cleanupList("b");pending.b.resolve(view);latest');
+  run(cancel?"choose(1)":"choose(0)");
+  await run("pending.a.resolve(view);earlier");
+  assert.equal(run("title()"),"安全清理 · 任务b → vault");
+  await run('submit($("#cleanupConfirm"))');
+  assert.deepEqual(JSON.parse(run("JSON.stringify(calls.at(-1))")),cancel?
+   {path:"replicas/b/cancel-cleanup",body:{Origin:"pending",Token:"ticket"}}:
+   {path:"replicas/b/cleanup",body:{Origin:"old",Token:"preview",Name:"old",Reason:"容量"}});
+ }
+});
+test("late cleanup list cannot open over newer retention rules or another page",async()=>{
+ const run=delayedReplicaRetention();
+ await run('const earlier=cleanupList("a"),latest=replicaRetentionEditor("b");pending.a.resolve(view);earlier');
+ assert.ok(!run("dialog.open"));
+ await run("pending.b.resolve(view);latest");
+ assert.equal(run("title()"),"副本保留与预警 · 任务b → vault");
+ await run('dialog.close();const old=cleanupList("a");page="home";pending.a.resolve(view);old');
+ assert.ok(!run("dialog.open"));
+});
+test("retention ignores outdated session responses without hiding current errors",async()=>{
+ const run=delayedReplicaRetention();
+ await run('const old=cleanupList("a");data.me.CSRF="new";pending.a.resolve(view);old');
+ assert.ok(!run("dialog.open"));
+ await run('const stale=cleanupList("a"),latest=replicaRetentionEditor("b");pending.a.reject(Error("old request"));stale');
+ await assert.rejects(run('pending.b.reject(Error("current request"));latest'),/current request/);
+ assert.ok(!run("dialog.open"));
+});
+test("retention rule edits require a fresh preview before saving the selected task",async()=>{
+ const run=delayedReplicaRetention();
+ await run('const open=replicaRetentionEditor("b");pending.b.resolve(view);open');
+ await run('const preview=submit(policyForm);pending.b.resolve(view);preview');
+ await run('values.Days="12";policyForm.oninput();const revised=submit(policyForm);pending.b.resolve({...view,Token:"revised"});revised');
+ assert.equal(run("calls.at(-1).body.Token"),undefined);
+ await run('const save=submit(policyForm);pending.b.resolve({id:"b"});save');
+ assert.deepEqual(JSON.parse(run("JSON.stringify(calls.at(-1))")),{path:"replicas/b/retention",body:{
+  ReplicaPolicy:{Enabled:true,Recent:2,Days:12,WarnMiB:0},Token:"revised"
+ }});
+ assert.equal(run("dialog.open"),false);
+});
 test("cleanup works on saved local policies with explicit per-version withdrawal",()=>{
  const {run}=consoleUI();
  run('const cleanupView={Driver:"local",Versions:[{Origin:"<id>",Keeper:"<new>",Candidate:true,Detail:"<script>",Reason:"older",Bytes:1}]}');

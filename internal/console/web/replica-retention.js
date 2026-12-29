@@ -28,11 +28,28 @@ function replicaForecast(v){
  (d.Candidate?"候选":"保留")+"<small>"+esc(d.Reason)+"</small>"
  ]),"还没有副本记录");
 }
+// Both actions start on the copies page and share a dialog. A slow response
+// must not replace a newer selection or an open confirmation.
+let retentionRequest=0;
+async function loadReplicaRetention(id){
+ const seq=++retentionRequest,csrf=data.me.CSRF,filter=focusList;
+ const current=()=>seq===retentionRequest&&page==="copies"&&focusList===filter&&!dialog.open&&
+  data?.me.Role==="admin"&&data.me.CSRF===csrf;
+ const path="replicas/"+id+"/";
+ try{
+  const view=await api(path+"retention","POST",{});
+  if(!current())return;
+  const replica=data.replicas?.find(r=>r.id===id);
+  if(!replica||replica.target!==view.Target)throw Error("复制任务已变化，请刷新后重试");
+  return {view,replica,path};
+ }catch(err){if(current())throw err}
+}
 async function replicaRetentionEditor(id){
- const path="replicas/"+id+"/retention",initial=await api(path,"POST",{});
- if(!data)return;
+ const loaded=await loadReplicaRetention(id);
+ if(!loaded)return;
+ const {view:initial,replica,path}=loaded;
  const p=initial.Policy;
- show("副本保留与预警 · "+initial.Target,`<form id="replicaRetention">
+ show("副本保留与预警 · "+replica.name+" → "+initial.Target,`<form id="replicaRetention">
  <label>保留方式<select name="Enabled"><option value="no">保留全部</option><option value="yes" ${p.Enabled?"selected":""}>按规则预览清理候选</option></select></label>
  <div class="rules"><label>最近份数<input type="number" name="Recent" required min="1" max="9999" value="${p.Recent}"></label>
  <label>保留天数<input type="number" name="Days" required min="0" max="3650" value="${p.Days}"></label>
@@ -51,7 +68,7 @@ async function replicaRetentionEditor(id){
   const inputs=form.querySelectorAll("input,select");
   inputs.forEach(el=>el.disabled=true);
   try{
-   const result=await api(path,"POST",{ReplicaPolicy,Token:checked?.Token});
+   const result=await api(path+"retention","POST",{ReplicaPolicy,Token:checked?.Token});
    if(!form.isConnected||!dialog.open)return;
    if(checked){dialog.close();await refresh();toast("已保存副本保留和预警规则");return}
    checked=result;preview.innerHTML=replicaForecast(result);
@@ -78,9 +95,9 @@ function cleanupTable(view,enabled){
  }),"尚无副本");
 }
 async function cleanupList(id){
- const path="replicas/"+id+"/",view=await api(path+"retention","POST",{});
- const r=data?.replicas?.find(item=>item.id===id);
- if(!r)return;
+ const loaded=await loadReplicaRetention(id);
+ if(!loaded)return;
+ const {view,replica:r,path}=loaded;
  show("安全清理 · "+r.name+" → "+view.Target,'<div id="cleanupList">'+cleanupTable(view,r.enabled==="1")+'</div>');
  const list=$("#cleanupList");
  list.onclick=e=>{
