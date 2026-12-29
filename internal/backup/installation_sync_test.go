@@ -81,11 +81,11 @@ func TestInstallationRollbackResync(t *testing.T) {
 	}
 	m := i.moves[0]
 	check(m.New, m.Old)
-	if written, err := installOne(t.Context(), i.root, stage, 0, m, checkRollback); err != nil || written {
+	if written, err := i.installOne(t.Context(), i.root, stage, 0, &m, checkRollback); err != nil || written {
 		t.Fatalf("preflight should only verify the exchange: written=%v, err=%v", written, err)
 	}
 	for _, want := range []bool{true, false} {
-		written, err := installOne(t.Context(), i.root, stage, 0, m, undoInstall)
+		written, err := i.installOne(t.Context(), i.root, stage, 0, &m, undoInstall)
 		if written != want || !errors.Is(err, unix.EBADF) {
 			t.Errorf("rollback sync: written=%v want=%v err=%v", written, want, err)
 		} else if !written && !strings.Contains(err.Error(), "已是原状") {
@@ -102,7 +102,7 @@ func TestInstallationRollbackResync(t *testing.T) {
 	check(m.Old, m.New)
 	i.Operation = "apply"
 	i.result = &DeliveryReport{}
-	err := i.applyMove(t.Context(), i.root, stage, 0, m)
+	err := i.applyMove(t.Context(), i.root, stage, 0)
 	if !errors.Is(err, unix.EBADF) || i.result.Written != 1 || !strings.Contains(err.Error(), "同步失败") {
 		t.Fatalf("live exchange not counted: written=%d, err=%v", i.result.Written, err)
 	}

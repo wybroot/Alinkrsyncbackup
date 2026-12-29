@@ -36,6 +36,7 @@ type installation struct {
 	dir         string
 	result      *DeliveryReport
 	moves       []move
+	parents     map[string]*fileState
 	warnings    int
 }
 
@@ -316,6 +317,7 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 		}
 		defer unix.Close(dest)
 	}
+	i.parents = installParents(i.moves)
 	staged := 0
 	for n, m := range i.moves {
 		if err = ctx.Err(); err != nil {
@@ -325,7 +327,7 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 		case "skip", "merge":
 			continue
 		}
-		if err = i.applyMove(ctx, dest, fd, n, m); err != nil {
+		if err = i.applyMove(ctx, dest, fd, n); err != nil {
 			return err
 		}
 		if i.Isolated {
@@ -339,7 +341,7 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 		}
 		if m.Action == "merge" {
 			s, err := stateAt(ctx, dest, m.Name)
-			if err != nil || s.Inode != m.Old.Inode {
+			if err != nil || s.Device != m.Old.Device || s.Inode != m.Old.Inode || s.Mode&unix.S_IFMT != unix.S_IFDIR {
 				return changed
 			}
 			if diff := attributeDifference(m.Entry, s, false, "合并已有目录，保留目标目录属性"); diff != nil {
@@ -348,6 +350,9 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 			continue
 		}
 		if err = dirMeta(dest, m, i.Delivery.Owners); err != nil {
+			if errors.Is(err, changed) {
+				return fmt.Errorf("设置目录 %q 属性失败: %w", m.Name, err)
+			}
 			i.warn(m.Name, err)
 		}
 	}
@@ -375,11 +380,12 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 
 // A live rename or mkdir is visible even when the following sync fails.
 // Isolated entries are only visible after publishing the whole payload.
-func (i *installation) applyMove(ctx context.Context, dest, stage, n int, m move) error {
-	written, err := installOne(ctx, dest, stage, n, m, install)
+func (i *installation) applyMove(ctx context.Context, dest, stage, n int) error {
+	m := &i.moves[n]
+	written, err := i.installOne(ctx, dest, stage, n, m, install)
 	if written && !i.Isolated {
 		i.result.Written++
-		if err != nil {
+		if err != nil && !errors.Is(err, changed) {
 			return fmt.Errorf("已写入 %q，但目录同步失败，已写 %d 项: %w", m.Name, i.result.Written, err)
 		}
 	}
@@ -387,6 +393,25 @@ func (i *installation) applyMove(ctx context.Context, dest, stage, n int, m move
 		return fmt.Errorf("写入 %q 失败，已写 %d 项: %w", m.Name, i.result.Written, err)
 	}
 	return nil
+}
+
+// Create in the target parent to inherit its group and default ACL. Record
+// the directory identity before installing children changes its timestamp.
+func makeDirectory(parent int, m *move) (bool, error) {
+	base := filepath.Base(m.Name)
+	if err := unix.Mkdirat(parent, base, 0700); err != nil {
+		if errors.Is(err, unix.EEXIST) {
+			return false, changed
+		}
+		return false, err
+	}
+	var st unix.Stat_t
+	err := unix.Fstatat(parent, base, &st, unix.AT_SYMLINK_NOFOLLOW)
+	if err != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return true, errors.Join(changed, err, unix.Fsync(parent))
+	}
+	m.New = fileState{Device: uint64(st.Dev), Inode: st.Ino}
+	return true, unix.Fsync(parent)
 }
 
 func (i *installation) warn(name string, err error) {
@@ -405,9 +430,15 @@ func (i *installation) warn(name string, err error) {
 func dirMeta(root int, m move, owners bool) error {
 	fd, err := directory(root, m.Name)
 	if err != nil {
-		return err
+		return errors.Join(changed, err)
 	}
 	defer unix.Close(fd)
+	var st unix.Stat_t
+	if m.Action == "create" {
+		if err = unix.Fstat(fd, &st); err != nil || uint64(st.Dev) != m.New.Device || st.Ino != m.New.Inode {
+			return errors.Join(changed, err)
+		}
+	}
 	e := m.Entry
 	// Apply each supported attribute even if ownership cannot be changed.
 	// Keep using the pinned descriptor for both updates and readback.
@@ -418,7 +449,6 @@ func dirMeta(root int, m move, owners bool) error {
 	modeErr := unix.Fchmod(fd, e.Mode&0777)
 	stamp := unix.NsecToTimespec(e.MtimeNS)
 	timeErr := unix.UtimesNanoAt(fd, "", []unix.Timespec{stamp, stamp}, unix.AT_EMPTY_PATH)
-	var st unix.Stat_t
 	checkErr := attributeError("读回属性", unix.Fstat(fd, &st))
 	if checkErr == nil {
 		actual := fileState{Mode: st.Mode, UID: st.Uid, GID: st.Gid, Time: st.Mtim.Nano()}
@@ -436,27 +466,47 @@ const (
 	undoInstall
 )
 
+// Use the identity recorded at preview for merged directories, and the
+// one filled in by makeDirectory for newly created parents. Child writes
+// change directory timestamps, so only compare device and inode.
+func installParents(moves []move) map[string]*fileState {
+	parents := make(map[string]*fileState)
+	for n := range moves {
+		m := &moves[n]
+		if m.Entry.Mode&unix.S_IFMT == unix.S_IFDIR {
+			if m.Action == "merge" {
+				parents[m.Name] = &m.Old
+			} else {
+				parents[m.Name] = &m.New
+			}
+		}
+	}
+	return parents
+}
+
 // The boolean reports a completed write, excluding checks and idempotent retries.
-func installOne(ctx context.Context, root, stage, n int, m move, mode installMode) (bool, error) {
-	parent, err := directory(root, filepath.Dir(m.Name))
+func (i *installation) installOne(ctx context.Context, root, stage, n int, m *move, mode installMode) (bool, error) {
+	dir := filepath.Dir(m.Name)
+	parent, err := directory(root, dir)
 	if err != nil {
 		return false, err
 	}
 	defer unix.Close(parent)
+	if dir != "." {
+		want := i.parents[dir]
+		var st unix.Stat_t
+		if want == nil || unix.Fstat(parent, &st) != nil || uint64(st.Dev) != want.Device || st.Ino != want.Inode {
+			return false, changed
+		}
+	}
+	if m.Entry.Mode&unix.S_IFMT == unix.S_IFDIR {
+		return makeDirectory(parent, m)
+	}
 	base := filepath.Base(m.Name)
 	slot := fmt.Sprint(n)
 	current, err := stateAt(ctx, parent, base)
 	if err != nil {
 		return false, err
-	}
-	if m.Entry.Mode&unix.S_IFMT == unix.S_IFDIR {
-		if current.Inode != 0 {
-			return false, changed
-		}
-		if err = unix.Mkdirat(parent, base, 0700); err != nil {
-			return false, err
-		}
-		return true, unix.Fsync(parent)
 	}
 	before, after := m.Old, m.New
 	flags := uint(unix.RENAME_EXCHANGE)
@@ -593,6 +643,7 @@ func (i *installation) rollback(ctx context.Context, work int) error {
 		}
 		return errors.New("回退记录与原计划不符")
 	}
+	i.parents = installParents(j.Moves)
 	i.result.Rollback = i.dir
 	for _, m := range j.Moves {
 		if m.Action == "replace" {
@@ -611,7 +662,7 @@ func (i *installation) rollback(ctx context.Context, work int) error {
 			if m.Action != "replace" {
 				continue
 			}
-			written, err := installOne(ctx, i.root, stage, n, m, mode)
+			written, err := i.installOne(ctx, i.root, stage, n, &m, mode)
 			if written {
 				i.result.Written++
 				if err != nil {
