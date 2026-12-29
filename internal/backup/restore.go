@@ -150,7 +150,7 @@ func (s *Store) Restore(ctx context.Context, id, selection, to string, owners bo
 		return result, errors.New("请选择版本中的相对路径")
 	}
 	s.Progress("校验版本")
-	_, entries, err := s.Verify(ctx, id)
+	v, entries, err := s.Verify(ctx, id)
 	if err != nil {
 		return result, err
 	}
@@ -164,14 +164,42 @@ func (s *Store) Restore(ctx context.Context, id, selection, to string, owners bo
 	}
 	defer root.Close()
 	s.Progress("复制并读回恢复文件")
-	result, err = restoreTree(ctx, id, entries, selection, dest, owners, func(target string, e Entry) error { return copyFile(root, target, e) })
+	// Copying may take hours. Recheck the signed facts before publishing
+	// and again in the transaction that moves last-full-restore protection.
+	current := func() error {
+		status, err := s.indexStatus(s.db, v)
+		if err != nil {
+			return err
+		}
+		if status != "ready" {
+			return errors.New("恢复期间版本状态或索引发生变化，请重新校验")
+		}
+		return nil
+	}
+	result, err = restoreTreeFrom(ctx, id, entries, selection, dest, filepath.Dir(dest), owners, func(target string, e Entry) error {
+		return copyFile(root, target, e)
+	}, func() error {
+		if err := s.checkPrimary(v.Primary); err != nil {
+			return err
+		}
+		if err := current(); err != nil {
+			return err
+		}
+		return ctx.Err()
+	})
 	if err == nil && result.State == "succeeded" && selection == "" {
 		err = s.db.Transaction(func() error {
-			if err := s.db.Exec("UPDATE protection SET drill=0 WHERE id IN (SELECT id FROM runs WHERE job=(SELECT job FROM runs WHERE id=?))", id); err != nil {
+			if err := current(); err != nil {
+				return err
+			}
+			if err := s.db.Exec("UPDATE protection SET drill=0 WHERE id IN (SELECT id FROM runs WHERE job=?)", v.Job); err != nil {
 				return err
 			}
 			return s.db.Exec("UPDATE protection SET drill=1,expires=0 WHERE id=?", id)
 		})
+		if err != nil {
+			return result, fmt.Errorf("恢复目录已生成，但未能确认最近完整恢复的保护状态，请核对保留规则：%w", err)
+		}
 	}
 	return result, err
 }

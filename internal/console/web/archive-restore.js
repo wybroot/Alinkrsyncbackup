@@ -12,13 +12,23 @@ function archiveButtons(){
 function readbackWarning(since){
  return since?'<small class="bad">文件读回失败，待整版复核 · '+when(since)+'</small>':"";
 }
-function archiveListHTML(v,q,before){
+function archiveDestinationHTML(destinations,dest){
+ return '<label>隔离恢复目标<select id="archiveDest">'+
+  (dest!==undefined&&!destinations.includes(dest)?'<option value="" selected disabled>原目标不可用，请重新选择</option>':"")+
+  destinations.map(d=>'<option value="'+esc(d)+'"'+(d===dest?" selected":"")+'>'+esc(d)+"</option>").join("")+"</select></label>";
+}
+function selectedArchiveDest(){
+ const dest=$("#archiveDest").value;
+ if(!dest)throw Error("请重新选择隔离恢复目标");
+ return dest;
+}
+function archiveListHTML(v,q,before,dest){
  const rows=v.Items.map(r=>[
   esc(r.name)+"<small>"+esc(r.pool)+"</small>",when(r.time)+"<small>"+esc(r.origin)+"</small>",
   size(r.bytes),when(r.checked)+readbackWarning(r.warningSince),button("archive-alternatives","同版本副本",r.id)+(r.busy==="1"?"已有恢复任务":button("archive-files","浏览文件",r.id)+button("archive-bases","版本对比",r.id)+button("archive-preview","整版预览",r.id))
  ]);
  return '<section id="archiveRestore"><div class="file-tools"><input type="search" id="archiveFind" aria-label="查找副本" placeholder="任务名、存储池或版本 ID" value="'+esc(q)+'">'+button("archive-search","查找")+"</div>"+
-  '<label>隔离恢复目标<select id="archiveDest">'+v.Destinations.map(d=>'<option value="'+esc(d)+'">'+esc(d)+"</option>").join("")+"</select></label>"+
+  archiveDestinationHTML(v.Destinations,dest)+
   '<p class="hint">可按路径或整版恢复到新目录。列表取自控制库，执行时重新验证归档和可用空间。</p>'+
   table("已发布副本",["任务 / 副本池","数据时间 / 源版本","逻辑大小","上次读回","操作"],rows,"没有符合条件的副本")+
   '<div class="pager">'+button("archive-history","我的恢复记录")+(before?button("archive-first","回到首页"):"")+(v.Next?button("archive-next","更早副本",v.Next):"")+"</div></section>";
@@ -34,9 +44,7 @@ function alternativeHTML({list:v,paths,dest,checks={},run}){
  ]);
  return '<section id="archiveRestore"><h3>同版本副本 · '+esc(v.Name)+"</h3>"+
   "<p>原副本 #"+esc(v.Copy)+" · "+esc(v.Pool)+" · "+esc(v.Origin)+"<small>"+when(v.Time)+" · "+size(v.Bytes)+"</small></p>"+
-  '<label>隔离恢复目标<select id="archiveDest">'+
-  (run&&!v.Destinations.includes(dest)?'<option value="" selected disabled>原目标不可用，请重新选择</option>':"")+
-  v.Destinations.map(d=>'<option value="'+esc(d)+'"'+(d===dest?" selected":"")+'>'+esc(d)+"</option>").join("")+"</select></label>"+
+  archiveDestinationHTML(v.Destinations,run?dest||"":dest)+
   (paths.length?selectionSummary(paths):"")+
   '<p class="hint">按上次整版读回时间排序。检查清单只核对版本与签名，文件内容在恢复时读回校验。恢复不会解除原副本告警。</p>'+
   table("其他存储池",["副本 / 存储池","上次整版读回","操作或限制"],rows,"未找到符合条件的同版本副本")+
@@ -130,6 +138,8 @@ async function archiveCommand(op,id=""){
  }
  const v=archiveView;
  if(!v||v.writing||(!opening&&!dialog.open))return;
+ const destSelect=opening?null:$("#archiveDest");
+ v.dest=destSelect?.value??v.dest;
  if(op==="archive-apply"&&(!v.plan||!confirm("确认从 "+v.plan.Pool+(v.plan.Scope?" 恢复选中的 "+v.plan.Scope.Paths.length+" 个路径到 ":" 恢复整个版本到 ")+v.plan.Destination+" 的新目录？")))return;
  if(op==="archive-review-start"&&!confirm("确认按原范围复查隔离目录？系统会重新读取已恢复文件并核对签名清单。"))return;
  if(op==="archive-review-cancel"&&!confirm("确认取消本次复查？"))return;
@@ -171,8 +181,7 @@ async function archiveCommand(op,id=""){
   html=alternativeHTML(v.alternatives);
  }else if(op==="archive-alt-preview"||op==="archive-alt-check"){
   const alt=v.alternatives;
-  alt.dest=$("#archiveDest").value;
-  if(!alt.dest)throw Error("请重新选择隔离恢复目标");
+  alt.dest=selectedArchiveDest();
   const body={Target:alt.dest,Base:alt.list.Copy,Origin:alt.list.Origin};
   if(op==="archive-alt-check"){
    alt.checks??={};
@@ -413,7 +422,7 @@ async function archiveCommand(op,id=""){
   return;
  }else if(op==="archive-bases"||op==="archive-morebases"){
   const copy=op==="archive-bases"?id:v.bases.Current.Copy;
-  const dest=op==="archive-bases"?$("#archiveDest").value:v.bases.Current.Destination;
+  const dest=op==="archive-bases"?selectedArchiveDest():v.bases.Current.Destination;
   const before=op==="archive-morebases"?id:"";
   const bases=await api("archive-points/"+encodeURIComponent(copy)+"/bases?target="+encodeURIComponent(dest)+(before?"&before="+encodeURIComponent(before):""));
   if(!valid())return;
@@ -482,8 +491,7 @@ async function archiveCommand(op,id=""){
   }
   html=f.base?archiveDiffHTML(f):archiveFilesHTML(f);
  }else if(["archive-files","archive-alt-files","archive-dir","archive-up","archive-root","archive-find","archive-filepage"].includes(op)){
-  const f=["archive-files","archive-alt-files"].includes(op)?{copy:id,dest:$("#archiveDest").value,chosen:new Set(),dir:"",query:""}:{...v.files};
-  if(op==="archive-alt-files"&&!f.dest)throw Error("请重新选择隔离恢复目标");
+  const f=["archive-files","archive-alt-files"].includes(op)?{copy:id,dest:selectedArchiveDest(),chosen:new Set(),dir:"",query:""}:{...v.files};
   if(op==="archive-alt-files"){f.reference=v.alternatives.list;v.alternatives.dest=f.dest}
   f.offset=0;
   if(op==="archive-dir"){f.dir=f.page.Items[Number(id)].Path;f.query=""}
@@ -496,7 +504,7 @@ async function archiveCommand(op,id=""){
   f.page=result;v.files=f;
   html=archiveFilesHTML(f);
  }else if(op==="archive-preview"){
-  const p=await api("archive-points/"+encodeURIComponent(id)+"/preview","POST",{Target:$("#archiveDest").value});
+  const p=await api("archive-points/"+encodeURIComponent(id)+"/preview","POST",{Target:selectedArchiveDest()});
   if(!valid())return;
   v.plan=p;html=archivePreviewHTML(p);
  }else if(op==="archive-stop"){
@@ -528,14 +536,15 @@ async function archiveCommand(op,id=""){
   }
   return archiveCommand("archive-history",apply?"":v.cursor);
  }else{
-  if(op==="archive-search")v.q=$("#archiveFind").value.trim();
+  const search=op==="archive-search"?$("#archiveFind").value.trim():v.q;
   const q=new URLSearchParams();
-  if(v.q)q.set("q",v.q);
+  if(search)q.set("q",search);
   const cursor=op==="archive-next"?id:"";
   if(cursor)q.set("before",cursor);
   const points=await api("archive-points"+(q.toString()?"?"+q:""));
   if(!valid())return;
-  html=archiveListHTML(points,v.q,cursor);
+  v.q=search;
+  html=archiveListHTML(points,search,cursor,destSelect?.value??v.dest);
  }
  if(opening)show(op==="archive-check-history"?"我的批量读回":"异地副本恢复与读回",html);
  else {

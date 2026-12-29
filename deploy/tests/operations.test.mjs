@@ -955,6 +955,51 @@ test("replica restore escapes names, limits destination choices and suppresses b
  assert.doesNotMatch(run('data.destinations=[{type:"原服务器"}];archiveButtons()'),/archive-open/);
 });
 
+test("archive search, pagination and preview keep the chosen destination until the dialog closes",async()=>{
+ const {run}=consoleUI();
+ const detail=()=>run('$("#detail").innerHTML');
+ await run(`page="versions";dialog.showModal=()=>dialog.open=true;
+ const points={Destinations:["alpha","beta"],Items:[]},requests=[];
+ api=async(path,method,body)=>{
+  requests.push(path);
+  if(body)return {Copy:"7",Destination:body.Target};
+  return points;
+ };
+ archiveCommand("archive-open")`);
+ await run('$("#archiveFind").value=" vault ";$("#archiveDest").value="beta";archiveCommand("archive-search")');
+ assert.match(detail(),/value="beta" selected/);
+ await run('archiveCommand("archive-next","10")');
+ assert.equal(run("requests.at(-1)"),"archive-points?q=vault&before=10");
+ assert.match(detail(),/value="beta" selected/);
+ await run('archiveCommand("archive-preview","7")');
+ assert.equal(run("archiveView.plan.Destination"),"beta");
+ await run('$("#archiveDest").value=undefined;archiveCommand("archive-first")');
+ assert.match(detail(),/value="beta" selected/);
+ await run('points.Destinations=["alpha"];archiveCommand("archive-first")');
+ assert.match(detail(),/原目标不可用，请重新选择/);
+ const count=run("requests.length");
+ await assert.rejects(run('$("#archiveDest").value="";archiveCommand("archive-preview","7")'),/请重新选择/);
+ assert.equal(run("requests.length"),count);
+ await run('stopArchiveView();dialog.open=false;archiveCommand("archive-open")');
+ assert.doesNotMatch(detail(),/原目标不可用/);
+});
+
+test("pending archive searches keep the displayed cursor's filter and the latest destination",async()=>{
+ const {run}=consoleUI();
+ await run(`page="versions";dialog.open=true;archiveView={q:"old",seq:0};
+ $("#archiveDest").value="alpha";$("#archiveFind").value="new";
+ const requests=[],points={Destinations:["alpha","beta"],Items:[]};
+ api=path=>new Promise(resolve=>requests.push({path,resolve}));
+ const pending=archiveCommand("archive-search");
+ const next=archiveCommand("archive-next","10");
+ $("#archiveDest").value="beta";
+ requests[1].resolve(points);next`);
+ assert.equal(run("requests[1].path"),"archive-points?q=old&before=10");
+ await run("requests[0].resolve(points);pending");
+ assert.equal(run("archiveView.q"),"old");
+ assert.match(run('$("#detail").innerHTML'),/value="beta" selected/);
+});
+
 test("replica restore history shows progress but only queued items offer cancel",()=>{
  const {run}=consoleUI();
  const html=run(`archiveHistoryHTML({Items:[{id:"x",state:"running",phase:"恢复并读回文件 35% · 35/100 B"},

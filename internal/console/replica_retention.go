@@ -53,6 +53,20 @@ func (c *Console) replicaBudget(id string) error {
 	return c.db.Exec("UPDATE incidents SET closed=unixepoch() WHERE job=? AND kind=? AND closed IS NULL", rows[0][0], kind)
 }
 
+// Source version IDs and manifest digests are stored as lowercase hex. Intermediate
+// points that count towards Recent are not read by PrepareRemoval.
+func validCopyHex(value string, size int) bool {
+	if len(value) != size {
+		return false
+	}
+	for _, ch := range value {
+		if !(ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Console) replicaRetention(s session, id string, in action) (any, error) {
 	if s.Role != "admin" {
 		return nil, problem("仅管理员可管理副本保留规则")
@@ -61,7 +75,7 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
  EXISTS(SELECT 1 FROM alarms WHERE job=r.job) OR EXISTS(SELECT 1 FROM replica_differences WHERE replica=r.id),
  EXISTS(SELECT 1 FROM replica_drills WHERE replica=r.id AND state IN ('queued','running')),
  coalesce((SELECT version FROM replica_drills WHERE replica=r.id AND state='succeeded' ORDER BY ended DESC,rowid DESC LIMIT 1),''),
- EXISTS(SELECT 1 FROM plan_archives WHERE job=r.job)
+ EXISTS(SELECT 1 FROM plan_archives WHERE job=r.job),r.pool
  FROM replicas r LEFT JOIN replica_retention p ON p.replica=r.id WHERE r.id=?`, id)
 	if err != nil {
 		return nil, err
@@ -71,7 +85,7 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 	}
 	r := rows[0]
 	target, ok := c.targets[r[0]]
-	if !ok || target.Fingerprint() != r[1] {
+	if !ok || target.ID == "" || target.ID != r[12] || target.Fingerprint() != r[1] {
 		return nil, problem("目标配置已变化，请先核对存储池")
 	}
 	p := replicaPolicy{Enabled: r[3] == "1"}
@@ -94,7 +108,7 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 	copies, err := c.db.Query(`SELECT c.origin,c.state,c.data_time,c.bytes,c.checked,coalesce(g.published,c.checked),coalesce(g.locked_through,0),
  coalesce(k.locked,0),coalesce(k.requested,0),coalesce(b.status,''),
  EXISTS(SELECT 1 FROM deliveries WHERE origin=c.origin AND state IN ('running','previewing','downloading'))
- OR `+replicaInUse+`,x.state,x.ticket,x.detail,coalesce(x.due,0),EXISTS(SELECT 1 FROM readback_warnings WHERE copy=c.id),coalesce(l.protected_until,0)
+ OR `+replicaInUse+`,x.state,x.ticket,x.detail,coalesce(x.due,0),EXISTS(SELECT 1 FROM readback_warnings WHERE copy=c.id),coalesce(l.protected_until,0),c.digest
  FROM copies c LEFT JOIN replica_cleanup x ON x.copy=c.id LEFT JOIN replica_copy_facts g ON g.copy=c.id
  LEFT JOIN replica_lock_checks l ON l.copy=c.id AND l.checked=c.checked LEFT JOIN protection k ON k.id=c.origin
  LEFT JOIN snapshots b ON b.id=c.origin WHERE c.replica=? AND c.state<>'expired' ORDER BY `+dataTimeKey("c.data_time")+` DESC,c.id DESC`, id)
@@ -133,10 +147,12 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 		if d.ProtectedUntil, err = strconv.ParseInt(v[16], 10, 64); err != nil {
 			return nil, err
 		}
-		if d.Checked > 0 {
-			view.Used += d.Bytes
-		} else if d.State != "abandoned" {
-			view.Pending += d.Bytes
+		if d.Bytes >= 0 {
+			if d.Checked > 0 {
+				view.Used += d.Bytes
+			} else if d.State != "abandoned" {
+				view.Pending += d.Bytes
+			}
 		}
 		reasons := []string{}
 		if view.TimeInvalid {
@@ -146,7 +162,11 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 			reasons = append(reasons, "保留全部")
 		}
 		d.ReadbackWarning = v[15] == "1"
-		verified := d.State == "succeeded" && d.Checked > 0 && d.Checked <= at && d.Published > 0 && d.Published <= at
+		valid := d.Bytes >= 0 && validCopyHex(d.Origin, 32) && validCopyHex(v[17], sha256.Size*2)
+		verified := valid && d.State == "succeeded" && d.Checked > 0 && d.Checked <= at && d.Published > 0 && d.Published <= at
+		if !valid {
+			reasons = append(reasons, "副本版本、摘要或字节数异常")
+		}
 		if d.ReadbackWarning {
 			reasons = append(reasons, "文件读回失败，待整版复核")
 		} else if !verified {

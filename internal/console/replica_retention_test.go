@@ -127,6 +127,71 @@ func TestReplicaRetention(t *testing.T) {
 	must(t, e)
 }
 
+func TestReplicaRetentionAfterPrimaryExpiry(t *testing.T) {
+	f, a, job, target := replicaSetup(t)
+	c := f.c
+	rep := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	admin := session{Role: "admin", Name: "boss"}
+	policy := &replicaPolicy{Enabled: true, Recent: 2}
+	var ids []string
+	for range 3 {
+		a.key = token()
+		ids = append(ids, a.post(t, "jobs/"+job+"/runs", "{}"))
+		_, err := c.runOne(t.Context())
+		must(t, err)
+		_, err = c.copyOne(t.Context())
+		must(t, err)
+	}
+	preview := func() replicaPreview {
+		t.Helper()
+		v, err := c.replicaRetention(admin, rep, action{ReplicaPolicy: policy})
+		must(t, err)
+		return v.(replicaPreview)
+	}
+	v := preview()
+	if keeper, ok := cleanupCandidate(v, ids[0]); !ok || keeper != ids[2] {
+		t.Fatal("expected a candidate with two healthy replacements")
+	}
+	must(t, c.db.Exec("UPDATE replicas SET pool='different' WHERE id=?", rep))
+	if _, err := c.replicaRetention(admin, rep, action{}); err == nil {
+		t.Fatal("preview accepted a different pool")
+	}
+	must(t, c.db.Exec("UPDATE replicas SET pool=? WHERE id=?", target.ID, rep))
+	_, err := c.replicaRetention(admin, rep, action{ReplicaPolicy: policy, Token: v.Token})
+	must(t, err)
+	must(t, c.cleanupAction(admin, rep, "cleanup", action{Origin: ids[0], Name: ids[0], Token: preview().Token, Reason: "保留最近两份"}))
+	// The middle copy no longer has a primary against which to compare
+	// its ledger. Cleanup reads the oldest and newest copies only.
+	must(t, c.db.Exec("INSERT INTO removals(id,deleted) VALUES(?,1)", ids[1]))
+	must(t, c.db.Exec("UPDATE copies SET origin='invalid' WHERE origin=?", ids[1]))
+	if got := preview(); got.Candidates != 0 {
+		t.Fatal("invalid version ID counted toward recent copies")
+	}
+	must(t, c.db.Exec("UPDATE copies SET origin=? WHERE origin='invalid'", ids[1]))
+	must(t, c.db.Exec("UPDATE copies SET bytes=-1 WHERE origin=?", ids[1]))
+	if got := preview(); got.Candidates != 0 || got.Used != v.Used-v.Versions[1].Bytes {
+		t.Fatalf("negative size counted toward recent copies, candidates=%d", got.Candidates)
+	}
+	must(t, c.db.Exec("UPDATE copies SET bytes=?,digest=? WHERE origin=?", stamp(v.Versions[1].Bytes), strings.Repeat("z", 64), ids[1]))
+	if got := preview(); got.Candidates != 0 {
+		t.Fatal("invalid digest counted toward recent copies")
+	}
+	must(t, c.db.Exec("UPDATE replica_cleanup SET due=0 WHERE state='waiting'"))
+	ran, err := c.cleanupOne(t.Context())
+	must(t, err)
+	if !ran || preview().Versions[2].Cleanup != "blocked" {
+		t.Fatal("pending cleanup should be blocked")
+	}
+	dest := filepath.Join(t.TempDir(), "restored")
+	_, err = target.ReadArchive(t.Context(), filepath.Join(f.state, "config.json"), ids[0], dest, false)
+	must(t, err)
+	got, err := os.ReadFile(filepath.Join(dest, "报告"))
+	must(t, err)
+	if string(got) != "secret file" {
+		t.Fatal("unexpected restored content")
+	}
+}
+
 func TestReplicaChronologyAndDrillSelection(t *testing.T) {
 	f, a, job, _ := replicaSetup(t)
 	c := f.c

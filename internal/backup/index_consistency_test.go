@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -104,6 +105,74 @@ func TestDeliveryIndexVisibility(t *testing.T) {
 	must(t, s.db.Exec("INSERT INTO removals VALUES(?,0)", v.ID))
 	if _, err := s.Lookup(q); err == nil {
 		t.Fatal("pending removal still visible")
+	}
+}
+
+func TestRestoreRechecksIndexBeforePublication(t *testing.T) {
+	s, src := setup(t)
+	first := save(t, s, src)
+	must(t, os.WriteFile(filepath.Join(src, "keep"), []byte("next"), 0600))
+	next := save(t, s, src)
+	must(t, os.Rename(src, src+"-offline"))
+	out := t.TempDir()
+	_, err := s.Restore(t.Context(), first.ID, "", filepath.Join(out, "first"), false)
+	must(t, err)
+	checkProtection := func(want string) {
+		t.Helper()
+		rows, err := s.db.Query("SELECT id FROM protection WHERE drill=1")
+		must(t, err)
+		if len(rows) != 1 || rows[0][0] != want {
+			t.Errorf("last full restore changed: %v, want %s", rows, want)
+		}
+	}
+	checkProtection(first.ID)
+	for _, tc := range []struct{ name, selection, change string }{
+		{"size", "", "UPDATE snapshots SET bytes=bytes+1 WHERE id=?"},
+		{"status", "keep", "UPDATE snapshots SET status='suspect' WHERE id=?"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.Progress = func(stage string) {
+				if stage == "复制并读回恢复文件" {
+					must(t, s.db.Exec(tc.change, next.ID))
+				}
+			}
+			dest := filepath.Join(out, tc.name)
+			result, err := s.Restore(t.Context(), next.ID, tc.selection, dest, false)
+			if err == nil || result.State != "failed" {
+				t.Errorf("changed version accepted: %s, %v", result.State, err)
+			}
+			if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+				t.Error("published despite changed version")
+			}
+			checkProtection(first.ID)
+			rows, err := s.db.Query("SELECT result FROM audit WHERE action='restore' AND version=? ORDER BY seq DESC LIMIT 1", next.ID)
+			must(t, err)
+			if len(rows) != 1 || rows[0][0] != "failed" {
+				t.Errorf("restore audit: %v", rows)
+			}
+			must(t, s.db.Exec("UPDATE snapshots SET bytes=? WHERE id=?", strconv.FormatInt(next.Bytes, 10), next.ID))
+		})
+	}
+	s.Progress = func(string) {}
+	// A catalog write can still fail after the directory has been published.
+	must(t, s.db.Exec(`CREATE TRIGGER stop_protection BEFORE UPDATE OF drill ON protection
+ WHEN NEW.drill=1 BEGIN SELECT RAISE(ABORT,'test protection update'); END`))
+	result, err := s.Restore(t.Context(), next.ID, "", filepath.Join(out, "published"), false)
+	if err == nil || !strings.Contains(err.Error(), "恢复目录已生成") || result.State != "succeeded" {
+		t.Fatal("missing publication notice", result.State, err)
+	}
+	checkProtection(first.ID)
+	must(t, s.db.Exec("DROP TRIGGER stop_protection"))
+	dest := filepath.Join(out, "recovered")
+	_, err = s.Restore(t.Context(), next.ID, "", dest, false)
+	must(t, err)
+	checkProtection(next.ID)
+	for name, want := range map[string]string{"first": "keep", "published": "next", "recovered": "next"} {
+		got, err := os.ReadFile(filepath.Join(out, name, "keep"))
+		must(t, err)
+		if string(got) != want {
+			t.Errorf("%s: unexpected file contents", name)
+		}
 	}
 }
 
