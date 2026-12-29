@@ -116,7 +116,8 @@ func TestDeliveryCancelStaging(t *testing.T) {
 			work := privateWork(t)
 			data := make([]byte, 1<<20)
 			m := move{Action: action, Name: "keep", Entry: Entry{Mode: 0100600, Size: int64(len(data)), SHA256: digest(data), Path: []byte("keep")}}
-			op := installation{AgentPolicy: AgentPolicy{Work: work}, dir: filepath.Join(work, newID()), moves: []move{m}, result: &DeliveryReport{}}
+			op := testInstallation(t, AgentPolicy{Root: t.TempDir(), Work: work}, Delivery{ID: newID()})
+			op.moves = []move{m}
 			in := &cancelAfterRead{cancel: cancel, remaining: len(data)}
 			err := op.apply(ctx, in)
 			if !errors.Is(err, context.Canceled) || in.remaining != len(data)-4096 || op.result.Written != 0 {

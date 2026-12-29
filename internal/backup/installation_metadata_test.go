@@ -37,7 +37,7 @@ func (c *directoryChangeContext) Err() error {
 func TestInstallationDirectoryReplaced(t *testing.T) {
 	p := AgentPolicy{Root: t.TempDir(), Work: privateWork(t)}
 	q := Delivery{ID: newID(), Policy: "skip", Operation: "apply"}
-	i := &installation{AgentPolicy: p, Delivery: q, root: syncTestDir(t, p.Root, unix.O_RDONLY), dir: filepath.Join(p.Work, q.ID), result: &DeliveryReport{}}
+	i := testInstallation(t, p, q)
 	dir := filepath.Join(i.Root, "docs")
 	must(t, os.Mkdir(dir+".other", 0750))
 	must(t, os.WriteFile(filepath.Join(dir+".other", "keep"), []byte("existing"), 0600))
@@ -72,7 +72,7 @@ func TestInstallationDirectoryReplaced(t *testing.T) {
 func TestInstallationMergeReadOnlyRollback(t *testing.T) {
 	p := AgentPolicy{Root: t.TempDir(), Work: privateWork(t), Replace: true}
 	q := Delivery{ID: newID(), Policy: "replace", Operation: "apply"}
-	i := &installation{AgentPolicy: p, Delivery: q, root: syncTestDir(t, p.Root, unix.O_RDONLY), dir: filepath.Join(p.Work, q.ID), result: &DeliveryReport{}}
+	i := testInstallation(t, p, q)
 	dir := filepath.Join(i.Root, "docs")
 	must(t, os.Mkdir(dir, 0700))
 	must(t, os.WriteFile(filepath.Join(dir, "keep"), []byte("other"), 0400))
@@ -108,21 +108,20 @@ func TestInstallationMergeReadOnlyRollback(t *testing.T) {
 	}
 	check()
 	i.Operation = "rollback"
-	work := syncTestDir(t, i.Work, unix.O_RDONLY)
 	// The file still matches the journal even when another directory
 	// has taken the place of its parent. Do not exchange it there.
 	must(t, os.Rename(dir, dir+".original"))
 	must(t, os.Mkdir(dir, 0700))
 	must(t, os.Rename(filepath.Join(dir+".original", "doc"), filepath.Join(dir, "doc")))
 	i.result = &DeliveryReport{}
-	if err := i.rollback(t.Context(), work); !errors.Is(err, changed) || i.result.Written != 0 || state("docs/doc") != current {
+	if err := i.rollback(t.Context()); !errors.Is(err, changed) || i.result.Written != 0 || state("docs/doc") != current {
 		t.Fatalf("rollback into a different parent: %v, %v", i.result, err)
 	}
 	must(t, os.Rename(filepath.Join(dir, "doc"), filepath.Join(dir+".original", "doc")))
 	must(t, os.Remove(dir))
 	must(t, os.Rename(dir+".original", dir))
 	i.result = &DeliveryReport{}
-	must(t, i.rollback(t.Context(), work))
+	must(t, i.rollback(t.Context()))
 	if i.result.Written != 1 || i.result.State != "succeeded" || state("docs/doc") != old {
 		t.Fatal("read-only original not restored", i.result)
 	}
@@ -134,7 +133,7 @@ func TestInstallationChildParentReplaced(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			p := AgentPolicy{Root: t.TempDir(), Work: privateWork(t)}
 			q := Delivery{ID: newID(), Policy: "skip", Operation: "apply"}
-			i := &installation{AgentPolicy: p, Delivery: q, root: syncTestDir(t, p.Root, unix.O_RDONLY), dir: filepath.Join(p.Work, q.ID), result: &DeliveryReport{}}
+			i := testInstallation(t, p, q)
 			dir := filepath.Join(p.Root, "docs")
 			must(t, os.Mkdir(dir+".other", 0700))
 			child := Entry{Path: []byte("docs/new"), Mode: unix.S_IFDIR | 0700}

@@ -31,7 +31,7 @@ type move struct {
 type installation struct {
 	AgentPolicy
 	Delivery
-	root        int
+	root, work  int
 	previewRoot fileState
 	dir         string
 	result      *DeliveryReport
@@ -230,19 +230,33 @@ func planDigest(policy AgentPolicy, root fileState, moves []move, action string)
 	}
 	return digest(raw), nil
 }
+
+// Keep the rollback journal and staged files together even if a configured
+// directory moves during the transfer. Only publish under the original names.
+func (i *installation) parentsCurrent() bool {
+	return archiveRootCurrent(i.root, i.Root) && archiveRootCurrent(i.work, i.Work)
+}
+
+func (i *installation) current(stage int) bool {
+	return i.parentsCurrent() && archiveRootCurrent(stage, i.dir)
+}
+
 func (i *installation) apply(ctx context.Context, in io.Reader) error {
-	if err := os.Mkdir(i.dir, 0700); err != nil {
+	if !i.parentsCurrent() {
+		return changed
+	}
+	if err := unix.Mkdirat(i.work, i.ID, 0700); err != nil {
 		return errors.New("计划已使用或回退目录不可写")
 	}
-	if err := syncDir(i.Work); err != nil {
+	if err := unix.Fsync(i.work); err != nil {
 		return err
 	}
-	stage, err := os.Open(i.dir)
+	fd, err := directory(i.work, i.ID)
 	if err != nil {
 		return err
 	}
-	defer stage.Close()
-	fd := int(stage.Fd())
+	defer unix.Close(fd)
+	stage := dirFDPath(fd)
 	for n := range i.moves {
 		if err = ctx.Err(); err != nil {
 			return err
@@ -252,7 +266,7 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 			continue
 		}
 		slot := fmt.Sprint(n)
-		path := filepath.Join(i.dir, slot)
+		path := filepath.Join(stage, slot)
 		if m.Action == "skip" {
 			if _, err = io.CopyN(io.Discard, readbackReader{ctx, in}, m.Entry.Size); err != nil {
 				return err
@@ -283,14 +297,17 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if err = writeNew(filepath.Join(i.dir, "journal.json"), raw); err != nil {
+	if err = writeNew(filepath.Join(stage, "journal.json"), raw); err != nil {
 		return err
 	}
-	if err = stage.Sync(); err != nil {
+	if err = unix.Fsync(fd); err != nil {
 		return err
 	}
 	if err = ctx.Err(); err != nil {
 		return err
+	}
+	if !i.current(fd) {
+		return changed
 	}
 	// The transfer may have taken hours. Check every precondition again
 	// before exposing even the first file. Individual swaps recheck too.
@@ -349,6 +366,9 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 			}
 			continue
 		}
+		if !i.Isolated && !i.current(fd) {
+			return changed
+		}
 		if err = dirMeta(dest, m, i.Delivery.Owners); err != nil {
 			if errors.Is(err, changed) {
 				return fmt.Errorf("设置目录 %q 属性失败: %w", m.Name, err)
@@ -363,13 +383,22 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 		if err = unix.Fsync(dest); err != nil {
 			return err
 		}
+		if !i.current(fd) || !archiveRootCurrent(dest, filepath.Join(stage, "payload")) {
+			return changed
+		}
 		if err = unix.Renameat2(fd, "payload", i.root, i.ID, unix.RENAME_NOREPLACE); err != nil {
 			return err
 		}
 		i.result.Written = staged
-		if err = errors.Join(unix.Fsync(i.root), stage.Sync()); err != nil {
+		err = errors.Join(unix.Fsync(i.root), unix.Fsync(fd))
+		if !i.current(fd) || !archiveRootCurrent(dest, filepath.Join(i.Root, i.ID)) {
+			return errors.Join(ErrRestorePublishedChanged, err)
+		}
+		if err != nil {
 			return fmt.Errorf("隔离目录已发布，但目录同步失败，请核对恢复结果: %w", err)
 		}
+	} else if !i.current(fd) {
+		return changed
 	}
 	i.result.State = "succeeded"
 	if i.result.Skipped > 0 {
@@ -500,6 +529,9 @@ func (i *installation) installOne(ctx context.Context, root, stage, n int, m *mo
 		}
 	}
 	if m.Entry.Mode&unix.S_IFMT == unix.S_IFDIR {
+		if !i.Isolated && !i.current(stage) {
+			return false, changed
+		}
 		return makeDirectory(parent, m)
 	}
 	base := filepath.Base(m.Name)
@@ -539,6 +571,9 @@ func (i *installation) installOne(ctx context.Context, root, stage, n int, m *mo
 	}
 	if err = ctx.Err(); err != nil {
 		return false, err
+	}
+	if !i.Isolated && !i.current(stage) {
+		return false, changed
 	}
 	if err = unix.Renameat2(stage, slot, parent, base, flags); err != nil {
 		return false, err
@@ -619,9 +654,12 @@ func (i *installation) matches(ctx context.Context, j journal) bool {
 	return err == nil && before == i.Before
 }
 
-func (i *installation) rollback(ctx context.Context, work int) error {
+func (i *installation) rollback(ctx context.Context) error {
+	if !i.parentsCurrent() {
+		return changed
+	}
 	missing := errors.New("未找到可核对的回退记录")
-	stage, err := directory(work, i.ID)
+	stage, err := directory(i.work, i.ID)
 	if err != nil {
 		return missing
 	}
@@ -675,6 +713,9 @@ func (i *installation) rollback(ctx context.Context, work int) error {
 				return fmt.Errorf("回退 %q 失败: %w", m.Name, err)
 			}
 		}
+	}
+	if !i.current(stage) {
+		return changed
 	}
 	i.result.State = "succeeded"
 	return nil

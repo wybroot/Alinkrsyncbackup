@@ -376,9 +376,9 @@ func receive(ctx context.Context, p AgentPolicy, pub ed25519.PublicKey, in io.Re
 		return result, err
 	}
 	defer root.Close()
-	op := installation{AgentPolicy: p, Delivery: q, root: int(root.Fd()), dir: filepath.Join(p.Work, q.ID), result: &result}
+	op := installation{AgentPolicy: p, Delivery: q, root: int(root.Fd()), work: int(work.Fd()), dir: filepath.Join(p.Work, q.ID), result: &result}
 	if q.Operation == "rollback" {
-		err = op.rollback(ctx, int(work.Fd()))
+		err = op.rollback(ctx)
 		return result, err
 	}
 	if q.Operation != "preview" && q.Operation != "apply" {

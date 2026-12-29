@@ -20,6 +20,16 @@ func syncTestDir(t *testing.T, path string, flags int) int {
 	return fd
 }
 
+func testInstallation(t *testing.T, p AgentPolicy, q Delivery) *installation {
+	t.Helper()
+	return &installation{
+		AgentPolicy: p, Delivery: q, result: &DeliveryReport{},
+		root: syncTestDir(t, p.Root, unix.O_RDONLY),
+		work: syncTestDir(t, p.Work, unix.O_RDONLY),
+		dir:  filepath.Join(p.Work, q.ID),
+	}
+}
+
 func syncTestPlan(t *testing.T, isolated bool) *installation {
 	t.Helper()
 	p := AgentPolicy{Root: t.TempDir(), Work: privateWork(t), Replace: true}
@@ -27,7 +37,7 @@ func syncTestPlan(t *testing.T, isolated bool) *installation {
 	if !isolated {
 		must(t, os.WriteFile(filepath.Join(p.Root, "doc"), []byte("old"), 0640))
 	}
-	i := &installation{AgentPolicy: p, Delivery: q, root: syncTestDir(t, p.Root, unix.O_RDONLY), dir: filepath.Join(p.Work, q.ID), result: &DeliveryReport{}}
+	i := testInstallation(t, p, q)
 	entry := Entry{Path: []byte("doc"), Mode: unix.S_IFREG | 0600, Size: 3, SHA256: digest([]byte("new"))}
 	must(t, i.plan(t.Context(), []Entry{entry}))
 	i.Before = i.result.Before
@@ -95,7 +105,7 @@ func TestInstallationRollbackResync(t *testing.T) {
 	}
 	i.Operation = "rollback"
 	i.result = &DeliveryReport{}
-	must(t, i.rollback(t.Context(), syncTestDir(t, i.Work, unix.O_RDONLY)))
+	must(t, i.rollback(t.Context()))
 	if i.result.Written != 0 || i.result.Unchanged != 1 || i.result.State != "succeeded" {
 		t.Fatal(i.result)
 	}
@@ -109,7 +119,7 @@ func TestInstallationRollbackResync(t *testing.T) {
 	check(m.New, m.Old)
 	i.Operation = "rollback"
 	i.result = &DeliveryReport{}
-	must(t, i.rollback(t.Context(), syncTestDir(t, i.Work, unix.O_RDONLY)))
+	must(t, i.rollback(t.Context()))
 	if i.result.Written != 1 || i.result.Unchanged != 0 {
 		t.Fatal(i.result)
 	}
