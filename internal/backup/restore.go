@@ -236,13 +236,19 @@ func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection,
 	defer pending.close()
 	stage := dirFDPath(pending.fd)
 	var written []Entry
+	// A path restore creates its ancestors too. Apply their signed
+	// metadata last, without counting them as explicitly restored items.
+	ancestors := 0
 	for _, e := range entries {
 		if err = ctx.Err(); err != nil {
 			return result, err
 		}
 		name := string(e.Path)
 		if selection != "" && name != selection && !strings.HasPrefix(name, selection+"/") {
-			continue
+			if e.Mode&unix.S_IFMT != unix.S_IFDIR || !strings.HasPrefix(selection, name+"/") {
+				continue
+			}
+			ancestors++
 		}
 		target := filepath.Join(stage, name)
 		if err = os.MkdirAll(filepath.Dir(target), 0700); err != nil {
@@ -268,7 +274,7 @@ func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection,
 		}
 		written = append(written, e)
 	}
-	if len(written) == 0 {
+	if len(written) == ancestors {
 		return result, errors.New("没有可恢复的条目")
 	}
 	for i := len(written) - 1; i >= 0; i-- {
@@ -297,11 +303,11 @@ func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection,
 	}
 	if err = pending.publish(ctx, dest); err != nil {
 		if errors.Is(err, ErrRestoreSync) {
-			result.Restored = len(written)
+			result.Restored = len(written) - ancestors
 		}
 		return result, err
 	}
-	result.Restored = len(written)
+	result.Restored = len(written) - ancestors
 	result.State = "succeeded"
 	if len(result.Warnings) > 0 {
 		result.State = "partial"
