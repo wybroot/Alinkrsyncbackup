@@ -283,7 +283,14 @@ async function api(path,method="GET",body){
   if(res.status===401&&started===generation&&headers["X-CSRF-Token"]===(data?.me.CSRF||""))signedOut();
   throw Object.assign(Error((await res.text()).trim()||"请求失败"),{status:res.status});
  }
- return path==="restores/download"?res.blob():res.json();
+ if(path!=="restores/download")return res.json();
+ const incomplete="下载不完整，请检查网络连接，若反复失败请联系管理员校验版本";
+ let file;
+ try{file=await res.blob()}catch{throw Error(incomplete)}
+ // Fetch decodes compressed responses, but Content-Length counts wire bytes.
+ const length=res.headers.get("Content-Length");
+ if(length!==null&&!res.headers.get("Content-Encoding")&&file.size!==Number(length))throw Error(incomplete);
+ return file;
 }
 function runMetrics(r){
  const details=[];

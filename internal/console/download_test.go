@@ -93,15 +93,25 @@ func TestDownloadRevocation(t *testing.T) {
 		t.Fatal(complete.Code, complete.Body.Len())
 	}
 	a := f.login(t, "reader", "restorer", "web")
+	checkInterruptedDownload(t, a, version, "secret", content, func() {
+		f.c.mu.Lock()
+		defer f.c.mu.Unlock()
+		delete(f.c.sessions, a.cookie.Value)
+	})
+	empty := perform("download", "", "empty")
+	if empty.Code != 200 || empty.Body.Len() != 0 || empty.Header().Get("Content-Length") != "0" {
+		t.Fatal(empty.Code, empty.Body.Len())
+	}
+}
+
+func checkInterruptedDownload(t *testing.T, a *client, version, name string, content []byte, after func()) {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		f.handler.ServeHTTP(&revokingRecorder{ResponseWriter: w, after: func() {
-			f.c.mu.Lock()
-			defer f.c.mu.Unlock()
-			delete(f.c.sessions, a.cookie.Value)
-		}}, r)
+		a.f.handler.ServeHTTP(&revokingRecorder{ResponseWriter: w, after: after}, r)
 	}))
 	defer server.Close()
-	req, err := http.NewRequestWithContext(t.Context(), "POST", server.URL+"/api/v1/restores/download", strings.NewReader(`{"Version":"`+version+`","Path":"secret"}`))
+	body := fmt.Sprintf(`{"Version":%q,"Path":%q}`, version, name)
+	req, err := http.NewRequestWithContext(t.Context(), "POST", server.URL+"/api/v1/restores/download", strings.NewReader(body))
 	must(t, err)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-CSRF-Token", a.csrf)
@@ -110,11 +120,59 @@ func TestDownloadRevocation(t *testing.T) {
 	must(t, err)
 	defer resp.Body.Close()
 	payload, err := io.ReadAll(resp.Body)
-	if !errors.Is(err, io.ErrUnexpectedEOF) || len(payload) != downloadChunk || resp.ContentLength != int64(len(content)) {
-		t.Fatal(resp.Status, len(payload), resp.ContentLength, err)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || !bytes.Equal(payload, content[:downloadChunk]) || resp.ContentLength != int64(len(content)) {
+		t.Errorf("received %d/%d bytes, error %v", len(payload), resp.ContentLength, err)
 	}
-	empty := perform("download", "", "empty")
-	if empty.Code != 200 || empty.Body.Len() != 0 || empty.Header().Get("Content-Length") != "0" {
-		t.Fatal(empty.Code, empty.Body.Len())
+}
+
+// Change the synthetic snapshot only after verification and the first HTTP
+// write. A client must not receive a complete response for mixed contents.
+func TestDownloadChangedDuringTransfer(t *testing.T) {
+	for _, mode := range []string{"same-size", "growth", "truncated"} {
+		t.Run(mode, func(t *testing.T) {
+			f := setup(t)
+			owner := f.login(t, "boss", "admin", "")
+			job := owner.job(t)
+			content := bytes.Repeat([]byte("a"), downloadChunk+7)
+			must(t, os.WriteFile(filepath.Join(f.src, "sample"), content, 0600))
+			version := owner.post(t, "jobs/"+job+"/runs", "{}")
+			_, err := f.c.runOne(t.Context())
+			must(t, err)
+			must(t, os.Rename(f.src, f.src+".offline"))
+			path := filepath.Join(f.c.store.Pool, "snapshots", version, "tree", "sample")
+			st, err := os.Stat(path)
+			must(t, err)
+			updated := bytes.Clone(content)
+			switch mode {
+			case "same-size":
+				updated[downloadChunk] = 'b'
+			case "growth":
+				updated = append(updated, 'c')
+			case "truncated":
+				updated = updated[:downloadChunk]
+			}
+			a := f.login(t, "reader", "restorer", "web")
+			checkInterruptedDownload(t, a, version, "sample", content, func() {
+				if err := os.WriteFile(path, updated, 0600); err != nil {
+					t.Error(err)
+				}
+				if err := os.Chtimes(path, st.ModTime(), st.ModTime()); err != nil {
+					t.Error(err)
+				}
+			})
+			rows, err := f.c.db.Query(`SELECT d.state,d.phase,a.outcome FROM deliveries d JOIN activity a
+ ON a.target=d.id||' '||d.origin AND a.actor=d.actor
+ WHERE d.actor='reader' AND d.origin=? AND a.action='恢复 download failed'`, version)
+			must(t, err)
+			if len(rows) != 1 || rows[0][0] != "failed" || !strings.Contains(rows[0][1], "下载") || rows[0][2] != "failed" {
+				t.Fatalf("download result and audit: %v", rows)
+			}
+			must(t, os.WriteFile(path, content, 0600))
+			must(t, os.Chtimes(path, st.ModTime(), st.ModTime()))
+			got := a.call(t, "POST", "restores/download", `{"Version":"`+version+`","Path":"sample"}`, 200)
+			if !bytes.Equal([]byte(got), content) {
+				t.Fatal("download after repair differs from original")
+			}
+		})
 	}
 }

@@ -28,6 +28,21 @@ test("replica reads allow five minutes without extending ordinary requests",asyn
  assert.equal(await run('api("archive-restores/1/retry-preview","POST",{})'),30000);
  assert.equal(await run('api("restores/apply","POST",{})'),21600000);
 });
+test("primary download rejects interrupted bodies and incomplete uncompressed files",async()=>{
+ const {run}=consoleUI();
+ run(`let length="5",encoding=null,blob=async()=>new Blob(["abc"]);
+  fetch=async()=>({ok:true,blob,headers:{get:key=>key==="Content-Length"?length:encoding}})`);
+ const download=()=>run('api("restores/download","POST",{})');
+ await assert.rejects(download(),/下载不完整/);
+ run('length="3"');
+ assert.equal(await (await download()).text(),"abc");
+ run('length="23";encoding="gzip"');
+ assert.equal(await (await download()).text(),"abc");
+ run('encoding=null;length="0";blob=async()=>new Blob([])');
+ assert.equal((await download()).size,0);
+ run('blob=async()=>{throw Error("stream interrupted")}');
+ await assert.rejects(download(),/下载不完整/);
+});
 test("audit filters, escaped content and spreadsheet formula protection",()=>{
  const {run,html}=consoleUI();
  run('page="audit";data.audit=[{at:"500",actor:"@worker",action:"<img>",target:" =1",outcome:"failed"}];data.nextAudit="500.1.11";render()');

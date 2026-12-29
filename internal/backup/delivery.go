@@ -140,8 +140,15 @@ func (s *Store) selected(ctx context.Context, q Delivery) ([]Entry, error) {
 	return selectEntries(entries, q.Path, q.Paths)
 }
 
-// Download returns a verified private file descriptor, never a path supplied by a browser.
-func (s *Store) Download(ctx context.Context, q Delivery) (*os.File, error) {
+// DownloadFile keeps the signed expectations with the open file so the
+// sender can check the actual bytes read after the initial verification.
+type DownloadFile struct {
+	*os.File
+	Size   int64
+	SHA256 string
+}
+
+func (s *Store) Download(ctx context.Context, q Delivery) (*DownloadFile, error) {
 	entries, err := s.selected(ctx, q)
 	if err != nil {
 		return nil, err
@@ -155,7 +162,16 @@ func (s *Store) Download(ctx context.Context, q Delivery) (*os.File, error) {
 			return nil, err
 		}
 		defer tree.Close()
-		return tree.OpenFile(q.Path, os.O_RDONLY|unix.O_NOFOLLOW, 0)
+		f, err := tree.OpenFile(q.Path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+		if err != nil {
+			return nil, err
+		}
+		info, err := f.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Size() != e.Size {
+			f.Close()
+			return nil, errors.Join(errors.New("下载对象已变化"), err)
+		}
+		return &DownloadFile{File: f, Size: e.Size, SHA256: e.SHA256}, nil
 	}
 	return nil, errors.New("请选择一个普通文件")
 }

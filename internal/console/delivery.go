@@ -368,15 +368,9 @@ var errReadRevoked = errors.New("登录已失效或读取权限已撤销")
 
 const downloadChunk = 256 << 10
 
-func (c *Console) streamDownload(w http.ResponseWriter, r *http.Request, s session, f *os.File, name string) (bool, error) {
-	info, err := f.Stat()
-	if err != nil {
-		return false, err
-	}
-	if !info.Mode().IsRegular() {
-		return false, errors.New("下载对象已变化")
-	}
-	left := info.Size()
+func (c *Console) streamDownload(w http.ResponseWriter, r *http.Request, s session, f *backup.DownloadFile, name string) (bool, error) {
+	left := f.Size
+	sum := sha256.New()
 	buf := make([]byte, min(left, downloadChunk))
 	sent := false
 	for {
@@ -385,7 +379,16 @@ func (c *Console) streamDownload(w http.ResponseWriter, r *http.Request, s sessi
 		}
 		block := buf[:min(left, int64(len(buf)))]
 		if _, err := io.ReadFull(f, block); err != nil {
-			return sent, err
+			return sent, fmt.Errorf("下载文件读取不完整: %w", err)
+		}
+		sum.Write(block)
+		// Withhold the last block until the transmitted bytes match the
+		// manifest. Once the full Content-Length is sent we cannot fail it.
+		if int64(len(block)) == left {
+			info, err := f.Stat()
+			if err != nil || info.Size() != f.Size || fmt.Sprintf("%x", sum.Sum(nil)) != f.SHA256 {
+				return sent, errors.Join(errors.New("下载内容或长度与签名清单不一致，请重新校验版本"), err)
+			}
 		}
 		if !c.stillAuthorized(r, s) {
 			return sent, errReadRevoked
