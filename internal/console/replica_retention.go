@@ -22,6 +22,7 @@ type replicaPoint struct {
 	Bytes, Published, Checked, LockedThrough int64
 	ProtectedUntil                           int64 `json:",omitempty"`
 	Candidate, ReadbackWarning               bool
+	Retrying                                 bool   `json:",omitempty"`
 	Keeper                                   string `json:",omitempty"`
 }
 
@@ -120,6 +121,7 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 	var keeperAt, cutoff time.Time
 	for pos, v := range copies {
 		d := replicaPoint{Origin: v[0], State: v[1], DataTime: v[2], Cleanup: v[11], Ticket: v[12], Detail: v[13]}
+		d.Retrying = d.Cleanup == "deleting" && d.Detail != cleanupStarted && d.Detail != ""
 		if d.Due, err = strconv.ParseInt(v[14], 10, 64); err != nil {
 			return nil, err
 		}

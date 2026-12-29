@@ -64,6 +64,10 @@ func cleanupCandidate(v replicaPreview, origin string) (string, bool) {
 	return "", false
 }
 
+// The existing journal stores this marker until a deletion first fails.
+// Keep it stable so upgrades can distinguish retries from fresh work.
+const cleanupStarted = "执行中"
+
 type cleanupWork struct {
 	copy, replica, ticket, origin, job, sum, manifest string
 	preview                                           string
@@ -184,7 +188,7 @@ func (c *Console) cleanupOne(parent context.Context) (bool, error) {
 				if e := c.validateCleanup(&w); e != nil {
 					return e
 				}
-				if e := c.db.Exec("UPDATE replica_cleanup SET state='deleting',manifest=?,detail='执行中' WHERE copy=?", manifest, w.copy); e != nil {
+				if e := c.db.Exec("UPDATE replica_cleanup SET state='deleting',manifest=?,detail=? WHERE copy=?", manifest, cleanupStarted, w.copy); e != nil {
 					return e
 				}
 				if e := c.db.Exec("UPDATE copies SET state='retiring',phase='清理副本中' WHERE id=?", w.copy); e != nil {

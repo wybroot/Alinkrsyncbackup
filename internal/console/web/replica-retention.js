@@ -68,7 +68,8 @@ function cleanupTable(view,enabled){
  (!enabled?'<p class="alert">复制任务已暂停，不能申请清理。</p>':"")+
  table("已保存规则下的副本",["版本 / 数据时间","逻辑大小","判定与状态","操作"],view.Versions.map((d,i)=>{
   const waiting=d.Cleanup==="waiting",running=d.Cleanup==="deleting",blocked=d.Cleanup==="blocked";
-  const status=waiting?"最早执行 · "+when(d.Due):running?"清理中":blocked?"清理已停止":"";
+  const progress=d.Retrying?"清理未完成 · 最早重试 "+when(d.Due):"清理中";
+  const status=waiting?"最早执行 · "+when(d.Due):running?progress:blocked?"清理已停止":"";
   const control=waiting?"撤销申请":enabled&&d.Candidate&&!running?"申请清理":"";
   return [esc(d.Origin)+"<small>"+when(d.DataTime)+"</small>",size(d.Bytes),
    esc(d.Reason)+(d.Keeper?"<small>保留并复核 "+esc(d.Keeper)+"</small>":"")+"<small>"+esc(status)+"</small><small>"+esc(d.Detail)+"</small>",

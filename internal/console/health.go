@@ -110,14 +110,19 @@ func (c *Console) health(s session, dashboard map[string]any, at int64) (healthV
 		counts[row["replica"]] = row["count"]
 	}
 	if s.Role == "admin" {
-		stopped, e := c.records("job name target count", `SELECT p.id,p.name,r.target,count(*) FROM replica_cleanup x
+		cleanups, e := c.records("job name target state count", `SELECT p.id,p.name,r.target,x.state,count(*) FROM replica_cleanup x
  JOIN copies c ON c.id=x.copy JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
- WHERE x.state='blocked' AND `+jobScopeSQL+` GROUP BY p.id,r.target`, s.Scope)
+ WHERE (x.state='blocked' OR (x.state='deleting' AND x.detail NOT IN ('',?))) AND `+jobScopeSQL+`
+ GROUP BY p.id,r.target,x.state ORDER BY p.id,r.target,x.state`, cleanupStarted, s.Scope)
 		if e != nil {
 			return h, e
 		}
-		for _, row := range stopped {
-			add("replica", "warning", row["job"], row["name"], row["target"], row["count"]+" 份副本清理已停止，请在安全清理中核对后撤销或重新申请")
+		for _, row := range cleanups {
+			message := " 份副本清理已停止，请在安全清理中核对后撤销或重新申请"
+			if row["state"] == "deleting" {
+				message = " 份副本清理未完成，系统将自动重试，请在安全清理中核对目标与保留副本"
+			}
+			add("replica", "warning", row["job"], row["name"], row["target"], row["count"]+message)
 		}
 	}
 	for _, r := range replicas {

@@ -224,6 +224,42 @@ func TestReplicaCleanupRetryBeforeUnlink(t *testing.T) {
 	must(t, e)
 	must(t, f.c.db.Exec("INSERT INTO replica_cleanup(copy,ticket,state,due,manifest) VALUES(1,?,'deleting',0,?)", token(), manifest))
 	must(t, f.c.db.Exec("UPDATE copies SET state='retiring' WHERE id=1"))
+	must(t, f.c.db.Exec("UPDATE replica_cleanup SET detail=? WHERE copy=1", cleanupStarted))
+	op := f.login(t, "staff", "operator", "web")
+	checkRetry := func(want bool) {
+		t.Helper()
+		for _, who := range []*client{a, op} {
+			var view struct{ Health healthView }
+			must(t, json.Unmarshal([]byte(who.call(t, "GET", "dashboard?health=1", "", 200)), &view))
+			found := false
+			for _, r := range view.Health.Risks {
+				if r["area"] == "replica" && r["job"] == job && r["location"] == "vault" && strings.Contains(r["message"], "清理未完成") {
+					if !strings.Contains(r["message"], "自动重试") || strings.Contains(r["message"], "撤销") {
+						t.Fatal(r)
+					}
+					found = true
+				}
+			}
+			if found != (want && who == a) {
+				t.Fatal("unexpected retry visibility", view.Health.Risks)
+			}
+		}
+		var preview replicaPreview
+		must(t, json.Unmarshal([]byte(a.call(t, "POST", "replicas/"+rep+"/retention", "{}", 200)), &preview))
+		retrying := false
+		for _, point := range preview.Versions {
+			if point.Retrying {
+				if point.Origin != old.ID || point.Due <= now() || point.Cleanup != "deleting" {
+					t.Fatal(point)
+				}
+				retrying = true
+			}
+		}
+		if retrying != want {
+			t.Fatal("unexpected retry status", preview.Versions)
+		}
+	}
+	checkRetry(false)
 	retry := func() {
 		t.Helper()
 		must(t, f.c.db.Exec("UPDATE replica_cleanup SET due=0 WHERE copy=1"))
@@ -247,6 +283,10 @@ func TestReplicaCleanupRetryBeforeUnlink(t *testing.T) {
 	commit := filepath.Join(target.Root, keep.ID+".commit")
 	must(t, os.Rename(commit, commit+".offline"))
 	protected()
+	checkRetry(true)
+	// The original RC2 release used a different retry message.
+	must(t, f.c.db.Exec("UPDATE replica_cleanup SET detail='清理未完成，请核对目标和对象，5 分钟后重试' WHERE copy=1"))
+	checkRetry(true)
 	must(t, os.Rename(commit+".offline", commit))
 	parts, e := filepath.Glob(filepath.Join(target.Root, keep.ID+"-*.bin"))
 	must(t, e)
@@ -288,5 +328,6 @@ func TestReplicaCleanupRetryBeforeUnlink(t *testing.T) {
 	if len(rows) != 1 || rows[0][0] != old.ID {
 		t.Fatal(rows)
 	}
+	checkRetry(false)
 	must(t, target.Recheck(t.Context(), f.c.store.Config, job, replacement, nil))
 }

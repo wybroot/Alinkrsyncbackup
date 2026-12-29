@@ -862,6 +862,17 @@ test("cleanup works on saved local policies with explicit per-version withdrawal
  assert.doesNotMatch(run('cleanupTable(cleanupView,true)'),/data-cleanup/);
 });
 
+test("retrying a committed cleanup shows its deadline without withdrawal",()=>{
+ const {run}=consoleUI();
+ run('const retryView={Driver:"nas",Versions:[{Origin:"old",Cleanup:"deleting",Due:1800000000,Detail:"<check>",Bytes:1}]}');
+ assert.doesNotMatch(run('cleanupTable(retryView,true)'),/最早重试/);
+ run('retryView.Versions[0].Retrying=true');
+ const html=run('cleanupTable(retryView,false)');
+ assert.ok(html.includes("最早重试 "+run("when(1800000000)")));
+ assert.match(html,/&lt;check&gt;/);
+ assert.doesNotMatch(html,/data-cleanup|<check>/);
+});
+
 test("batch picker groups schedules and excludes inspections and drills",()=>{
  const {run}=consoleUI();
  const html=run(`const s={Job:"j",Task:"<job>",Kind:"backup",Conflict:"risk"};
