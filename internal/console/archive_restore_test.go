@@ -9,6 +9,67 @@ import (
 	"testing"
 )
 
+func TestArchiveCandidatePagination(t *testing.T) {
+	f, a, job, vault := replicaSetup(t)
+	c := f.c
+	c.destinations = map[string]backup.Destination{"safe": {Root: t.TempDir(), Work: t.TempDir(), Isolated: true, Allow: []string{"boss"}}}
+	stable := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	other := backup.Target{Driver: "local", Root: t.TempDir(), ID: "second-pool"}
+	c.targets["other"] = other
+	must(t, c.db.Exec("INSERT INTO replicas(id,job,target,pool,config) VALUES('second',?,'other',?,?)", job, other.ID, other.Fingerprint()))
+	// Put more than a page of newer copies ahead of the two stable points.
+	must(t, c.db.Exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<53)
+ INSERT INTO copies(id,replica,origin,data_time,digest,bytes,state,checked)
+ SELECT n,CASE WHEN n<=2 THEN ? ELSE 'second' END,'v'||n,'2026-01-01T00:00:00Z','digest',11,'succeeded',1 FROM seq`, stable))
+	check := func(url, ids string) {
+		t.Helper()
+		var page struct {
+			Items []record
+			Next  string
+		}
+		raw := a.call(t, "GET", url, "", 200)
+		must(t, json.Unmarshal([]byte(raw), &page))
+		var got []string
+		for _, row := range page.Items {
+			got = append(got, row["id"])
+		}
+		if strings.Join(got, ",") != ids || page.Next != "" {
+			t.Errorf("%s got %d items, next %q, want [%s] with no next page", url, len(got), page.Next, ids)
+		}
+		if strings.Contains(raw, vault.Root) || strings.Contains(raw, other.Fingerprint()) {
+			t.Error("target settings exposed")
+		}
+	}
+	const bases = "archive-points/2/bases?target=safe"
+	check("archive-points?before=4", "3,2,1")
+	check(bases+"&before=4", "3,1")
+	changed := other
+	changed.Root = t.TempDir()
+	c.targets["other"] = changed
+	check("archive-points", "2,1")
+	check(bases, "1")
+	check("archive-points?q=other", "")
+	a.call(t, "POST", "archive-points/3/preview", `{"Target":"safe"}`, 403)
+	delete(c.targets, "other")
+	check("archive-points", "2,1")
+	check(bases, "1")
+	c.targets["other"] = other
+	must(t, c.db.Exec("UPDATE replicas SET pool='different' WHERE id='second'"))
+	check("archive-points", "2,1")
+	must(t, c.db.Exec("UPDATE replicas SET pool=? WHERE id='second'", other.ID))
+	check("archive-points?before=4", "3,2,1")
+	must(t, c.db.Exec("UPDATE copies SET data_time='invalid' WHERE id=3"))
+	check("archive-points?before=4", "2,1")
+	check(bases+"&before=4", "1")
+	must(t, c.db.Exec("UPDATE copies SET bytes=-1 WHERE id=4"))
+	check("archive-points?before=5", "2,1")
+	check(bases+"&before=5", "1")
+	must(t, c.db.Exec("INSERT INTO replica_cleanup(copy,ticket,state,due) VALUES(5,'test','waiting',0),(6,'test','deleting',0)"))
+	must(t, c.db.Exec("UPDATE copies SET state='running' WHERE id=7"))
+	check("archive-points?before=9", "8,2,1")
+	check(bases+"&before=9", "8,1")
+}
+
 func TestArchiveRestoreIndependent(t *testing.T) {
 	f, a, job, target := replicaSetup(t)
 	c := f.c

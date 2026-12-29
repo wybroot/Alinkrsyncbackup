@@ -50,12 +50,17 @@ func (c *Console) archiveDestinations(s session) []string {
 	return ds
 }
 
-// The primary may have expired. Use only the persisted replica identity,
-// successful readback and the plan's source scope to select a restore point.
+// The primary may have expired. A readback warning stays visible for
+// selective recovery and is bound to the user's subsequent approval.
 const archiveEligible = ` FROM copies c JOIN replicas r ON c.replica=r.id JOIN plans p ON p.id=r.job
  WHERE c.state='succeeded' AND c.checked>0 AND ? ` + replicaScopeSQL + `
+ AND unixepoch(c.data_time) IS NOT NULL AND c.bytes>=0
  AND NOT EXISTS(SELECT 1 FROM replica_differences d WHERE d.id=c.id)
  AND NOT EXISTS(SELECT 1 FROM replica_cleanup x WHERE x.copy=c.id AND x.state IN ('waiting','deleting'))`
+
+// Filter all pools before pagination. Single-point reads recheck their
+// specific target in archivePlan, including after a preview was issued.
+const archiveCandidates = archiveEligible + ` AND r.id IN (` + configuredReplicas + `)`
 
 func (c *Console) archivePoints(s session, before, search string) (any, error) {
 	ds := c.archiveDestinations(s)
@@ -70,10 +75,14 @@ func (c *Console) archivePoints(s session, before, search string) (any, error) {
 	if len(search) > 200 {
 		return nil, problem("检索条件过长")
 	}
+	bindings, err := targetBindings(c.targets)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := c.records("id name pool origin time bytes checked busy warningSince", `SELECT c.id,p.name,r.target,c.origin,c.data_time,c.bytes,c.checked,
- EXISTS(SELECT 1 FROM replica_restores z WHERE z.copy=c.id AND z.state IN ('queued','running')),(SELECT opened FROM readback_warnings WHERE copy=c.id)`+archiveEligible+` AND c.id<?
+ EXISTS(SELECT 1 FROM replica_restores z WHERE z.copy=c.id AND z.state IN ('queued','running')),(SELECT opened FROM readback_warnings WHERE copy=c.id)`+archiveCandidates+` AND c.id<?
  AND (instr(p.name,?)>0 OR instr(r.target,?)>0 OR instr(c.origin,?)>0)
- ORDER BY c.id DESC LIMIT 51`, s.Scope, cursor, search, search, search)
+ ORDER BY c.id DESC LIMIT 51`, s.Scope, bindings, cursor, search, search, search)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +108,7 @@ func (c *Console) archivePlan(s session, copyID, dest string) (archivePreview, e
 	}
 	r := rows[0]
 	t, ok := c.targets[r[2]]
-	if !ok || t.Fingerprint() != r[9] || t.ID != r[10] {
+	if !ok || t.ID == "" || t.ID != r[10] || t.Fingerprint() != r[9] {
 		return p, problem("副本池配置已变化，请联系管理员核对")
 	}
 	n, err := strconv.ParseInt(r[6], 10, 64)

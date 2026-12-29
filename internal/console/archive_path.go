@@ -38,7 +38,7 @@ func (c *Console) pathPoints(s session, p archivePreview, before string) ([]arch
 		where = " AND (" + key + ",c.id)<(?,CAST(? AS INTEGER))"
 		args = append(args, at.UTC().Format("2006-01-02T15:04:05.000000000Z"), before)
 	}
-	rows, err := c.db.Query("SELECT c.id"+archiveEligible+` AND c.replica=? AND julianday(c.data_time) IS NOT NULL`+where+
+	rows, err := c.db.Query("SELECT c.id"+archiveEligible+` AND c.replica=?`+where+
 		" ORDER BY "+key+" DESC,c.id DESC LIMIT "+stamp(archivePathLimit+1), args...)
 	if err != nil {
 		return nil, err
