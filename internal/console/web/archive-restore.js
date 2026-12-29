@@ -78,13 +78,22 @@ function archiveCounters(p){
  ]);
 }
 
+function archivePublishedCounts(r,result){
+ if(r.state!=="succeeded"&&r.state!=="partial")return "";
+ const counts=[];
+ if(r.restored!=null)counts.push("已恢复 "+esc(r.restored)+" 项");
+ if(result)counts.push("读回通过 "+esc(result.VerifiedFiles)+" 个文件",size(result.VerifiedBytes));
+ if(r.warnings!=null)counts.push("提示 "+esc(r.warnings)+" 条");
+ return counts.join(" · ");
+}
+
 function archiveHistoryHTML(v,before,filter="all"){
  const filters={all:"全部",active:"排队及执行中",failed:"失败或中断",stopped:"停止或取消",partial:"部分完成",differences:"复查待核对",retry:"重试任务"};
  const toolbar=Object.entries(filters).map(([key,label])=>button("archive-filter",label,key,key===filter?"primary":"")).join("");
  const rows=v.Items.map(r=>[
   when(r.created)+"<small>"+esc(r.name)+" · "+esc(r.pool)+"</small><small>"+esc(r.origin)+"</small>",
   esc(r.destination)+"<small>archive-"+esc(r.id)+"</small>",
-  badge(r.state)+(r.reviewState?"<small>复查 "+badge(r.reviewState)+"</small>":"")+"<small>"+when(r.ended)+"</small>",progress(r)+"<small>已恢复 "+esc(r.restored)+" 项 · 提示 "+esc(r.warnings)+" 条</small>",
+  badge(r.state)+(r.reviewState?"<small>复查 "+badge(r.reviewState)+"</small>":"")+"<small>"+when(r.ended)+"</small>",progress(r)+"<small>"+archivePublishedCounts(r)+"</small>",
   button("archive-report","恢复详情",r.id)+(r.retryOf?button("archive-report","查看原任务",r.retryOf):"")+archiveStopButton(r)
  ]);
  return '<section id="archiveRestore"><div class="pager">'+toolbar+"</div>"+table("我的副本恢复记录",["提交时间 / 版本","目标 / 目录名","状态 / 结束时间","阶段与结果","操作"],rows,"尚无恢复记录")+
@@ -586,6 +595,7 @@ function archiveFilesHTML(f){
 }
 
 function archiveReportHTML({Run:r,Scope:s,Result:x,Progress,Reviews=[],CanReview,RetryAvailable,Destinations:dest=[],NextRetry:next},before){
+ const counts=archivePublishedCounts(r,x);
  const retryDest=RetryAvailable&&dest.length?'<label>重试隔离目标<select id="archiveRetryDest">'+
   (dest.includes(r.destination)?"":'<option value="" disabled selected>原目标不可用，请重新选择</option>')+
   dest.map(d=>'<option value="'+esc(d)+'"'+(d===r.destination?" selected":"")+'>'+esc(d)+"</option>").join("")+"</select></label>":"";
@@ -596,8 +606,9 @@ function archiveReportHTML({Run:r,Scope:s,Result:x,Progress,Reviews=[],CanReview
   (r.reference?"<p>原副本 #"+esc(r.reference)+" · 实际恢复副本 #"+esc(r.copy)+"</p>":"")+
   '<p>'+when(r.created)+" 至 "+when(r.ended)+" · "+badge(r.state)+" "+progress(r)+"</p>"+archiveCounters(Progress)+archiveScopeHTML(s)+
   (r.state==="stopped"?'<p class="hint">已停止，未发布隔离目录。重试会按原范围从头恢复。</p>':"")+
-  (x?"<p>已恢复 "+esc(r.restored)+" 项 · 读回通过 "+x.VerifiedFiles+" 个文件 · "+size(x.VerifiedBytes)+" · 提示 "+esc(r.warnings)+" 条</p>"+
-   (x.Notes.length?'<details open><summary>提示明细，最多 100 条</summary><ol>'+x.Notes.map(n=>"<li>"+esc(n)+"</li>").join("")+"</ol></details>":""):Progress?"":'<p class="hint">此记录没有读回统计。</p>')+
+  (counts?"<p>"+counts+"</p>":"")+
+  (x?.Notes?.length?'<details open><summary>提示明细，最多 100 条</summary><ol>'+x.Notes.map(n=>"<li>"+esc(n)+"</li>").join("")+"</ol></details>":"")+
+  (!x&&!Progress?'<p class="hint">此记录没有读回统计。</p>':"")+
   reviewHistoryHTML(r,Reviews,CanReview)+
   (active(r)||next&&active(next)?'<p class="hint">任务状态每 3 秒刷新。</p>':"")+retryDest+
   '<div class="pager">'+button("archive-history","返回记录",before)+button("archive-report","刷新详情",r.id)+

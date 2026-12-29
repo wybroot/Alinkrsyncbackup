@@ -778,7 +778,11 @@ document.addEventListener("click",async e=>{
   if(op==="restore"){restoreEditor(id);return}
   if(op==="details"||op==="rollback"){
    const r=data.deliveries.find(x=>x.id===id);
-   if(op==="details")show("恢复详情 · "+r.target,r.result?reportHTML(JSON.parse(r.result),r.operation):esc(r.phase));
+   if(op==="details"){
+    // A restart invalidates previews but can leave the previous report in the record.
+    const body=r.result&&r.state!=="interrupted"?reportHTML(JSON.parse(r.result),r.operation):"<p>"+esc(r.phase)+"</p>";
+    show("恢复详情 · "+r.target,badge(r.state)+body);
+   }
    else confirmDelivery(id,r.target,true,true,"<p>回退前会核对所有覆盖项，保留新增文件。请先暂停业务写入，执行中发生变化可能导致部分回退。</p>");
    return;
   }

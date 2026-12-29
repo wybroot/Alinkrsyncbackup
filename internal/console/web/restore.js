@@ -3,11 +3,18 @@ function deliveryTable(){
  return table("我的恢复记录",["创建时间 / 恢复 ID","目标 / 源版本","状态","进度或结果","操作"],(data.deliveries||[]).map(r=>{
   const report=JSON.parse(r.result||"{}");
   const rollback=r.policy==="replace"&&["apply","rollback"].includes(r.operation)&&["succeeded","partial","failed","interrupted"].includes(r.state);
-  const counts=rollbackCounts(report,r.operation);
+  const counts=rollbackCounts(report,r.operation)||deliveryCounts(r,report);
   return [when(r.created)+"<small>"+esc(r.id)+"</small>",esc(r.target)+"<small>"+esc(r.origin)+"</small>",badge(r.state),
-   r.phase?progress(r)+(counts?"<small>"+counts+"</small>":""):counts||esc("已写 "+(report.Written||0)+" 项 · 重名 "+(report.Conflicts||0)+" 项"),
+   r.phase?progress(r)+(counts?"<small>"+counts+"</small>":""):counts||"—",
    button("details","详情",r.id)+(rollback?button("rollback","回退覆盖",r.id):"")];
  }));
+}
+function deliveryCounts(r,report){
+ if(r.operation==="download")return "文件下载";
+ if(report.Written==null||r.operation==="rollback"||r.state==="interrupted")return "";
+ if(r.state==="failed"&&!report.Written&&!report.Skipped)return "";
+ const items=r.operation==="preview"?"计划 "+report.Items:"已写 "+report.Written;
+ return esc(items+" 项 · 重名 "+report.Conflicts+" 项"+(report.Skipped?" · 跳过或属性差异 "+report.Skipped+" 项":""));
 }
 function rollbackCounts(r,operation){
  if(operation!=="rollback"||!r.Rollback||r.Unchanged==null)return "";
@@ -15,8 +22,14 @@ function rollbackCounts(r,operation){
 }
 function reportHTML(r,operation){
  const counts=rollbackCounts(r,operation);
- const summary=counts?"<p>计划覆盖 "+esc(r.Items)+" 项 · "+counts+"</p>":`<p>共 ${esc(r.Items)} 项 · ${size(r.Bytes)} · 可用 ${size(r.Free)}</p>
- <p>重名 ${esc(r.Conflicts)} 项 · 已写 ${esc(r.Written)} 项 · 跳过或属性差异 ${esc(r.Skipped)} 项</p>`;
+ let summary="";
+ if(operation==="download")summary="<p>文件下载</p>";
+ else if(counts)summary="<p>计划覆盖 "+esc(r.Items)+" 项 · "+counts+"</p>";
+ else if(r.State!=="failed"||r.Items||r.Written){
+  const writes=operation==="preview"||r.State==="preview"?"":" · 已写 "+esc(r.Written)+" 项";
+  summary=`<p>共 ${esc(r.Items)} 项 · ${size(r.Bytes)} · 可用 ${size(r.Free)}</p>
+   <p>重名 ${esc(r.Conflicts)} 项${writes} · 跳过或属性差异 ${esc(r.Skipped)} 项</p>`;
+ }
  return `${summary}
  ${r.Rollback?"<small>回退记录 "+esc(r.Rollback)+"</small>":""}
  ${(r.Details||[]).length>=100?"<p class=hint>最多显示 100 条提示，请同时核对重名、跳过或属性差异的总数。</p>":""}

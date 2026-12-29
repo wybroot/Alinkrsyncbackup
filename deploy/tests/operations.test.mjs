@@ -9,7 +9,7 @@ function consoleUI(){
   if(!nodes.has(selector))nodes.set(selector,{dataset:{},replaceChildren(){this.innerHTML=""},elements:{namedItem(){return {}}}});
   return nodes.get(selector);
  }
- const ctx=vm.createContext({URLSearchParams,Blob,document:{querySelector:element,addEventListener(){}},fetch:()=>new Promise(()=>{}),clearTimeout(){},AbortSignal});
+ const ctx=vm.createContext({URLSearchParams,Blob,document:{querySelector:element,addEventListener(type,handler){if(type==="click")this.click=handler}},fetch:()=>new Promise(()=>{}),clearTimeout(){},AbortSignal});
  const run=s=>vm.runInContext(s,ctx);
  for(const name of ["restore","archive-review","archive-restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-freshness","backfill","replica-retention","health","incidents","reminders","diagnostics","task-calendar","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
  run(`data={me:{Role:"admin",Name:"owner"},runs:[],versions:[],jobs:[{id:"first",name:"<demo>",host:"files",due:"0"}],replicas:[],alarms:[],
@@ -1091,6 +1091,22 @@ test("replica restore history shows progress but only queued items offer cancel"
  assert.match(html,/部分完成/);
 });
 
+test("replica results retain legacy warning counts and only report published entries after completion",()=>{
+ const {run}=consoleUI();
+ const legacy=run(`archiveReportHTML({Run:{id:"old",state:"partial",restored:"4",warnings:"2"},Result:null})`);
+ assert.match(legacy,/部分完成/);
+ assert.match(legacy,/已恢复 4 项 · 提示 2 条/);
+ assert.match(legacy,/此记录没有读回统计/);
+ const detail=run(`archiveReportHTML({Run:{state:"partial",restored:"4",warnings:"2"},Result:{VerifiedFiles:4,VerifiedBytes:17,Notes:null}})`);
+ assert.match(detail,/读回通过 4 个文件/);
+ assert.match(detail,/提示 2 条/);
+ const pending=run(`archiveHistoryHTML({Items:["queued","running","failed","interrupted","stopped","canceled"].map(state=>({state,restored:"0",warnings:"0"}))})`);
+ assert.doesNotMatch(pending,/已恢复 0 项/);
+ assert.match(pending,/已中断/);
+ assert.match(pending,/已取消/);
+ assert.match(run(`archiveHistoryHTML({Items:[{state:"succeeded",restored:"8",warnings:"0"}]})`),/已恢复 8 项 · 提示 0 条/);
+});
+
 test("archive file selection escapes names and preserves selection between pages",()=>{
  const {run}=consoleUI();
  const view=run(`archiveFilesHTML({dir:"<dir>",query:"",offset:100,dest:"<dest>",chosen:new Set(["<selected>"]),page:{Next:200,Hidden:2,Items:[{Path:"a/<name>",Kind:"file",Modified:1},{Path:"a/<folder>",Kind:"dir",Modified:1}]}})`);
@@ -1662,6 +1678,51 @@ test("interrupted previews cannot roll back and replay reports only actual chang
  assert.doesNotMatch(run("deliveryTable()"),/回退覆盖/);
  assert.match(run('reportHTML({Rollback:"work",Items:3,Written:1,Unchanged:2},"rollback")'),/本次回退 1 项 · 已是原状 2 项/);
  assert.doesNotMatch(run('reportHTML({Rollback:"work",Items:3,Written:3},"rollback")'),/已是原状/);
+});
+
+test("delivery detail clicks show the restart notice instead of the stored preview",async()=>{
+ const {run}=consoleUI();
+ await run(`dialog.showModal=()=>{dialog.open=true};
+ const row={id:"old",target:"safe",operation:"preview",state:"interrupted",phase:"服务重启，请重新预览",
+  result:JSON.stringify({State:"preview",Items:5,Written:0,Conflicts:2,Skipped:2,Details:["上次预览的冲突"]})};
+ data.deliveries=[row];
+ const details=()=>document.click({target:{closest:()=>({dataset:{do:"details",id:row.id}})}});
+ details()`);
+ const detail=()=>run('$("#detail").innerHTML');
+ assert.match(detail(),/已中断/);
+ assert.match(detail(),/服务重启，请重新预览/);
+ assert.doesNotMatch(detail(),/上次预览的冲突|已写 0 项/);
+ await run(`Object.assign(row,{operation:"apply",state:"partial",phase:"",result:JSON.stringify({State:"partial",Items:2,Written:1,Conflicts:1,Skipped:1,Details:["重名 · 跳过"]})});details()`);
+ assert.match(detail(),/部分完成/);
+ assert.match(detail(),/重名 · 跳过/);
+});
+
+test("primary restore history shows skipped entries and attribute differences alongside the outcome",()=>{
+ const {run}=consoleUI();
+ const partial=run(`data.deliveries=[{operation:"apply",state:"partial",phase:"",result:JSON.stringify({Written:4,Conflicts:0,Skipped:2})}];deliveryTable()`);
+ assert.match(partial,/部分完成/);
+ assert.match(partial,/已写 4 项 · 重名 0 项 · 跳过或属性差异 2 项/);
+ const failed=run(`Object.assign(data.deliveries[0],{state:"failed",phase:"写入失败 <path>"});deliveryTable()`);
+ assert.match(failed,/写入失败 &lt;path&gt;/);
+ assert.match(failed,/跳过或属性差异 2 项/);
+ assert.doesNotMatch(run(`data.deliveries=[{operation:"apply",state:"running",phase:"",result:""}];deliveryTable()`),/已写 0 项/);
+});
+
+test("download records and unconfirmed deliveries do not imply a confirmed zero writes",()=>{
+ const {run}=consoleUI();
+ const row={operation:"download",state:"succeeded",result:JSON.stringify({State:"succeeded",Written:0,Items:0,Bytes:0,Free:0,Conflicts:0,Skipped:0})};
+ const table=run("data.deliveries=["+JSON.stringify(row)+"];deliveryTable()");
+ assert.match(table,/下载/);
+ assert.doesNotMatch(table,/已写 0 项/);
+ const detail=run('reportHTML('+row.result+',"download")');
+ assert.match(detail,/下载/);
+ assert.doesNotMatch(detail,/已写 0 项|可用 0/);
+ const failure=run('reportHTML({State:"failed",Error:"响应不完整 <agent>",Written:0,Items:0},"apply")');
+ assert.match(failure,/响应不完整 &lt;agent&gt;/);
+ assert.doesNotMatch(failure,/已写 0 项/);
+ const preview=run('reportHTML({State:"preview",Items:3,Written:0,Conflicts:2,Skipped:2},"preview")');
+ assert.match(preview,/重名 2 项/);
+ assert.doesNotMatch(preview,/已写 0 项/);
 });
 
 test("restore details keep attribute warnings visible and escape names at the display limit",()=>{
