@@ -78,6 +78,7 @@ type point struct {
 	Decision
 	at                                             time.Time
 	locked, drill, suspect, requested, invalidTime bool
+	invalidGuard                                   bool
 }
 
 func matchesDataTime(at time.Time, indexed string) bool {
@@ -104,11 +105,15 @@ func Plan(db *catalog.DB, job string, p Policy, now time.Time) (Preview, error) 
 	if err != nil {
 		return result, err
 	}
+	// An explicit unlock clears the minimum hold and requires any warning
+	// to have been reviewed. Readback alone cannot detect lost lock bits.
 	rows, err := db.Query(`SELECT id,data_time,bytes,coalesce(expires,0),locked,drill,status,requested,
  EXISTS(SELECT 1 FROM copies c WHERE c.origin=runs.id AND c.state NOT IN ('succeeded','abandoned','expired')), EXISTS(SELECT 1 FROM deliveries d WHERE d.origin=runs.id AND d.state IN ('running','previewing','downloading')),
  EXISTS(SELECT 1 FROM deliveries d WHERE d.origin=runs.id AND d.state='preview'
  AND CAST(json_extract(d.request,'$.Expires') AS INTEGER)>CAST(? AS INTEGER)),
- coalesce((SELECT exported FROM batches WHERE version=runs.id),runs.started)
+ coalesce((SELECT exported FROM batches WHERE version=runs.id),runs.started),
+ locked IN (0,1) AND drill IN (0,1) AND requested IN (0,1)
+ AND (locked=1 OR NOT EXISTS(SELECT 1 FROM version_guards g WHERE g.id=runs.id AND (g.until_at<>0 OR g.warning<>'')))
  FROM snapshots JOIN runs USING(id) LEFT JOIN protection USING(id) WHERE job=?`, strconv.FormatInt(now.Unix(), 10), job)
 	if err != nil {
 		return result, err
@@ -132,7 +137,8 @@ func Plan(db *catalog.DB, job string, p Policy, now time.Time) (Preview, error) 
 		point := point{
 			Decision: Decision{ID: r[0], Time: r[1], Bytes: size, Expires: expires},
 			at:       t.In(loc), locked: r[4] == "1", drill: r[5] == "1", suspect: r[6] != "ready", requested: r[7] == "1",
-			invalidTime: parseErr != nil || t.After(now) || !matchesDataTime(t, r[11]),
+			invalidTime:  parseErr != nil || t.After(now) || !matchesDataTime(t, r[11]),
+			invalidGuard: r[12] != "1",
 		}
 		var references []string
 		for i, label := range []string{"待复制保护", "恢复读取保护", "恢复预览有效期内"} {
@@ -141,7 +147,7 @@ func Plan(db *catalog.DB, job string, p Policy, now time.Time) (Preview, error) 
 			}
 		}
 		point.Reason = strings.Join(references, " · ")
-		if point.suspect || point.invalidTime {
+		if point.suspect || point.invalidTime || point.invalidGuard {
 			freeze = true
 		}
 		points = append(points, point)
@@ -184,7 +190,10 @@ func Plan(db *catalog.DB, job string, p Policy, now time.Time) (Preview, error) 
 		if x.invalidTime {
 			reasons = append(reasons, "数据时间异常")
 		}
-		if !x.suspect && !x.invalidTime {
+		if x.invalidGuard {
+			reasons = append(reasons, "保护记录异常")
+		}
+		if !x.suspect && !x.invalidTime && !x.invalidGuard {
 			// IDs only stabilize the preview. Keep every tie at a cutoff.
 			if healthy == 0 || !x.at.Equal(previous) {
 				rank, previous = healthy, x.at

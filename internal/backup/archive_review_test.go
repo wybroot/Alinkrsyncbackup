@@ -52,3 +52,66 @@ func TestArchiveReviewTree(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestArchiveDestinationReplaced(t *testing.T) {
+	s, src := setup(t)
+	v := save(t, s, src)
+	target := Target{Driver: "local", Root: t.TempDir()}
+	probe, err := target.Probe(t.Context(), true, s.Pool)
+	must(t, err)
+	target.ID = probe.ID
+	point := ReplicaPoint{Target: target, Job: v.Job, CopyPoint: v.copyPoint()}
+	_, err = s.Replicate(t.Context(), target, v.ID, nil)
+	must(t, err)
+	must(t, os.Rename(src, src+"-offline"))
+	base := t.TempDir()
+	d := Destination{Root: filepath.Join(base, "out"), Work: filepath.Join(base, "work"), Isolated: true}
+	must(t, os.Mkdir(d.Root, 0700))
+	must(t, os.Mkdir(d.Work, 0700))
+	moved := filepath.Join(base, "moved")
+	replace := func() {
+		must(t, os.Rename(d.Root, moved))
+		must(t, os.Mkdir(d.Root, 0700))
+	}
+	reset := func() {
+		must(t, os.Rename(d.Root, filepath.Join(base, newID())))
+		must(t, os.Rename(moved, d.Root))
+	}
+	rejected := newID()
+	_, err = s.RestoreReplica(t.Context(), point, d, rejected, nil, nil, func() error {
+		replace()
+		return nil
+	})
+	if !errors.Is(err, ErrArchiveDestination) {
+		t.Errorf("destination change during restore: %v", err)
+	}
+	for _, dir := range []string{d.Root, moved, d.Work} {
+		items, e := os.ReadDir(dir)
+		must(t, e)
+		if len(items) != 0 {
+			t.Errorf("unexpected entries in %s", filepath.Base(dir))
+		}
+	}
+	reset()
+	run := newID()
+	_, err = s.RestoreReplica(t.Context(), point, d, run, nil, nil, func() error { return nil })
+	must(t, err)
+	_, err = s.ReviewRestore(t.Context(), point, d, run, nil, func(n, total int) {
+		if n == 0 {
+			replace()
+		}
+	}, nil)
+	if !errors.Is(err, ErrArchiveDestination) {
+		t.Errorf("destination change during review: %v", err)
+	}
+	reset()
+	report, err := s.ReviewRestore(t.Context(), point, d, run, nil, func(n, total int) {
+		if n == 0 {
+			must(t, os.Mkdir(filepath.Join(d.Root, "sibling"), 0700))
+		}
+	}, nil)
+	must(t, err)
+	if report.VerifiedFiles != 1 || report.Differences != 0 {
+		t.Fatal(report)
+	}
+}

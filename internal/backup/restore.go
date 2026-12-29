@@ -178,14 +178,17 @@ func (s *Store) Restore(ctx context.Context, id, selection, to string, owners bo
 	}
 	result, err = restoreTreeFrom(ctx, id, entries, selection, dest, filepath.Dir(dest), owners, func(target string, e Entry) error {
 		return copyFile(root, target, e)
-	}, func() error {
+	}, func(stage, dest string) error {
 		if err := s.checkPrimary(v.Primary); err != nil {
 			return err
 		}
 		if err := current(); err != nil {
 			return err
 		}
-		return ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return renameNew(stage, dest)
 	})
 	if err == nil && result.State == "succeeded" && selection == "" {
 		err = s.db.Transaction(func() error {
@@ -205,10 +208,10 @@ func (s *Store) Restore(ctx context.Context, id, selection, to string, owners bo
 }
 
 func restoreTree(ctx context.Context, id string, entries []Entry, selection, dest string, owners bool, copyEntry func(string, Entry) error) (result RestoreResult, err error) {
-	return restoreTreeFrom(ctx, id, entries, selection, dest, filepath.Dir(dest), owners, copyEntry, nil)
+	return restoreTreeFrom(ctx, id, entries, selection, dest, filepath.Dir(dest), owners, copyEntry, renameNew)
 }
 
-func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection, dest, work string, owners bool, copyEntry func(string, Entry) error, beforePublish func() error) (result RestoreResult, err error) {
+func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection, dest, work string, owners bool, copyEntry func(string, Entry) error, publish func(string, string) error) (result RestoreResult, err error) {
 	result = RestoreResult{ID: id, Destination: dest, State: "failed"}
 	stage, err := os.MkdirTemp(work, ".alink-restore-")
 	if err != nil {
@@ -263,12 +266,7 @@ func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection,
 	if err = ctx.Err(); err != nil {
 		return result, err
 	}
-	if beforePublish != nil {
-		if err = beforePublish(); err != nil {
-			return result, err
-		}
-	}
-	if err = renameNew(stage, dest); err != nil {
+	if err = publish(stage, dest); err != nil {
 		return result, err
 	}
 	result.Restored = len(written)

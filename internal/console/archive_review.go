@@ -238,6 +238,9 @@ func (c *Console) reviewOne(parent context.Context) (bool, error) {
 	if err != nil || live.binding != p.binding {
 		return true, finish("failed", "授权、隔离目标或副本已变化", "")
 	}
+	if runErr == backup.ErrArchiveDestination {
+		return true, finish("failed", runErr.Error(), "")
+	}
 	if runErr != nil {
 		return true, finish("failed", "请核对签名清单、隔离目录、读取权限及扫描中是否有修改", "")
 	}

@@ -49,6 +49,8 @@ func (c *Console) finishArchive(row []string, result backup.ArchiveResult, runEr
 			msg = errArchiveChanged.Error()
 		case errors.Is(runErr, backup.ErrArchiveSpace):
 			msg = backup.ErrArchiveSpace.Error()
+		case errors.Is(runErr, backup.ErrArchiveDestination):
+			msg = backup.ErrArchiveDestination.Error()
 		case errors.Is(runErr, backup.ErrReplicaVerify):
 			msg = backup.ErrReplicaVerify.Error()
 		case errors.Is(runErr, context.Canceled), errors.Is(runErr, context.DeadlineExceeded):

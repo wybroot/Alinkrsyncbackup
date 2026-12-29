@@ -67,6 +67,11 @@ func (s *Store) ReviewRestore(ctx context.Context, point ReplicaPoint, d Destina
 	if !idPattern.MatchString(run) || !d.Isolated || d.Host != "" || d.Original != "" || s.ValidateDestination(d) != nil || point.Target.CheckPaths(d.Root, d.Work) != nil {
 		return empty, errors.New("隔离恢复目录无效")
 	}
+	root, err := openArchiveDir(unix.AT_FDCWD, d.Root)
+	if err != nil {
+		return empty, ErrArchiveDestination
+	}
+	defer unix.Close(root)
 	entries, err := s.replicaEntries(ctx, point)
 	if err != nil {
 		return empty, err
@@ -78,13 +83,8 @@ func (s *Store) ReviewRestore(ctx context.Context, point ReplicaPoint, d Destina
 	if err != nil || len(selected) == 0 || len(paths) > 100 && !exactRegularFiles(selected, paths) {
 		return empty, ErrReplicaVerify
 	}
-	root, err := unix.Open(d.Root, unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_RDONLY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return empty, err
-	}
-	defer unix.Close(root)
 	name := "archive-" + run
-	fd, err := openReviewDir(root, name)
+	fd, err := openArchiveDir(root, name)
 	if err != nil {
 		return empty, err
 	}
@@ -97,13 +97,16 @@ func (s *Store) ReviewRestore(ctx context.Context, point ReplicaPoint, d Destina
 	if err != nil {
 		return empty, err
 	}
+	if s.ValidateDestination(d) != nil || !archiveRootCurrent(root, d.Root) {
+		return empty, ErrArchiveDestination
+	}
 	if unix.Fstatat(root, name, &end, unix.AT_SYMLINK_NOFOLLOW) != nil || end.Dev != start.Dev || end.Ino != start.Ino || end.Ctim != start.Ctim {
 		return empty, errors.New("复查中目录发生变化")
 	}
 	return result, nil
 }
 
-func openReviewDir(parent int, name string) (int, error) {
+func openArchiveDir(parent int, name string) (int, error) {
 	return unix.Openat(parent, name, unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_RDONLY|unix.O_CLOEXEC, 0)
 }
 
@@ -118,7 +121,7 @@ func reviewTree(ctx context.Context, root int, entries []Entry, progress func(in
 	}
 	var walk func(int, string) error
 	walk = func(parent int, prefix string) error {
-		fd, err := openReviewDir(parent, ".")
+		fd, err := openArchiveDir(parent, ".")
 		if err != nil {
 			return err
 		}
@@ -218,7 +221,7 @@ func (r *RestoreReview) inspectRestored(ctx context.Context, fd int, name string
 	}
 	switch kind {
 	case unix.S_IFDIR:
-		child, err := openReviewDir(fd, name)
+		child, err := openArchiveDir(fd, name)
 		if err != nil {
 			return nil, err
 		}

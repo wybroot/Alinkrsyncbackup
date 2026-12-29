@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -268,6 +269,50 @@ func TestRetentionMissingOrInvalidIndexResetsGrace(t *testing.T) {
 		must(t, err)
 		must(t, s.db.Exec("INSERT OR REPLACE INTO protection(id,data_time) VALUES(?,?)", current.ID, current.Started))
 	}
+}
+
+func TestRetentionConflictingProtectionResetsGrace(t *testing.T) {
+	s, src := setup(t)
+	old := save(t, s, src)
+	latest := save(t, s, src)
+	at := time.Now().Truncate(time.Second).Add(time.Second)
+	enable(t, s, at)
+	due := at.Add(25 * time.Hour)
+	// The lock bit was lost, but the minimum hold still exists. The
+	// signed files themselves are intact, so readback cannot detect this.
+	must(t, s.db.Exec("INSERT INTO version_guards(id,until_at,revision) VALUES(?,?,'test')", old.ID, strconv.FormatInt(due.Add(time.Hour).Unix(), 10)))
+	check := func() {
+		t.Helper()
+		must(t, s.Maintain(t.Context(), due))
+		view, err := Plan(s.db, old.Job, Policy{Zone: "UTC", Enabled: true, Recent: 1}, due)
+		must(t, err)
+		if len(view.Versions) != 2 || view.Versions[1].ID != old.ID {
+			t.Fatal("protected version missing")
+		}
+		d := view.Versions[1]
+		if d.Candidate || d.Expires != 0 || !strings.Contains(d.Reason, "保护记录异常") {
+			t.Fatal(d)
+		}
+	}
+	check()
+	must(t, s.db.Exec("UPDATE version_guards SET until_at=0,warning='review' WHERE id=?", old.ID))
+	check()
+	must(t, s.db.Exec("UPDATE version_guards SET warning='' WHERE id=?", old.ID))
+	for _, change := range []string{"locked=NULL", "drill=2", "requested=-1"} {
+		must(t, s.db.Exec("UPDATE protection SET "+change+" WHERE id=?", old.ID))
+		check()
+		must(t, s.db.Exec("UPDATE protection SET locked=0,drill=0,requested=0 WHERE id=?", old.ID))
+	}
+	must(t, s.Maintain(t.Context(), due))
+	must(t, s.Maintain(t.Context(), due.Add(24*time.Hour-time.Second)))
+	_, _, err := s.Verify(t.Context(), old.ID)
+	must(t, err)
+	must(t, s.Maintain(t.Context(), due.Add(24*time.Hour)))
+	if removed, err := s.removed(old.ID); err != nil || !removed {
+		t.Fatal("normal expiration did not resume", err)
+	}
+	_, _, err = s.Verify(t.Context(), latest.ID)
+	must(t, err)
 }
 
 func TestRetentionGraceNeverRoundsDown(t *testing.T) {

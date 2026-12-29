@@ -167,7 +167,7 @@ function restoreEditor(id,initial=null){
    const result=await api("restores/explore","POST",{Version:v.id,...next});
    if(!form.isConnected||!dialog.open)return;
    if(!result.Items.some(x=>x.Path===item.Path&&x.Kind===item.Kind))throw Error("基准版本中未找到原路径，请刷新版本列表");
-   restoreEditor(v.id,{version:{job:version.job,name:version.name,id:v.id,dataTime:v.time,bytes:v.bytes},next,result});
+   restoreEditor(v.id,{version:{job:version.job,name:version.name,id:v.id,dataTime:v.time,bytes:v.bytes},next,result,target:form.elements.Target?.value});
   },"正在核对基准版本与路径…");
   if(d.download!==undefined)run(async()=>{
    const Path=items[Number(d.download)].Path;
@@ -178,14 +178,24 @@ function restoreEditor(id,initial=null){
  if(initial)load(initial.next,initial.result);else browse("");
  if(!choices.length){form.onsubmit=e=>e.preventDefault();return}
  const target=form.elements.Target,policy=form.elements.Policy;
+ if(initial?.target!==undefined){
+  if(choices.some(t=>t.id===initial.target))target.value=initial.target;
+  else{
+   const missing=new Option("原目标不可用，请重新选择","");
+   missing.disabled=true;
+   target.add(missing,0);
+   target.value="";
+  }
+ }
  scope.onchange=displayChosen;displayChosen();
- target.onchange=()=>{policy.value="skip";policy.options[2].disabled=choices.find(t=>t.id===target.value).replace!=="true"};
+ target.onchange=()=>{policy.value="skip";policy.options[2].disabled=choices.find(t=>t.id===target.value)?.replace!=="true"};
  target.onchange();
  form.onsubmit=e=>{
   e.preventDefault();
   run(async()=>{
    const request={Version:id,Target:target.value,Policy:policy.value,...restoreSelection(chosen,scope.value==="all")};
    const dest=choices.find(t=>t.id===request.Target);
+   if(!dest)throw Error("请重新选择恢复目标");
    const result=await api("restores/preview","POST",request);
    if(dialog.open&&form.isConnected)confirmDelivery(result.id,dest.id,request.Policy==="replace",false,`<section class="review"><strong>${esc(version.name)} · ${when(version.dataTime)}</strong><small>版本 ${esc(version.id)}</small>
    ${selectionSummary(request.Paths)}

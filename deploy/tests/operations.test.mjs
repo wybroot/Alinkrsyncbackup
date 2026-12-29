@@ -335,6 +335,53 @@ test("restore selection requires explicit scope and preserves paths across pages
  assert.throws(()=>run("restoreSelection(new Set(Array.from({length:101},(_,i)=>String(i))),false)"),/100/);
  assert.match(run('selectionSummary(["<img>"])'),/&lt;img&gt;/);
 });
+async function openDeletedPath(removeDestination){
+ const {run}=consoleUI();
+ run(`data.versions=[{job:"first",id:"now",name:"job"}];
+ data.destinations=[{id:"alpha"},{id:"beta",replace:"true"}];
+ const form=$("#restoreForm"),target={value:"alpha"},policy={options:[{},{},{}]};
+ form.isConnected=true;form.elements={Target:target,Policy:policy};
+ dialog.showModal=()=>{dialog.open=true;target.value="alpha";$("#fileScope").value="selected"};
+ $("#fileResults").querySelectorAll=()=>[];
+ $("#fileBase").add=()=>{};
+ globalThis.Option=class{constructor(text,value){this.text=text;this.value=value}};
+ target.add=option=>target.placeholder=option;
+ const file={Path:"docs/old",Kind:"file"},calls=[];
+ api=async(path,method,body)=>{
+  calls.push({path,body});
+  if(path==="restores/preview")return {id:"p",report:{}};
+  if(body.Exact)return {Items:[file]};
+  if(body.Compare)return {Items:[{...file,Change:"deleted"}],Counts:{deleted:1}};
+  return {Items:[],Versions:[{id:"old"}]};
+ };
+ restoreEditor("now")`);
+ await new Promise(setImmediate);
+ await run('target.value="beta";target.onchange();policy.value="replace";$("#fileBase").value="old";$("#fileBase").onchange()');
+ if(removeDestination)run("data.destinations.pop()");
+ run('form.onclick({target:{closest:()=>({dataset:{previous:"0"}})}})');
+ await new Promise(setImmediate);
+ run('$("#fileResults").onchange({target:{dataset:{pick:"0"},checked:true}})');
+ return run;
+}
+test("opening a deleted path previews the base version in the chosen primary restore destination",async()=>{
+ const run=await openDeletedPath(false);
+ assert.equal(run("target.value"),"beta");
+ assert.equal(run("policy.value"),"skip");
+ run('form.onsubmit({preventDefault(){}})');
+ assert.deepEqual(JSON.parse(run("JSON.stringify(calls.at(-1))")),{path:"restores/preview",body:{Version:"old",Target:"beta",Policy:"skip",Paths:["docs/old"]}});
+});
+test("opening a deleted path requires a new choice if the restore destination disappears",async()=>{
+ const run=await openDeletedPath(true);
+ assert.equal(run("target.value"),"");
+ assert.equal(run("target.placeholder.disabled"),true);
+ run("form.onsubmit({preventDefault(){}})");
+ await new Promise(setImmediate);
+ assert.match(run('$("#dialogError").textContent'),/请重新选择恢复目标/);
+ assert.equal(run('calls.some(r=>r.path==="restores/preview")'),false);
+ run('target.value="alpha";target.onchange();form.onsubmit({preventDefault(){}})');
+ assert.equal(run("calls.at(-1).body.Target"),"alpha");
+});
+
 test("manifest entries show changes, skip links and prevent deleted-file selection",()=>{
  const {run}=consoleUI();
  const rows=run('fileRows([{Path:"docs/<demo>",Kind:"file",Bytes:2,Change:"content",Modified:0},{Path:"docs/f",Kind:"dir",Change:"added",Modified:0}],new Set(["docs/<demo>"]),true)');
