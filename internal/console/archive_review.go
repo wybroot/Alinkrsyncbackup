@@ -238,7 +238,7 @@ func (c *Console) reviewOne(parent context.Context) (bool, error) {
 	if err != nil || live.binding != p.binding {
 		return true, finish("failed", "授权、隔离目标或副本已变化", "")
 	}
-	if runErr == backup.ErrArchiveDestination {
+	if runErr == backup.ErrArchiveDestination || runErr == backup.ErrReviewChanged {
 		return true, finish("failed", runErr.Error(), "")
 	}
 	if runErr != nil {

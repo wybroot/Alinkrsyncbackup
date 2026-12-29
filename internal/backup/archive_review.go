@@ -72,6 +72,16 @@ func (s *Store) ReviewRestore(ctx context.Context, point ReplicaPoint, d Destina
 		return empty, ErrArchiveDestination
 	}
 	defer unix.Close(root)
+	name := "archive-" + run
+	fd, err := openArchiveDir(root, name)
+	if err != nil {
+		return empty, err
+	}
+	defer unix.Close(fd)
+	var start, end unix.Stat_t
+	if err = unix.Fstat(fd, &start); err != nil {
+		return empty, err
+	}
 	entries, err := s.replicaEntries(ctx, point)
 	if err != nil {
 		return empty, err
@@ -83,16 +93,6 @@ func (s *Store) ReviewRestore(ctx context.Context, point ReplicaPoint, d Destina
 	if err != nil || len(selected) == 0 || len(paths) > 100 && !exactRegularFiles(selected, paths) {
 		return empty, ErrReplicaVerify
 	}
-	name := "archive-" + run
-	fd, err := openArchiveDir(root, name)
-	if err != nil {
-		return empty, err
-	}
-	defer unix.Close(fd)
-	var start, end unix.Stat_t
-	if err = unix.Fstat(fd, &start); err != nil {
-		return empty, err
-	}
 	result, err := reviewTree(ctx, fd, selected, progress, sink)
 	if err != nil {
 		return empty, err
@@ -101,7 +101,7 @@ func (s *Store) ReviewRestore(ctx context.Context, point ReplicaPoint, d Destina
 		return empty, ErrArchiveDestination
 	}
 	if unix.Fstatat(root, name, &end, unix.AT_SYMLINK_NOFOLLOW) != nil || end.Dev != start.Dev || end.Ino != start.Ino || end.Ctim != start.Ctim {
-		return empty, errors.New("复查中目录发生变化")
+		return empty, ErrReviewChanged
 	}
 	return result, nil
 }
@@ -112,9 +112,10 @@ func openArchiveDir(parent int, name string) (int, error) {
 
 func reviewTree(ctx context.Context, root int, entries []Entry, progress func(int, int), sink IssueSink) (RestoreReview, error) {
 	r := RestoreReview{Indexed: sink != nil, Expected: len(entries), Counts: map[string]int{}, Issues: []ReviewIssue{}}
-	expected := make(map[string]*Entry, len(entries))
+	expected := make(map[string]int, len(entries))
+	observed := make([]reviewStamp, len(entries))
 	for i := range entries {
-		expected[string(entries[i].Path)] = &entries[i]
+		expected[string(entries[i].Path)] = i
 	}
 	if progress != nil {
 		progress(0, r.Expected)
@@ -140,8 +141,8 @@ func reviewTree(ctx context.Context, root int, entries []Entry, progress func(in
 					return err
 				}
 				path := prefix + name
-				e := expected[path]
-				if e == nil {
+				i, ok := expected[path]
+				if !ok {
 					r.Extra++
 					if err := r.issue(sink, path, false, "extra"); err != nil {
 						return err
@@ -149,8 +150,9 @@ func reviewTree(ctx context.Context, root int, entries []Entry, progress func(in
 					continue
 				}
 				delete(expected, path)
+				e := &entries[i]
 				regular := e.Mode&unix.S_IFMT == unix.S_IFREG
-				kinds, err := r.inspectRestored(ctx, fd, name, e, func(child int) error { return walk(child, path+"/") })
+				kinds, err := r.inspectRestored(ctx, fd, name, e, &observed[i], func(child int) error { return walk(child, path+"/") })
 				if err != nil {
 					return err
 				}
@@ -175,7 +177,7 @@ func reviewTree(ctx context.Context, root int, entries []Entry, progress func(in
 		if err := ctx.Err(); err != nil {
 			return r, err
 		}
-		if expected[string(e.Path)] == nil {
+		if _, missing := expected[string(e.Path)]; !missing {
 			continue
 		}
 		r.Checked++
@@ -193,18 +195,57 @@ func reviewTree(ctx context.Context, root int, entries []Entry, progress func(in
 	if err := ctx.Err(); err != nil {
 		return r, err
 	}
-	return r, r.flushIssues(sink)
+	if err := r.flushIssues(sink); err != nil {
+		return r, err
+	}
+	// Hashing and saving issues can take a long time. Check the objects
+	// again after the last callback, without opening links or rereading data.
+	for i, stamp := range observed {
+		if err := ctx.Err(); err != nil {
+			return r, err
+		}
+		if stamp.mode == 0 {
+			continue // Missing entry. Its parent is checked separately.
+		}
+		if !stamp.current(root, string(entries[i].Path)) {
+			return r, ErrReviewChanged
+		}
+	}
+	return r, ctx.Err()
+}
+
+var ErrReviewChanged = errors.New("复查期间文件或目录发生变化，请暂停写入后重新复查")
+
+type reviewStamp struct {
+	dev, ino           uint64
+	ctime, mtime, size int64
+	mode, uid, gid     uint32
+}
+
+func stampRestored(st *unix.Stat_t) reviewStamp {
+	return reviewStamp{uint64(st.Dev), st.Ino, st.Ctim.Nano(), st.Mtim.Nano(), st.Size, st.Mode, st.Uid, st.Gid}
+}
+
+func (stamp reviewStamp) current(root int, path string) bool {
+	fd, err := beneath(root, path, unix.O_PATH|unix.O_NOFOLLOW)
+	if err != nil {
+		return false
+	}
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	return unix.Fstat(fd, &st) == nil && stampRestored(&st) == stamp
 }
 
 func unsafeRestoreLink(link string) bool {
 	return !filepath.IsLocal(link) || strings.Contains("/"+link+"/", "/../")
 }
 
-func (r *RestoreReview) inspectRestored(ctx context.Context, fd int, name string, e *Entry, walk func(int) error) ([]string, error) {
+func (r *RestoreReview) inspectRestored(ctx context.Context, fd int, name string, e *Entry, observed *reviewStamp, walk func(int) error) ([]string, error) {
 	var st, after unix.Stat_t
 	if err := unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		return nil, err
 	}
+	*observed = stampRestored(&st)
 	kind := e.Mode & unix.S_IFMT
 	if st.Mode&unix.S_IFMT != kind {
 		return []string{"type"}, nil
@@ -250,8 +291,8 @@ func (r *RestoreReview) inspectRestored(ctx context.Context, fd int, name string
 		}
 		file := os.NewFile(uintptr(f), "review")
 		defer file.Close()
-		if unix.Fstat(f, &after) != nil || after.Dev != st.Dev || after.Ino != st.Ino || after.Ctim != st.Ctim {
-			return nil, errors.New("文件发生变化")
+		if unix.Fstat(f, &after) != nil || stampRestored(&after) != *observed {
+			return nil, ErrReviewChanged
 		}
 		h := sha256.New()
 		n, err := io.Copy(h, io.LimitReader(readbackReader{ctx, file}, e.Size))
@@ -267,8 +308,8 @@ func (r *RestoreReview) inspectRestored(ctx context.Context, fd int, name string
 	default:
 		return nil, ErrReplicaVerify
 	}
-	if unix.Fstatat(fd, name, &after, unix.AT_SYMLINK_NOFOLLOW) != nil || st.Dev != after.Dev || st.Ino != after.Ino || st.Ctim != after.Ctim {
-		return nil, errors.New("复查中条目发生变化")
+	if unix.Fstatat(fd, name, &after, unix.AT_SYMLINK_NOFOLLOW) != nil || stampRestored(&after) != *observed {
+		return nil, ErrReviewChanged
 	}
 	return kinds, nil
 }
