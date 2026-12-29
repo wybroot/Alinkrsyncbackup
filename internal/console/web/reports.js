@@ -51,7 +51,7 @@ function reportsPage(d){
  <div><button class="primary">生成报表</button></div></form>
  <p class="hint">${esc(r.Start)} 至 ${esc(r.End)} · ${esc(r.Zone)} · ${esc(r.Job?r.Jobs[0]?.Label:"全部授权任务")} · 生成于 ${when(r.At)}</p>
  <div class="stats">${cards.map(([label,n,detail])=>'<article><small>'+label+'</small><strong>'+n+'</strong><small>'+detail+'</small></article>').join("")}</div>
- <p class="hint">按完成时间统计，成功率只计算成功和失败的执行。副本覆盖指至少一份当前校验通过的副本，含本机副本，物理异地需另行核实。</p>`+
+ <p class="hint">按完成时间统计，成功率只计算成功和失败的执行。生成报表时，每个成功版本只要有一份副本符合演练选取条件，就计入一次覆盖。本机副本也计入。覆盖率按登记信息计算，实际恢复能力请通过演练确认。</p>`+
  reportChart(r.Daily)+forecastTable(r.Forecast,r.PrimaryForecasts)+reportTable("按任务统计","任务",r.Jobs)+
  reportTable("每日明细","日期",r.Daily.slice().reverse());
 }

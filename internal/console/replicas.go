@@ -377,17 +377,21 @@ func (c *Console) copyView(s session, out map[string]any, q url.Values) error {
 		sort.Slice(targets, func(i, j int) bool { return targets[i]["id"] < targets[j]["id"] })
 		out["targets"] = targets
 	}
-	plans, err := c.replicaOverview(s.Scope, "", now())
+	bindings, err := targetBindings(c.targets)
+	if err != nil {
+		return err
+	}
+	plans, err := c.replicaOverviewWithBindings(s.Scope, "", now(), bindings)
 	if err != nil {
 		return err
 	}
 	out["replicas"] = plans
 	job, target := q.Get("copyJob"), q.Get("copyTarget")
-	query := `SELECT c.id,p.id,p.name,r.target,c.origin,c.data_time,c.digest,c.bytes,c.state,c.phase,c.attempts,c.checked,w.opened AS warning_since,r.enabled,` + replicaCheckBusy + `
+	query := `SELECT c.id,p.id,p.name,r.target,c.origin,c.data_time,c.digest,c.bytes,c.state,c.phase,c.attempts,c.checked,w.opened AS warning_since,r.enabled,` + replicaCheckBusy + `,` + copyUnavailable + ` AS unavailable
  FROM copies c JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
  LEFT JOIN readback_warnings w ON w.copy=c.id
  WHERE ` + jobScopeSQL
-	args := []string{s.Scope}
+	args := []string{bindings, s.Scope}
 	if job != "" {
 		query += " AND p.id=?"
 		args = append(args, job)
@@ -414,7 +418,7 @@ func (c *Console) copyView(s session, out map[string]any, q url.Values) error {
 	case "pending":
 		query += " AND c.state IN ('waiting','queued','running')"
 	case "verified":
-		query += " AND c.state='succeeded' AND c.checked>0 AND w.copy IS NULL"
+		query += " AND c.state='succeeded' AND c.checked>0 AND unavailable=''"
 	default:
 		return errCopyFilter
 	}
@@ -429,7 +433,7 @@ func (c *Console) copyView(s session, out map[string]any, q url.Values) error {
 		}
 		query += " ORDER BY c.id DESC LIMIT 101"
 	}
-	rows, err := c.records("id job name target origin dataTime digest bytes state phase attempts checked warningSince enabled busy", query, args...)
+	rows, err := c.records("id job name target origin dataTime digest bytes state phase attempts checked warningSince enabled busy unavailable", query, args...)
 	if err != nil {
 		return err
 	}

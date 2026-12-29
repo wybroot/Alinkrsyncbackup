@@ -1,6 +1,8 @@
 package console
 
 import (
+	"alinkbackup/internal/backup"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"time"
@@ -30,8 +32,52 @@ const replicaDifferences = `CREATE VIEW IF NOT EXISTS replica_differences AS
  WHERE c.state NOT IN ('abandoned','expired','retiring') AND c.origin NOT IN (SELECT id FROM removals)
  AND (c.digest<>b.digest OR c.bytes<>b.bytes OR c.data_time<>k.data_time OR a.job<>r.job)`
 
+// Compare only immutable bindings. Paths and connection settings never enter
+// the query or the response. The configured replica IDs are computed once.
+func targetBindings(targets map[string]backup.Target) (string, error) {
+	type binding struct{ Pool, Config string }
+	bindings := make(map[string]binding, len(targets))
+	for name, t := range targets {
+		if t.ID != "" {
+			bindings[name] = binding{t.ID, t.Fingerprint()}
+		}
+	}
+	raw, err := json.Marshal(bindings)
+	return string(raw), err
+}
+
+const configuredReplicas = `SELECT r.id FROM json_each(?) t JOIN replicas r ON r.target=t.key
+ WHERE r.pool=json_extract(t.value,'$.Pool') AND r.config=json_extract(t.value,'$.Config')`
+
+// Alias the copies row as c. A completed transfer keeps its historical
+// result even if the copy can no longer be selected for a drill.
+const copyIssue = `CASE
+ WHEN coalesce(c.checked,0)<=0 THEN '尚未通过整版读回'
+ WHEN EXISTS(SELECT 1 FROM replica_cleanup WHERE copy=c.id AND state IN ('waiting','deleting')) THEN '副本已申请清理'
+ WHEN EXISTS(SELECT 1 FROM readback_warnings WHERE copy=c.id) THEN '文件读回失败，待整版复核'
+ WHEN EXISTS(SELECT 1 FROM replica_differences WHERE id=c.id) THEN '主副本记录不一致'
+ WHEN unixepoch(c.data_time) IS NULL THEN '副本数据时间无效'
+ ELSE '' END`
+
+const eligibleDrillCopy = `c.state='succeeded' AND c.checked>0 AND (` + copyIssue + `)=''`
+
+const targetIssue = "目标池配置缺失或已变化"
+const copyUnavailable = `CASE WHEN c.state='succeeded' THEN
+ CASE WHEN r.id NOT IN (` + configuredReplicas + `) THEN '` + targetIssue + `' ELSE ` + copyIssue + ` END
+ ELSE '' END`
+
 func (c *Console) replicaOverview(scope, id string, at int64) ([]record, error) {
-	rows, err := c.records("id job name target enabled cron zone due recheck days pending bytes oldest latest used warnMiB lagHours maxHours revision sourceOrigin sourceState latestOrigin lastChecked mismatch primaryDue primaryCron primaryZone primaryHours graceMinutes readbackCount",
+	bindings, err := targetBindings(c.targets)
+	if err != nil {
+		return nil, err
+	}
+	return c.replicaOverviewWithBindings(scope, id, at, bindings)
+}
+
+func (c *Console) replicaOverviewWithBindings(scope, id string, at int64, bindings string) ([]record, error) {
+	// During a routine recheck the last readback still sets the freshness
+	// deadline. Only recommend a drill if another copy is eligible right now.
+	rows, err := c.records("id job name target enabled cron zone due recheck days pending bytes oldest latest used warnMiB lagHours maxHours revision sourceOrigin sourceState latestOrigin lastChecked mismatch primaryDue primaryCron primaryZone primaryHours graceMinutes readbackCount configured published sourceIssue latestState drillable",
 		`SELECT r.id,r.job,p.name,r.target,r.enabled,r.cron,r.zone,r.due,r.recheck,coalesce((SELECT days FROM inspection_plans WHERE job=r.job AND replica=r.id),30*r.recheck),
  (SELECT count(*) FROM copies WHERE replica=r.id AND checked=0 AND state IN ('waiting','queued','running','failed')),
  (SELECT coalesce(sum(bytes),0) FROM copies WHERE replica=r.id AND checked=0 AND state IN ('waiting','queued','running','failed')),
@@ -39,20 +85,23 @@ func (c *Console) replicaOverview(scope, id string, at int64) ([]record, error) 
  good.data_time,(SELECT coalesce(sum(bytes),0) FROM copies WHERE replica=r.id AND checked>0),
  coalesce((SELECT warn_mib FROM replica_retention WHERE replica=r.id),0),
  coalesce(l.lag_hours,24),coalesce(l.max_hours,0),coalesce(l.revision,'initial'),
- src.id,CASE WHEN item.state='succeeded' AND EXISTS(SELECT 1 FROM readback_warnings WHERE copy=item.id) THEN 'unverified' ELSE item.state END,good.origin,good.checked,
+ src.id,CASE WHEN c.state='succeeded' AND EXISTS(SELECT 1 FROM readback_warnings WHERE copy=c.id) THEN 'unverified' ELSE c.state END,good.origin,good.checked,
  (SELECT origin FROM replica_differences WHERE replica=r.id ORDER BY id DESC LIMIT 1),
- p.due,p.cron,p.zone,f.max_hours,f.grace_minutes,(SELECT count(*) FROM readback_warnings w WHERE w.replica=r.id)
+ p.due,p.cron,p.zone,f.max_hours,f.grace_minutes,(SELECT count(*) FROM readback_warnings w WHERE w.replica=r.id),
+ r.id IN (`+configuredReplicas+`),EXISTS(SELECT 1 FROM copies WHERE replica=r.id AND state='succeeded'),
+ CASE WHEN c.state='succeeded' THEN `+copyIssue+` ELSE '' END,good.state,
+ CASE WHEN good.state='succeeded' THEN 1 WHEN good.id IS NULL THEN 0
+ ELSE EXISTS(SELECT 1 FROM copies c WHERE c.replica=r.id AND `+eligibleDrillCopy+`) END
  FROM replicas r JOIN plans p ON p.id=r.job JOIN plan_freshness f ON f.job=r.job
  LEFT JOIN replica_freshness l ON l.replica=r.id
  LEFT JOIN snapshots src ON src.id=(`+latestPrimary+`)
- LEFT JOIN copies item ON item.replica=r.id AND item.origin=src.id
- LEFT JOIN copies good ON good.id=(SELECT v.id FROM copies v
- WHERE v.replica=r.id AND v.checked>0 AND (v.state='succeeded' OR
- (v.state IN ('queued','running') AND NOT EXISTS(SELECT 1 FROM incidents WHERE job=r.job AND kind='copy-'||v.id AND closed IS NULL)))
- AND NOT EXISTS(SELECT 1 FROM replica_differences d WHERE d.id=v.id)
- AND NOT EXISTS(SELECT 1 FROM readback_warnings w WHERE w.copy=v.id)
- ORDER BY `+dataTimeKey("v.data_time")+` DESC,v.id DESC LIMIT 1)
- WHERE `+jobScopeSQL+` AND (?='' OR r.id=?) ORDER BY r.rowid DESC`, scope, id, id)
+ LEFT JOIN copies c ON c.replica=r.id AND c.origin=src.id
+ LEFT JOIN copies good ON good.id=(SELECT c.id FROM copies c
+ WHERE c.replica=r.id AND c.checked>0 AND (c.state='succeeded' OR
+ (c.state IN ('queued','running') AND NOT EXISTS(SELECT 1 FROM incidents WHERE job=r.job AND kind='copy-'||c.id AND closed IS NULL)))
+ AND (`+copyIssue+`)=''
+ ORDER BY `+dataTimeKey("c.data_time")+` DESC,c.id DESC LIMIT 1)
+ WHERE `+jobScopeSQL+` AND (?='' OR r.id=?) ORDER BY r.rowid DESC`, bindings, scope, id, id)
 	if err != nil {
 		return nil, err
 	}
@@ -60,6 +109,8 @@ func (c *Console) replicaOverview(scope, id string, at int64) ([]record, error) 
 		if err = replicaStatus(r, at); err != nil {
 			return nil, err
 		}
+		delete(r, "configured")
+		delete(r, "published")
 	}
 	return rows, nil
 }
@@ -70,6 +121,13 @@ func replicaStatus(r record, at int64) error {
 	}
 	if r["mismatch"] != "" {
 		r["difference"] = "主副本记录不一致，请核对源版本和摘要"
+	}
+	if r["configured"] == "0" {
+		r["unavailable"] = targetIssue
+		r["drillable"] = "0"
+		r["latest"], r["latestOrigin"], r["lastChecked"], r["latestState"] = "", "", "", ""
+	} else if r["latest"] == "" && r["published"] == "1" && r["readback"] == "" && r["difference"] == "" {
+		r["unavailable"] = "当前没有可供演练的副本，请核对清理状态和校验记录"
 	}
 	if r["enabled"] != "1" {
 		return nil

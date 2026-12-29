@@ -7,10 +7,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-type ReplicaPoint struct {
-	Target  Target
-	Version Version
-}
 type ReplicaChange struct {
 	Path, Change  string
 	MatchedPath   string `json:",omitempty"`
@@ -23,14 +19,14 @@ type ReplicaChanges struct {
 }
 
 func (s *Store) replicaPair(ctx context.Context, base, current ReplicaPoint) ([]Entry, []Entry, error) {
-	if base.Version.Job != current.Version.Job || base.Version.ID == current.Version.ID {
+	if base.Job != current.Job || base.ID == current.ID {
 		return nil, nil, ErrReplicaVerify
 	}
-	old, err := s.replicaEntries(ctx, base.Target, base.Version)
+	old, err := s.replicaEntries(ctx, base)
 	if err != nil {
 		return nil, nil, err
 	}
-	entries, err := s.replicaEntries(ctx, current.Target, current.Version)
+	entries, err := s.replicaEntries(ctx, current)
 	return old, entries, err
 }
 
@@ -107,9 +103,9 @@ func (s *Store) PreviewPrevious(ctx context.Context, base, current ReplicaPoint,
 		return empty, err
 	}
 	if deletedOnly {
-		scope.MissingFrom = current.Version.ID
+		scope.MissingFrom = current.ID
 	} else {
-		scope.ComparedWith = current.Version.ID
+		scope.ComparedWith = current.ID
 		scope.Changes = changes
 	}
 	return scope, nil
@@ -142,13 +138,13 @@ func (s *Store) CheckArchiveDestination(d Destination, scope ArchiveScope) (Arch
 	return archiveBudget(volume(st), scope)
 }
 
-func (s *Store) ReplicaTotals(ctx context.Context, t Target, v Version) (ArchiveScope, error) {
-	entries, err := s.replicaEntries(ctx, t, v)
+func (s *Store) ReplicaTotals(ctx context.Context, point ReplicaPoint) (ArchiveScope, error) {
+	entries, err := s.replicaEntries(ctx, point)
 	if err != nil {
 		return ArchiveScope{}, err
 	}
 	scope, _, _, err := archiveSelection(entries, nil)
-	if scope.Bytes != v.Bytes {
+	if scope.Bytes != point.Bytes {
 		return ArchiveScope{}, ErrReplicaVerify
 	}
 	return scope, err

@@ -260,3 +260,82 @@ func TestRestoreRestartAfterExchange(t *testing.T) {
 		t.Fatal("business files changed on retry")
 	}
 }
+
+func TestPrimaryDeliveryIndexDrift(t *testing.T) {
+	f := setup(t)
+	a := f.login(t, "owner", "admin", "")
+	job := a.job(t)
+	work, root := t.TempDir(), t.TempDir()
+	must(t, os.Chmod(work, 0700))
+	f.c.destinations = map[string]backup.Destination{"sandbox": {Root: root, Work: work, Isolated: true, Allow: []string{"owner"}}}
+	save := func() string {
+		a.key = token()
+		id := a.post(t, "jobs/"+job+"/runs", "{}")
+		_, err := f.c.runOne(t.Context())
+		must(t, err)
+		return id
+	}
+	old := save()
+	must(t, os.WriteFile(filepath.Join(f.src, "报告"), []byte("new content"), 0600))
+	current := save()
+	must(t, os.Rename(f.src, f.src+".offline"))
+	t.Logf("job=%s old=%s current=%s", job, old, current)
+	file := `{"Version":"` + old + `","Path":"报告"}`
+	view := `{"Version":"` + old + `","Target":"sandbox"}`
+	compare := `{"Version":"` + current + `","Compare":"` + old + `"}`
+	a.call(t, "POST", "restores/explore", compare, 200)
+	preview := func() string {
+		t.Helper()
+		var result struct{ ID string }
+		must(t, json.Unmarshal([]byte(a.call(t, "POST", "restores/preview", view, 200)), &result))
+		if result.ID == "" {
+			t.Fatal("missing preview ID")
+		}
+		return result.ID
+	}
+	id := preview()
+	rows, err := f.c.db.Query("SELECT data_time FROM protection WHERE id=?", old)
+	must(t, err)
+	at, err := time.Parse(time.RFC3339Nano, rows[0][0])
+	must(t, err)
+	setTime := func(value time.Time) {
+		must(t, f.c.db.Exec("UPDATE protection SET data_time=? WHERE id=?", value.Format(time.RFC3339Nano), old))
+	}
+	setTime(at.Add(time.Nanosecond))
+	for _, tc := range []struct{ op, body string }{
+		{"browse", file},
+		{"explore", compare},
+		{"download", file},
+		{"preview", view},
+		{"apply", `{"ID":"` + id + `"}`},
+	} {
+		t.Run(tc.op, func(t *testing.T) {
+			a.call(t, "POST", "restores/"+tc.op, tc.body, 409)
+		})
+	}
+	if items, err := os.ReadDir(root); err != nil || len(items) != 0 {
+		t.Fatal("an inconsistent version reached the destination", err)
+	}
+	failures, err := f.c.db.Query(`SELECT a.action FROM deliveries d JOIN activity a
+ ON a.target=d.id||' '||d.origin AND a.actor=d.actor
+ WHERE d.origin=? AND d.actor='owner' AND d.state='failed' AND a.outcome='failed'
+ ORDER BY a.seq`, old)
+	must(t, err)
+	if len(failures) != 3 || failures[0][0] != "恢复 download failed" ||
+		failures[1][0] != "恢复 preview failed" || failures[2][0] != "恢复 apply failed" {
+		t.Fatal("missing delivery failure audit", failures)
+	}
+	if got := a.call(t, "POST", "restores/download", `{"Version":"`+current+`","Path":"报告"}`, 200); got != "new content" {
+		t.Fatal("unrelated version unavailable")
+	}
+	setTime(at.In(time.FixedZone("UTC+8", 8*3600)))
+	a.call(t, "POST", "restores/apply", `{"ID":"`+id+`"}`, 403)
+	a.call(t, "POST", "restores/explore", compare, 200)
+	id = preview()
+	a.call(t, "POST", "restores/apply", `{"ID":"`+id+`"}`, 200)
+	data, err := os.ReadFile(filepath.Join(root, id, "报告"))
+	must(t, err)
+	if string(data) != "secret file" {
+		t.Fatal("wrong version after restoring the original data time")
+	}
+}

@@ -74,7 +74,7 @@ func TestReplicaFreshnessCatchUp(t *testing.T) {
 	}
 	// Only the waiting original is counted, even during a recheck.
 	a.call(t, "POST", "copies/2/verify", "{}", 200)
-	if r := view(); r["latestOrigin"] != origin || r["pending"] != "1" {
+	if r := view(); r["latestOrigin"] != origin || r["pending"] != "1" || r["drillable"] != "0" || r["lastChecked"] == "" {
 		t.Fatal(r)
 	}
 	must(t, c.db.Exec("UPDATE copies SET created=unixepoch()-86410"))
@@ -163,4 +163,97 @@ func TestReplicaFreshnessLimitsAndDifference(t *testing.T) {
 	if len(rows) != 0 {
 		t.Fatal(rows)
 	}
+}
+
+func TestReplicaAvailabilityAcrossViews(t *testing.T) {
+	f, a, job, vault := replicaSetup(t)
+	c := f.c
+	rep := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	save := func() string {
+		t.Helper()
+		a.key = token()
+		id := a.post(t, "jobs/"+job+"/runs", "{}")
+		ok, err := c.runOne(t.Context())
+		must(t, err)
+		if !ok {
+			t.Fatal("missing backup")
+		}
+		ok, err = c.copyOne(t.Context())
+		must(t, err)
+		if !ok {
+			t.Fatal("missing copy")
+		}
+		return id
+	}
+	old, latest := save(), save()
+	t.Logf("job=%s replica=%s old=%s latest=%s", job, rep, old, latest)
+	must(t, os.Rename(f.src, f.src+".offline"))
+	check := func(step, want string, count int, reason string) {
+		t.Helper()
+		var view struct {
+			Replicas, Copies []record
+			Report           backupReport
+			Health           healthView
+		}
+		must(t, json.Unmarshal([]byte(a.call(t, "GET", "dashboard?health=1&reports=1&copyState=verified", "", 200)), &view))
+		replica := view.Replicas[0]
+		if (replica["drillable"] == "1") != (count > 0) {
+			t.Errorf("%s: drill availability %q", step, replica["drillable"])
+		}
+		if replica["latestOrigin"] != want || len(view.Copies) != count || int(view.Report.Total.Covered) != count {
+			t.Errorf("%s: latest=%q verified=%d covered=%d", step, replica["latestOrigin"], len(view.Copies), view.Report.Total.Covered)
+		}
+		if want == "" && (replica["latest"] != "" || replica["lastChecked"] != "") {
+			t.Errorf("%s: stale timestamp", step)
+		}
+		detail := readCopyDetail(t, a, "2").Copy
+		if detail["state"] != "succeeded" || detail["checked"] == "0" || !strings.Contains(detail["unavailable"], reason) || reason == "" && detail["unavailable"] != "" {
+			t.Errorf("%s: unexpected copy detail %q", step, detail["unavailable"])
+		}
+		if want == "" {
+			found := false
+			for _, r := range view.Health.Risks {
+				if r["location"] != "vault" {
+					continue
+				}
+				if r["area"] == "replica" {
+					found = true
+				}
+				if r["area"] == "drill" && strings.Contains(r["message"], "已有可用版本") {
+					t.Errorf("%s: suggested an unavailable drill", step)
+				}
+			}
+			if !found {
+				t.Errorf("%s: missing replica risk", step)
+			}
+		}
+	}
+	check("healthy", latest, 2, "")
+	must(t, c.db.Exec("UPDATE copies SET state='queued' WHERE id=2"))
+	rows, err := c.replicaOverview("*", rep, now())
+	must(t, err)
+	if rows[0]["latestOrigin"] != latest || rows[0]["drillable"] != "1" {
+		t.Fatal("rechecking the latest copy hid an eligible older copy")
+	}
+	must(t, c.db.Exec("UPDATE copies SET state='succeeded' WHERE id=2"))
+	must(t, c.db.Exec("INSERT INTO replica_cleanup(copy,ticket,state,due) VALUES(2,'test','waiting',unixepoch()+86400)"))
+	check("cleanup fallback", old, 1, "清理")
+	must(t, c.db.Exec("UPDATE replica_cleanup SET state='deleting'"))
+	check("deleting", old, 1, "清理")
+	must(t, c.db.Exec("UPDATE replica_cleanup SET state='canceled'"))
+	check("withdrawn", latest, 2, "")
+	must(t, c.db.Exec("UPDATE copies SET bytes=bytes+1 WHERE id=2"))
+	check("mismatch", old, 1, "不一致")
+	must(t, c.db.Exec("UPDATE copies SET bytes=bytes-1 WHERE id=2"))
+	changed := vault
+	changed.Root = t.TempDir()
+	c.targets["vault"] = changed
+	check("changed target", "", 0, "配置")
+	delete(c.targets, "vault")
+	check("missing target", "", 0, "配置")
+	c.targets["vault"] = vault
+	must(t, c.db.Exec("INSERT INTO removals SELECT id,1 FROM runs WHERE job=?", job))
+	check("expired primaries", latest, 2, "")
+	must(t, c.db.Exec("UPDATE copies SET data_time='invalid'"))
+	check("invalid times", "", 0, "时间")
 }

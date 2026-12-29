@@ -22,13 +22,27 @@ func TestArchiveSelectedCrossPart(t *testing.T) {
 	probe, err := target.Probe(t.Context(), true, s.Pool)
 	must(t, err)
 	target.ID = probe.ID
+	point := ReplicaPoint{Target: target, Job: v.Job, CopyPoint: v.copyPoint()}
 	_, err = s.Replicate(t.Context(), target, v.ID, nil)
 	must(t, err)
 	d := Destination{Root: t.TempDir(), Work: t.TempDir(), Isolated: true}
 	must(t, os.Chmod(d.Work, 0700))
+	invalid := point
+	invalid.DataTime = ""
+	rejected := newID()
+	_, err = s.RestoreReplica(t.Context(), invalid, d, rejected, nil, nil, func() error {
+		t.Fatal("missing data time reached publication")
+		return nil
+	})
+	if !errors.Is(err, ErrReplicaVerify) {
+		t.Fatal("invalid restore point accepted", err)
+	}
+	if _, err := os.Stat(filepath.Join(d.Root, "archive-"+rejected)); !os.IsNotExist(err) {
+		t.Fatal("unverified directory published", err)
+	}
 	run := newID()
 	var done int64
-	result, err := s.RestoreReplica(t.Context(), target, d, run, v, []string{"az", "ab"}, func(p CopyProgress) {
+	result, err := s.RestoreReplica(t.Context(), point, d, run, []string{"az", "ab"}, func(p CopyProgress) {
 		if p.VerifiedBytes > p.Done || p.Count != 2 || p.Total != 6 || p.Done < done || p.Done > 6 {
 			t.Fatal(p)
 		}
@@ -43,7 +57,7 @@ func TestArchiveSelectedCrossPart(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	stopped := newID()
-	_, err = s.RestoreReplica(ctx, target, d, stopped, v, []string{"ab"}, func(p CopyProgress) {
+	_, err = s.RestoreReplica(ctx, point, d, stopped, []string{"ab"}, func(p CopyProgress) {
 		if p.Entries == 1 {
 			cancel()
 		}

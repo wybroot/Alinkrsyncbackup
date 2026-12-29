@@ -205,20 +205,30 @@ func TestReplicaChronologyAndDrillSelection(t *testing.T) {
 		t.Fatal(got)
 	}
 	must(t, c.db.Exec("UPDATE incidents SET closed=unixepoch() WHERE kind='readback-1'"))
-	drill := func(want string) {
+	drill := func(want, state string) {
 		t.Helper()
 		id := a.post(t, "replicas/"+rep+"/drills/run", "{}")
 		ran, e := c.runDrillLane(t.Context(), copyLane)
 		must(t, e)
 		rows, e := c.db.Query("SELECT version,state,phase FROM replica_drills WHERE id=?", id)
 		must(t, e)
-		if !ran || len(rows) != 1 || rows[0][0] != want || rows[0][1] != "succeeded" {
+		if !ran || len(rows) != 1 || rows[0][0] != want || rows[0][1] != state {
 			t.Fatal(rows)
 		}
 	}
-	drill(ids[0])
+	// The synthetic chronology tests selection only. Both catalog rows agree,
+	// but a drill must fail until the ordinary file backup's signed time is restored.
+	checkSelected := func(i int) {
+		t.Helper()
+		drill(ids[i], "failed")
+		rows, err := c.db.Query("SELECT started FROM runs WHERE id=?", ids[i])
+		must(t, err)
+		setTime(i, rows[0][0])
+		drill(ids[i], "succeeded")
+	}
+	checkSelected(0)
 	must(t, c.db.Exec("INSERT INTO incidents(job,kind,opened) VALUES(?,'readback-1',unixepoch())", job))
-	drill(ids[1])
+	checkSelected(1)
 	must(t, c.db.Exec("UPDATE copies SET digest='mismatch' WHERE id=2"))
-	drill(ids[2])
+	checkSelected(2)
 }

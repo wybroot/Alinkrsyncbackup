@@ -2,6 +2,7 @@ package backup
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -116,6 +117,9 @@ func (s *Store) indexed(q Delivery) (indexedManifest, error) {
 	v, err := s.record(s.version(q.Version), q.Version)
 	if err != nil || v.Job != q.Job || v.Digest != q.Digest {
 		return index, errors.New("版本签名无效")
+	}
+	if err := s.checkDeliveryIndex(context.Background(), v); err != nil {
+		return index, err
 	}
 	cache := &s.browse
 	cache.mu.Lock()

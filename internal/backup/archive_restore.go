@@ -17,8 +17,9 @@ type ArchiveResult struct {
 
 // RestoreReplica authenticates the selected copy without opening a primary
 // snapshot. Only publish from the private work directory after readback.
-func (s *Store) RestoreReplica(ctx context.Context, t Target, d Destination, run string, want Version, paths []string, progress ProgressFunc, authorize func() error) (ArchiveResult, error) {
+func (s *Store) RestoreReplica(ctx context.Context, point ReplicaPoint, d Destination, run string, paths []string, progress ProgressFunc, authorize func() error) (ArchiveResult, error) {
 	var empty ArchiveResult
+	t := point.Target
 	if !idPattern.MatchString(run) || !d.Isolated || d.Host != "" || d.Original != "" || s.ValidateDestination(d) != nil || s.CheckTarget(t) != nil || t.CheckPaths(d.Root, d.Work) != nil {
 		return empty, errors.New("隔离恢复目标无效")
 	}
@@ -28,7 +29,7 @@ func (s *Store) RestoreReplica(ctx context.Context, t Target, d Destination, run
 	}
 	defer raw.close()
 	o := pacedObjects(ctx, raw)
-	receipt, idx, err := s.replicaIndex(o, t, want)
+	receipt, idx, err := s.replicaIndex(o, point)
 	if err != nil {
 		return empty, err
 	}

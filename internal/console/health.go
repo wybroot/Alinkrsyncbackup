@@ -130,6 +130,7 @@ func (c *Console) health(s session, dashboard map[string]any, at int64) (healthV
 		if n := counts[r["id"]]; n != "" {
 			add("replica", "critical", id, name, target, n+" 份副本复制或复核失败")
 		}
+		add("replica", "critical", id, name, target, r["unavailable"])
 		add("replica", "critical", id, name, target, r["readback"])
 		add("replica", "critical", id, name, target, r["difference"])
 		add("replica", "critical", id, name, target, r["expired"])
@@ -149,7 +150,9 @@ func (c *Console) health(s session, dashboard map[string]any, at int64) (healthV
 		if warn > 0 && used >= warn*1048576 {
 			add("storage", "warning", id, name, target, "副本已达逻辑容量预警值")
 		}
-		points[key{"drill", id, target}] = point{latest: r["latest"]}
+		if r["drillable"] == "1" {
+			points[key{"drill", id, target}] = point{latest: r["latest"]}
+		}
 	}
 	plans, err := c.drillPlans(s)
 	if err != nil {

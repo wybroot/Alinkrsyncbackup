@@ -131,6 +131,8 @@ func (c *Console) Handler() http.Handler {
 	})
 }
 
+const archiveReadTimeout = 5 * time.Minute
+
 func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 	var in action
 	if r.Method == "POST" || r.Method == "PUT" {
@@ -156,6 +158,13 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 		c.mu.Unlock()
 		fail(w, 403, "请求校验失败")
 		return
+	}
+	// A throttled replica read can outlast the server's normal write deadline.
+	// Leave time to send the result even when the read itself times out.
+	switch r.Pattern {
+	case "POST /api/v1/archive-points/{id}/timeline", "POST /api/v1/archive-points/{id}/verify-file",
+		"POST /api/v1/archive-points/{id}/check-preview", "POST /api/v1/archive-checks/{id}/retry-preview":
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(archiveReadTimeout + 5*time.Second))
 	}
 	id := r.PathValue("id")
 	var out any = map[string]bool{"ok": true}
@@ -675,6 +684,30 @@ func recordsFrom(db *catalog.DB, columns, query string, args ...string) ([]recor
 	return records, err
 }
 
+// Call with c.mu held. Bound long scans across audit and reporting, and
+// release the control lock while waiting and reading. Recheck access before
+// using the result, with the lock held again.
+func (c *Console) authorizedRead(r *http.Request, s session, read func(*catalog.DB) error) (err error) {
+	path := c.catalogPath
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		if active, ok := c.current(r); !ok || active != s {
+			err = errReadRevoked
+		}
+	}()
+	select {
+	case c.catalogReaders <- struct{}{}:
+		defer func() { <-c.catalogReaders }()
+	case <-r.Context().Done():
+		return r.Context().Err()
+	}
+	if !c.stillAuthorized(r, s) {
+		return errReadRevoked
+	}
+	return catalog.ReadOnly(r.Context(), path, read)
+}
+
 func (c *Console) dashboard(r *http.Request, s session, q url.Values) (map[string]any, error) {
 	if (q.Get("operations") == "1" || q.Get("events") == "1") && !s.canRun() {
 		return nil, problem("无运维监控或日志权限")
@@ -687,6 +720,13 @@ func (c *Console) dashboard(r *http.Request, s session, q url.Values) (map[strin
 		if e != nil {
 			return nil, e
 		}
+	}
+	if q.Get("reports") == "1" {
+		report, err := c.authorizedReport(r, s, q)
+		if err != nil {
+			return nil, err
+		}
+		result["report"] = report
 	}
 	if q.Get("connections") == "1" {
 		if s.Role != "admin" {
@@ -863,9 +903,6 @@ func (c *Console) dashboard(r *http.Request, s session, q url.Values) (map[strin
 			return nil, problem("仅管理员可查看策略模板")
 		}
 		result["templates"], err = c.records("id name revision body actor updated", "SELECT id,name,revision,body,actor,updated FROM policy_templates ORDER BY name")
-	}
-	if err == nil && q.Get("reports") == "1" {
-		result["report"], err = c.report(s, q, time.Now())
 	}
 	if err == nil && q.Get("diagnostics") == "1" {
 		if !s.canRun() {

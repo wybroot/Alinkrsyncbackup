@@ -135,7 +135,7 @@ func (c *Console) checkArchiveOne(parent context.Context) (bool, error) {
 		defer c.mu.Unlock()
 		return saveStats()
 	}
-	runErr := c.store.CheckReplicaFiles(backup.WithBandwidth(ctx, settings.CopyKiB), target, p.version, items, progress, onPart)
+	runErr := c.store.CheckReplicaFiles(backup.WithBandwidth(ctx, settings.CopyKiB), p.replicaPoint(target), items, progress, onPart)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.checkCancels, row[0])

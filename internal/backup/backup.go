@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"alinkbackup/internal/catalog"
 	"alinkbackup/internal/winbatch"
 	"context"
 	"errors"
@@ -66,25 +67,44 @@ func (v Version) dataTime() string {
 // Both online verification and control recovery run this check inside the
 // transaction that marks a version ready, after the slow filesystem read.
 func (s *Store) matchesIndex(v Version) (bool, error) {
-	rows, err := s.db.Query(`SELECT p.data_time,b.version,b.job,b.batch,b.exported
+	status, err := s.indexStatus(s.db, v)
+	return status != "", err
+}
+
+// Return the current status only when the catalog agrees with the signed version.
+// Explicit verification can clear a suspect status. Delivery requires ready.
+func (s *Store) indexStatus(db *catalog.DB, v Version) (string, error) {
+	rows, err := db.Query(`SELECT p.data_time,b.version,b.job,b.batch,b.exported,s.status,l.id,l.name,l.pool
  FROM runs r JOIN snapshots s ON s.id=r.id JOIN protection p ON p.id=r.id
  LEFT JOIN batches b ON b.version=r.id
+ LEFT JOIN primary_locations l ON l.id=r.id
  WHERE r.id=? AND r.job=? AND r.started=? AND r.state='succeeded'
  AND s.digest=? AND s.entries=? AND s.bytes=?
  AND NOT EXISTS (SELECT 1 FROM removals WHERE id=r.id)`,
 		v.ID, v.Job, v.Started, v.Digest, strconv.Itoa(v.Entries), strconv.FormatInt(v.Bytes, 10))
 	if err != nil || len(rows) != 1 {
-		return false, err
+		return "", err
 	}
 	row := rows[0]
 	at, err := time.Parse(time.RFC3339Nano, v.dataTime())
 	if err != nil || !matchesDataTime(at, row[0]) {
-		return false, nil
+		return "", nil
+	}
+	if v.Primary == "" {
+		if row[6] != "" {
+			return "", nil
+		}
+	} else if pool, ok := s.Primaries[v.Primary]; !ok || row[7] != v.Primary || row[8] != pool.ID {
+		return "", nil
 	}
 	if v.Export == nil {
-		return row[1] == "", nil
+		if row[1] != "" {
+			return "", nil
+		}
+	} else if row[1] != v.ID || row[2] != v.Job || row[3] != v.Export.ID || row[4] != v.Export.Exported {
+		return "", nil
 	}
-	return row[1] == v.ID && row[2] == v.Job && row[3] == v.Export.ID && row[4] == v.Export.Exported, nil
+	return row[5], nil
 }
 
 func (s *Store) register(v Version) error {

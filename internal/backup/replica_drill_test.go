@@ -19,19 +19,22 @@ func TestReplicaDrillCrossPart(t *testing.T) {
 	p, err := target.Probe(t.Context(), true, s.Pool)
 	must(t, err)
 	target.ID = p.ID
+	point := ReplicaPoint{Target: target, Job: v.Job, CopyPoint: v.copyPoint()}
 	_, err = s.Replicate(t.Context(), target, v.ID, nil)
 	must(t, err)
 	must(t, os.Rename(s.Pool, s.Pool+"-offline"))
-	_, err = s.DrillReplica(t.Context(), target, newID(), v.ID, v.Job, "wrong", 5, 40<<20, nil)
+	wrong := point
+	wrong.Digest = "wrong"
+	_, err = s.DrillReplica(t.Context(), wrong, newID(), 5, 40<<20, nil)
 	if !errors.Is(err, ErrReplicaVerify) {
 		t.Fatal(err)
 	}
-	report, err := s.DrillReplica(t.Context(), target, newID(), v.ID, v.Job, v.Digest, 5, 40<<20, nil)
+	report, err := s.DrillReplica(t.Context(), point, newID(), 5, 40<<20, nil)
 	must(t, err)
 	if report.Restored != 4 || report.Bytes != v.Bytes {
 		t.Fatal(report)
 	}
-	report, err = s.DrillReplica(t.Context(), target, newID(), v.ID, v.Job, v.Digest, 1, 4, nil)
+	report, err = s.DrillReplica(t.Context(), point, newID(), 1, 4, nil)
 	must(t, err)
 	if report.Restored != 1 || report.Bytes != 4 {
 		t.Fatal(report)

@@ -17,6 +17,17 @@ function consoleUI(){
  trend:[{at:"1999999",poolTotal:"100",poolFree:"5",controlTotal:"0",controlFree:"0"}],config:{version:"preview"},controlBackup:[]}}`);
  return {run,html:()=>element("#body").innerHTML,nav:()=>element("nav").innerHTML};
 }
+test("replica reads allow five minutes without extending ordinary requests",async()=>{
+ const {run}=consoleUI();
+ run(`AbortSignal={timeout:ms=>ms};
+  fetch=async(_,options)=>({ok:true,json:()=>options.signal})`);
+ for(const path of ["archive-points/1/timeline","archive-points/1/verify-file","archive-points/1/check-preview","archive-checks/9/retry-preview"]){
+  assert.equal(await run(`api("${path}","POST",{})`),330000);
+ }
+ assert.equal(await run('api("archive-points/1/explore","POST",{})'),30000);
+ assert.equal(await run('api("archive-restores/1/retry-preview","POST",{})'),30000);
+ assert.equal(await run('api("restores/apply","POST",{})'),21600000);
+});
 test("audit filters, escaped content and spreadsheet formula protection",()=>{
  const {run,html}=consoleUI();
  run('page="audit";data.audit=[{at:"500",actor:"@worker",action:"<img>",target:" =1",outcome:"failed"}];data.nextAudit="500.1.11";render()');
@@ -383,6 +394,8 @@ test("reports scope, totals, forecast and manual refresh selection",()=>{
  page="reports";render()`);
  assert.match(html(),/75.0%/);
  assert.match(html(),/66.7%/);
+ assert.match(html(),/符合演练选取条件/);
+ assert.match(html(),/覆盖率按登记信息计算/);
  assert.match(html(),/约 3 天/);
  assert.match(html(),/&lt;demo&gt;/);
  assert.equal(run("reportRate(0,0)"),"—");
@@ -1509,4 +1522,26 @@ test("restore details keep attribute warnings visible and escape names at the di
  assert.doesNotMatch(html,/<b>/);
  report.Details.pop();
  assert.doesNotMatch(run('reportHTML('+JSON.stringify(report)+',"apply")'),/最多显示/);
+});
+
+test("copy history separates successful publication from current drill availability",()=>{
+ const {run,html}=consoleUI();
+ run(`page="copies";
+ data.replicas=[{job:"first",id:"r",target:"vault",enabled:"1",sourceOrigin:"new",sourceState:"succeeded",latestOrigin:"old",sourceIssue:"副本已申请清理",pending:"0",bytes:"0"}];
+ data.copies=[{id:"2",job:"first",target:"vault",origin:"new",name:"docs",state:"succeeded",attempts:"1",checked:"123",busy:"1",unavailable:"副本已申请清理",phase:"已发布"}];
+ render()`);
+ assert.match(html(),/最新版本 · 副本已申请清理/);
+ assert.match(html(),/暂不可用于演练 · 副本已申请清理/);
+ assert.doesNotMatch(html(),/最新版本已读回通过/);
+ const detail=run('copyDetailHTML({copy:{...data.copies[0],unavailable:"配置 <变更>"},attempts:[]})');
+ assert.match(detail,/暂不可用于演练 · 配置 &lt;变更&gt;/);
+ assert.match(detail,/上次读回通过/);
+ run('Object.assign(data.replicas[0],{sourceIssue:"",latestOrigin:"",unavailable:"目标池配置缺失或已变化"});focusList="replica-alert";render()');
+ assert.match(html(),/目标池配置缺失或已变化/);
+ assert.doesNotMatch(html(),/最新版本已读回通过/);
+ assert.match(run('replicaHealth({latestState:"queued",lastChecked:"123"})'),/复核待完成/);
+ run('data.health={Risks:[]};data.replicas=[{latest:"123",latestState:"queued",drillable:"0"}]');
+ assert.match(run("healthPanel(false)"),/暂无可演练版本/);
+ run('data.replicas[0].drillable="1"');
+ assert.doesNotMatch(run("healthPanel(false)"),/暂无可演练版本/);
 });

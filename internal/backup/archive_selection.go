@@ -34,9 +34,15 @@ type ArchiveScope struct {
 	Bytes          int64
 }
 
-// The signature authenticates the version and its manifest. The catalog
-// also pins job, logical size and digest independently of the storage pool.
-func (s *Store) replicaIndex(o objects, t Target, want Version) (receipt, *archiveIndex, error) {
+// ReplicaPoint pins a catalog selection even after the primary expires.
+type ReplicaPoint struct {
+	Target Target
+	Job    string
+	CopyPoint
+}
+
+func (s *Store) replicaIndex(o objects, want ReplicaPoint) (receipt, *archiveIndex, error) {
+	t := want.Target
 	if checkID(o, t.ID) != nil {
 		return receipt{}, nil, ErrReplicaVerify
 	}
@@ -48,14 +54,14 @@ func (s *Store) replicaIndex(o objects, t Target, want Version) (receipt, *archi
 	if err != nil {
 		return r, nil, ErrReplicaVerify
 	}
-	v := idx.Source.Version
-	if v.Job != want.Job || v.Digest != want.Digest || v.Bytes != want.Bytes {
+	if want.CopyPoint.check(want.Job, idx.Source.Version) != nil {
 		return r, nil, ErrReplicaVerify
 	}
 	return r, idx, nil
 }
 
-func (s *Store) replicaEntries(ctx context.Context, t Target, want Version) ([]Entry, error) {
+func (s *Store) replicaEntries(ctx context.Context, want ReplicaPoint) ([]Entry, error) {
+	t := want.Target
 	if s.CheckTarget(t) != nil {
 		return nil, ErrReplicaVerify
 	}
@@ -65,18 +71,18 @@ func (s *Store) replicaEntries(ctx context.Context, t Target, want Version) ([]E
 	}
 	defer raw.close()
 	o := pacedObjects(ctx, raw)
-	_, idx, err := s.replicaIndex(o, t, want)
+	_, idx, err := s.replicaIndex(o, want)
 	if err != nil || checkID(o, t.ID) != nil {
 		return nil, ErrReplicaVerify
 	}
 	return idx.Files, nil
 }
 
-func (s *Store) ExploreReplica(ctx context.Context, t Target, want Version, dir, query string, offset int) (FilePage, error) {
+func (s *Store) ExploreReplica(ctx context.Context, want ReplicaPoint, dir, query string, offset int) (FilePage, error) {
 	if offset < 0 || dir != "" && (!validRelative(dir) || query != "") {
 		return FilePage{}, errors.New("目录或页码无效")
 	}
-	entries, err := s.replicaEntries(ctx, t, want)
+	entries, err := s.replicaEntries(ctx, want)
 	if err != nil {
 		return FilePage{}, err
 	}
@@ -96,11 +102,11 @@ func visibleEntries(entries []Entry) indexedManifest {
 	return current
 }
 
-func (s *Store) PreviewReplica(ctx context.Context, t Target, want Version, paths []string) (ArchiveScope, error) {
+func (s *Store) PreviewReplica(ctx context.Context, want ReplicaPoint, paths []string) (ArchiveScope, error) {
 	if !ValidArchivePaths(paths) {
 		return ArchiveScope{}, errors.New("恢复路径无效或超过上限")
 	}
-	entries, err := s.replicaEntries(ctx, t, want)
+	entries, err := s.replicaEntries(ctx, want)
 	if err != nil {
 		return ArchiveScope{}, err
 	}

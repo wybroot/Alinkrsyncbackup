@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"alinkbackup/internal/catalog"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -98,6 +99,27 @@ func (p AgentPolicy) validate() error {
 	return checkDir(p.Work)
 }
 
+// Web reads run alongside the worker. Use a separate connection so they
+// cannot see the worker's uncommitted changes or alter verification state.
+func (s *Store) checkDeliveryIndex(ctx context.Context, v Version) error {
+	var status string
+	err := catalog.ReadOnly(ctx, filepath.Join(s.state, "catalog.db"), func(db *catalog.DB) error {
+		var err error
+		status, err = s.indexStatus(db, v)
+		return err
+	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return errors.New("无法读取版本索引，请稍后重试")
+	}
+	if status != "ready" {
+		return errors.New("版本未就绪或与索引不一致，请重新校验")
+	}
+	return nil
+}
+
 func (s *Store) selected(ctx context.Context, q Delivery) ([]Entry, error) {
 	if !idPattern.MatchString(q.Version) || !q.ValidSelection() {
 		return nil, errors.New("无效版本或相对路径")
@@ -110,6 +132,9 @@ func (s *Store) selected(ctx context.Context, q Delivery) ([]Entry, error) {
 		return nil, errors.New("源版本校验失败")
 	}
 	if err = s.checkPrimary(v.Primary); err != nil {
+		return nil, err
+	}
+	if err = s.checkDeliveryIndex(ctx, v); err != nil {
 		return nil, err
 	}
 	return selectEntries(entries, q.Path, q.Paths)

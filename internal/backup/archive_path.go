@@ -38,8 +38,9 @@ func (p ArchivePath) ChangeFrom(old ArchivePath) string {
 
 // InspectReplicaPath reads the signed index. Verification additionally
 // streams just the requested regular file without materializing a copy.
-func (s *Store) InspectReplicaPath(ctx context.Context, t Target, v Version, path string, verify bool) (ArchivePath, error) {
+func (s *Store) InspectReplicaPath(ctx context.Context, point ReplicaPoint, path string, verify bool) (ArchivePath, error) {
 	var empty ArchivePath
+	t := point.Target
 	if !validRelative(path) || s.CheckTarget(t) != nil {
 		return empty, ErrReplicaVerify
 	}
@@ -49,7 +50,7 @@ func (s *Store) InspectReplicaPath(ctx context.Context, t Target, v Version, pat
 	}
 	defer raw.close()
 	o := pacedObjects(ctx, raw)
-	r, idx, err := s.replicaIndex(o, t, v)
+	r, idx, err := s.replicaIndex(o, point)
 	if err != nil {
 		return empty, err
 	}

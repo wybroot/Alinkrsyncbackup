@@ -134,10 +134,10 @@ func (c *Console) archiveFiles(r *http.Request, s session, id string, in action)
 		if e != nil || old.version.Job != p.version.Job || old.Origin == p.Origin {
 			return nil, problem("请选择同一任务的另一份可用版本")
 		}
-		base = backup.ReplicaPoint{Target: c.targets[old.Pool], Version: old.version}
+		base = old.replicaPoint(c.targets[old.Pool])
 		source = old
 	}
-	point := backup.ReplicaPoint{Target: c.targets[p.Pool], Version: p.version}
+	point := p.replicaPoint(c.targets[p.Pool])
 	dest := c.destinations[in.Target]
 	ctx := backup.WithBandwidth(r.Context(), c.settings.Values.CopyKiB)
 	if checkOnly {
@@ -154,15 +154,15 @@ func (c *Console) archiveFiles(r *http.Request, s session, id string, in action)
 	case "compare":
 		page, err = c.store.CompareReplicas(ctx, base, point, in.Query, in.Filter, in.Offset)
 	case "explore":
-		page, err = c.store.ExploreReplica(ctx, point.Target, p.version, in.Dir, in.Query, in.Offset)
+		page, err = c.store.ExploreReplica(ctx, point, in.Dir, in.Query, in.Offset)
 	case "previous":
 		scope, err = c.store.PreviewPrevious(ctx, base, point, paths, false)
 	case "deleted":
 		scope, err = c.store.PreviewDeleted(ctx, base, point, paths)
 	case "selection":
-		scope, err = c.store.PreviewReplica(ctx, point.Target, p.version, paths)
+		scope, err = c.store.PreviewReplica(ctx, point, paths)
 	case "preview":
-		scope, err = c.store.ReplicaTotals(ctx, point.Target, p.version)
+		scope, err = c.store.ReplicaTotals(ctx, point)
 	}
 	if err == nil && reviewID != "" && scope.Files != len(paths) {
 		err = backup.ErrReplicaVerify

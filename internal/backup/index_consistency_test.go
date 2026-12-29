@@ -34,8 +34,23 @@ func TestSignedIndexFacts(t *testing.T) {
 			must(t, err)
 			_, _, err = s.Verify(t.Context(), v.ID)
 			must(t, err)
+			q := Delivery{Version: v.ID, Job: v.Job, Digest: v.Digest, Path: "keep"}
+			_, err = s.Lookup(q)
+			must(t, err)
 			must(t, s.db.Exec("UPDATE protection SET expires=1234"))
 			must(t, s.db.Exec(tc.change))
+			if _, err := s.Lookup(q); err == nil {
+				t.Error("cached entry accepted after index change")
+			}
+			if file, err := s.Download(t.Context(), q); err == nil {
+				file.Close()
+				t.Error("download accepted after index change")
+			}
+			before, err := s.db.Query("SELECT status,expires FROM snapshots JOIN protection USING(id) WHERE id=?", v.ID)
+			must(t, err)
+			if len(before) != 1 || before[0][0] != "ready" || before[0][1] != "1234" {
+				t.Fatal("read changed verification or retention state", before)
+			}
 			_, _, err = s.Verify(t.Context(), v.ID)
 			if err == nil || !strings.Contains(err.Error(), "索引") {
 				t.Error("inconsistent index accepted during readback", err)
@@ -64,6 +79,31 @@ func TestSignedIndexFacts(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDeliveryIndexVisibility(t *testing.T) {
+	s, src := setup(t)
+	v := save(t, s, src)
+	q := Delivery{Version: v.ID, Job: v.Job, Digest: v.Digest, Path: "keep"}
+	must(t, s.db.Transaction(func() error {
+		if err := s.db.Exec("UPDATE snapshots SET status='suspect' WHERE id=?", v.ID); err != nil {
+			return err
+		}
+		// A concurrent reader must still see the committed ready snapshot.
+		_, err := s.Lookup(q)
+		return err
+	}))
+	if _, err := s.Lookup(q); err == nil {
+		t.Fatal("suspect version visible")
+	}
+	_, _, err := s.Verify(t.Context(), v.ID)
+	must(t, err)
+	_, err = s.Lookup(q)
+	must(t, err)
+	must(t, s.db.Exec("INSERT INTO removals VALUES(?,0)", v.ID))
+	if _, err := s.Lookup(q); err == nil {
+		t.Fatal("pending removal still visible")
 	}
 }
 

@@ -5,11 +5,56 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
+
+func (w *deadlineRecorder) SetWriteDeadline(at time.Time) error {
+	w.deadline = at
+	return nil
+}
+
+func TestArchiveReadDeadline(t *testing.T) {
+	f := setup(t)
+	a := f.login(t, "boss", "admin", "")
+	for _, tc := range []struct {
+		path string
+		csrf string
+		long bool
+	}{
+		{"archive-points/1/verify-file", a.csrf, true},
+		{"archive-points/1/timeline", a.csrf, true},
+		{"archive-points/1/check-preview", a.csrf, true},
+		{"archive-checks/1/retry-preview", a.csrf, true},
+		{"archive-points/1/verify-file", "", false},
+		{"archive-points/1/explore", a.csrf, false},
+	} {
+		// A missing point exercises dispatch without waiting for a slow store.
+		req := httptest.NewRequest("POST", "https://localhost/api/v1/"+tc.path, strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", tc.csrf)
+		req.AddCookie(a.cookie)
+		w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		start := time.Now()
+		f.handler.ServeHTTP(w, req)
+		if tc.long {
+			if w.deadline.Before(start.Add(5*time.Minute)) || w.deadline.After(time.Now().Add(310*time.Second)) {
+				t.Errorf("%s: unexpected read deadline %v", tc.path, w.deadline)
+			}
+		} else if !w.deadline.IsZero() {
+			t.Errorf("%s: default deadline changed", tc.path)
+		}
+	}
+}
 
 func TestArchivePathHistoryAndRecovery(t *testing.T) {
 	f, a, job, target := replicaSetup(t)

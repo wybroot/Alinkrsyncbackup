@@ -23,7 +23,8 @@ func (s *Store) CleanupReplicaDrill(run string) error {
 
 // DrillReplica uses the public trust material and control volume only. The
 // first pass verifies every object. The second reads only sampled parts.
-func (s *Store) DrillReplica(ctx context.Context, t Target, run, id, job, sum string, count int, limit int64, phase func(string)) (r DrillResult, err error) {
+func (s *Store) DrillReplica(ctx context.Context, point ReplicaPoint, run string, count int, limit int64, phase func(string)) (r DrillResult, err error) {
+	t := point.Target
 	if !idPattern.MatchString(run) || s.CheckTarget(t) != nil {
 		return r, ErrReplicaVerify
 	}
@@ -34,21 +35,11 @@ func (s *Store) DrillReplica(ctx context.Context, t Target, run, id, job, sum st
 	}
 	defer raw.close()
 	o := pacedObjects(ctx, raw)
-	if checkID(o, t.ID) != nil {
-		return r, ErrReplicaVerify
-	}
-	receipt, err := readReceipt(o, t, s.Config, id)
+	receipt, idx, err := s.replicaIndex(o, point)
 	if err != nil {
-		return r, ErrReplicaVerify
-	}
-	idx, err := readIndex(o, receipt, s.Config, nil)
-	if err != nil {
-		return r, ErrReplicaVerify
+		return r, err
 	}
 	v := idx.Source.Version
-	if v.Job != job || v.Digest != sum {
-		return r, ErrReplicaVerify
-	}
 	a := archiveReader{ctx: ctx, o: o, r: receipt, idx: idx}
 	err = a.verify()
 	r.VerifyMS = time.Since(start).Milliseconds()
@@ -96,7 +87,7 @@ func (s *Store) DrillReplica(ctx context.Context, t Target, run, id, job, sum st
 	}
 	sort.Slice(selected, func(i, j int) bool { return offsets[string(selected[i].Path)] < offsets[string(selected[j].Path)] })
 	a = archiveReader{ctx: ctx, o: o, r: receipt, idx: idx}
-	result, err := restoreTree(ctx, id, selected, "", filepath.Join(dir, "sample"), false, func(path string, e Entry) error {
+	result, err := restoreTree(ctx, v.ID, selected, "", filepath.Join(dir, "sample"), false, func(path string, e Entry) error {
 		pos := offsets[string(e.Path)]
 		if err := a.advanceTo(pos); err != nil {
 			return err

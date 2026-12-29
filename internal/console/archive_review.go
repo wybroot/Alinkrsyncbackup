@@ -199,7 +199,7 @@ func (c *Console) reviewOne(parent context.Context) (bool, error) {
 	}
 	var last time.Time
 	var progressErr error
-	result, runErr := c.store.ReviewRestore(ctx, target, dest, id, p.version, paths, func(n, total int) {
+	result, runErr := c.store.ReviewRestore(ctx, p.replicaPoint(target), dest, id, paths, func(n, total int) {
 		if progressErr != nil || time.Since(last) < time.Second {
 			return
 		}

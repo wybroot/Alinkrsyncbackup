@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"alinkbackup/internal/catalog"
 	"context"
 	"errors"
 	"io"
@@ -18,6 +19,18 @@ type DrillResult struct {
 	Files, Eligible, Selected, Restored, Warnings int
 	TotalBytes, Bytes, VerifyMS, RestoreMS        int64
 	Digest                                        string
+	// Retain the signed facts only until the worker commits the report.
+	primary *Version
+}
+
+// PrimaryDrillCurrent checks the exact version sampled, using the transaction
+// that records the outcome. The serialized report alone cannot authorize it.
+func (s *Store) PrimaryDrillCurrent(db *catalog.DB, job, version string, r DrillResult) (bool, error) {
+	if r.primary == nil || r.primary.ID != version || r.primary.Job != job {
+		return false, nil
+	}
+	status, err := s.indexStatus(db, *r.primary)
+	return status == "ready", err
 }
 
 var (
@@ -101,7 +114,7 @@ func (s *Store) Drill(ctx context.Context, run, version string, count int, limit
 		phase("隔离恢复并读回校验")
 	}
 	// Recheck after reporting progress, before creating the sample.
-	if s.checkPrimary(s.location(version)) != nil {
+	if status, e := s.indexStatus(s.db, v); e != nil || status != "ready" || s.checkPrimary(v.Primary) != nil {
 		return r, ErrDrillVerify
 	}
 	if s.checkPrimary("") != nil {
@@ -139,5 +152,6 @@ func (s *Store) Drill(ctx context.Context, run, version string, count int, limit
 	if err != nil || result.Restored != len(selected) || r.Restored != len(selected) {
 		return r, ErrDrillRestore
 	}
+	r.primary = &v
 	return r, nil
 }

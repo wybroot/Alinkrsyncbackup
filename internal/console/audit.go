@@ -173,24 +173,10 @@ func auditPageThrough(db *catalog.DB, s session, q url.Values, limit int, throug
 	return rows, next, nil
 }
 
-// readAudit releases the control lock while scanning. Callers hold c.mu on
-// entry and again on return. Never keep a transaction open over HTTP writes.
-func (c *Console) readAudit(r *http.Request, s session, q url.Values, limit int, end *auditCeilings) ([]record, string, error) {
-	path := c.catalogPath
-	c.mu.Unlock()
-	defer c.mu.Lock()
-	select {
-	case c.auditReaders <- struct{}{}:
-		defer func() { <-c.auditReaders }()
-	case <-r.Context().Done():
-		return nil, "", r.Context().Err()
-	}
-	if !c.stillAuthorized(r, s) {
-		return nil, "", errReadRevoked
-	}
+func (c *Console) authorizedAudit(r *http.Request, s session, q url.Values, limit int, end *auditCeilings) ([]record, string, error) {
 	var rows []record
 	var next string
-	err := catalog.ReadOnly(r.Context(), path, func(db *catalog.DB) error {
+	err := c.authorizedRead(r, s, func(db *catalog.DB) error {
 		var e error
 		rows, next, e = auditPageThrough(db, s, q, limit, end)
 		return e
@@ -199,14 +185,6 @@ func (c *Console) readAudit(r *http.Request, s session, q url.Values, limit int,
 		return nil, "", err
 	}
 	return rows, next, nil
-}
-
-func (c *Console) authorizedAudit(r *http.Request, s session, q url.Values, limit int, end *auditCeilings) ([]record, string, error) {
-	rows, next, err := c.readAudit(r, s, q, limit, end)
-	if active, ok := c.current(r); !ok || active != s {
-		return nil, "", errReadRevoked
-	}
-	return rows, next, err
 }
 
 func (c *Console) exportAudit(r *http.Request, s session, q url.Values) (any, error) {

@@ -170,6 +170,14 @@ func TestExportBatch(t *testing.T) {
 	_, e := s.CopyPinned(t.Context(), target, v.Job, point, nil)
 	must(t, e)
 	must(t, target.Recheck(t.Context(), s.Config, v.Job, point, nil))
+	replica := ReplicaPoint{Target: target, Job: v.Job, CopyPoint: point}
+	if _, err := s.ReplicaTotals(t.Context(), replica); err != nil {
+		t.Fatal("signed export time rejected", err)
+	}
+	replica.DataTime = v.Started
+	if _, err := s.ReplicaTotals(t.Context(), replica); !errors.Is(err, ErrReplicaVerify) {
+		t.Fatal("restore preview accepted backup start time as export time", err)
+	}
 	try(ErrDuplicate)
 	write("batch1", time.Minute, sum)
 	try(ErrDuplicate)

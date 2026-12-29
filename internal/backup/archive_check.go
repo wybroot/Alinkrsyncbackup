@@ -43,9 +43,9 @@ func checkSelection(files []Entry, paths []string) ([]ArchiveCheckItem, error) {
 	return items, nil
 }
 
-func (s *Store) PreviewReplicaCheck(ctx context.Context, t Target, v Version, paths []string, recursive bool) (ArchiveCheckPlan, error) {
+func (s *Store) PreviewReplicaCheck(ctx context.Context, point ReplicaPoint, paths []string, recursive bool) (ArchiveCheckPlan, error) {
 	var plan ArchiveCheckPlan
-	files, err := s.replicaEntries(ctx, t, v)
+	files, err := s.replicaEntries(ctx, point)
 	if err != nil {
 		return plan, err
 	}
@@ -59,7 +59,7 @@ func (s *Store) PreviewReplicaCheck(ctx context.Context, t Target, v Version, pa
 	if err != nil {
 		return plan, err
 	}
-	plan.estimate(v.Bytes)
+	plan.estimate(point.Bytes)
 	return plan, nil
 }
 
@@ -79,7 +79,8 @@ func (a *archiveReader) checkFile(pos, size int64, digest string) string {
 
 // Rebuild offsets from the authenticated index. A bad part affects every
 // selected file sharing it, but later parts can still be checked independently.
-func (s *Store) CheckReplicaFiles(ctx context.Context, t Target, v Version, items []ArchiveCheckItem, progress func() error, onPart func(int64) error) error {
+func (s *Store) CheckReplicaFiles(ctx context.Context, point ReplicaPoint, items []ArchiveCheckItem, progress func() error, onPart func(int64) error) error {
+	t := point.Target
 	if s.CheckTarget(t) != nil {
 		return ErrReplicaVerify
 	}
@@ -89,7 +90,7 @@ func (s *Store) CheckReplicaFiles(ctx context.Context, t Target, v Version, item
 	}
 	defer raw.close()
 	o := pacedObjects(ctx, raw)
-	r, idx, err := s.replicaIndex(o, t, v)
+	r, idx, err := s.replicaIndex(o, point)
 	if err != nil {
 		return ErrReplicaVerify
 	}

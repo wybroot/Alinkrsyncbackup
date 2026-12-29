@@ -5,9 +5,20 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
+
+func sealBrowseVersion(t *testing.T, s *Store, dir string, v Version, entries []Entry) Version {
+	t.Helper()
+	v.Started = time.Now().UTC().Format(time.RFC3339Nano)
+	must(t, s.begin(v, "synthetic"))
+	v, err := s.seal(dir, v, entries)
+	must(t, err)
+	must(t, s.finish(v))
+	return v
+}
 
 func TestExplorePagesAndSignedBase(t *testing.T) {
 	s, _ := setup(t)
@@ -19,8 +30,7 @@ func TestExplorePagesAndSignedBase(t *testing.T) {
 		for i := 0; i < 105; i++ {
 			entries = append(entries, Entry{Path: []byte(fmt.Sprintf("folder/%s-%03d", prefix, i)), Mode: 0100644, SHA256: digest(nil)})
 		}
-		v, e := s.seal(dir, v, entries)
-		must(t, e)
+		v = sealBrowseVersion(t, s, dir, v, entries)
 		return Delivery{Version: v.ID, Job: v.Job, Digest: v.Digest}
 	}
 	base, current := version("a"), version("b")

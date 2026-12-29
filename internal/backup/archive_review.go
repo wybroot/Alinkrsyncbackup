@@ -62,12 +62,12 @@ func (r *RestoreReview) flushIssues(sink IssueSink) error {
 
 // Inspect only the original selection. Follow neither substituted links nor
 // unexpected directories. All descendants are opened relative to held dirfds.
-func (s *Store) ReviewRestore(ctx context.Context, t Target, d Destination, run string, v Version, paths []string, progress func(int, int), sink IssueSink) (RestoreReview, error) {
+func (s *Store) ReviewRestore(ctx context.Context, point ReplicaPoint, d Destination, run string, paths []string, progress func(int, int), sink IssueSink) (RestoreReview, error) {
 	var empty RestoreReview
-	if !idPattern.MatchString(run) || !d.Isolated || d.Host != "" || d.Original != "" || s.ValidateDestination(d) != nil || t.CheckPaths(d.Root, d.Work) != nil {
+	if !idPattern.MatchString(run) || !d.Isolated || d.Host != "" || d.Original != "" || s.ValidateDestination(d) != nil || point.Target.CheckPaths(d.Root, d.Work) != nil {
 		return empty, errors.New("隔离恢复目录无效")
 	}
-	entries, err := s.replicaEntries(ctx, t, v)
+	entries, err := s.replicaEntries(ctx, point)
 	if err != nil {
 		return empty, err
 	}

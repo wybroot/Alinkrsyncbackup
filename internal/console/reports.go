@@ -1,8 +1,12 @@
 package console
 
 import (
+	"alinkbackup/internal/backup"
+	"alinkbackup/internal/catalog"
 	"errors"
+	"maps"
 	"math"
+	"net/http"
 	"net/url"
 	"strconv"
 	"time"
@@ -67,28 +71,61 @@ func (m *reportStats) add(kind, state string, count, size, unknown, covered int6
 // one successful publication still count as one covered version.
 const reportQuery = `WITH selected AS (
  SELECT id FROM plans WHERE (?1 IN ('*',host,'job:'||id)) AND (?2='' OR id=?2)
-), events AS (
+), configured AS (` + configuredReplicas + `), events AS (
  SELECT q.job,q.ended,'backup' kind,q.state,z.bytes,
  CASE WHEN q.state='succeeded' THEN EXISTS(
  SELECT 1 FROM copies c JOIN replicas r ON r.id=c.replica
- WHERE c.origin=q.id AND r.job=q.job AND c.state='succeeded' AND c.checked>0) ELSE 0 END covered
+ WHERE c.origin=q.id AND r.job=q.job AND r.id IN (SELECT id FROM configured) AND ` + eligibleDrillCopy + `) ELSE 0 END covered
  FROM queue q JOIN selected p ON p.id=q.job LEFT JOIN report_sizes z ON z.id=q.id
- WHERE q.ended>=?3 AND q.ended<?4
+ WHERE q.ended>=?4 AND q.ended<?5
  UNION ALL
  SELECT d.job,d.ended,'primary',d.state,0,0 FROM drills d JOIN selected p ON p.id=d.job
- WHERE d.ended>=?3 AND d.ended<?4
+ WHERE d.ended>=?4 AND d.ended<?5
  UNION ALL
  SELECT r.job,d.ended,'replica',d.state,0,0 FROM replica_drills d JOIN replicas r ON r.id=d.replica JOIN selected p ON p.id=r.job
- WHERE d.ended>=?3 AND d.ended<?4
+ WHERE d.ended>=?4 AND d.ended<?5
 )
 SELECT job,date(ended,'unixepoch','+8 hours'),kind,state,count(*),coalesce(sum(bytes),0),sum(bytes IS NULL),sum(covered)
 FROM events GROUP BY 1,2,3,4`
 
-func (c *Console) report(s session, q url.Values, at time.Time) (backupReport, error) {
-	result := backupReport{At: at.Unix(), Zone: "UTC+08:00", Job: q.Get("reportJob"), Jobs: []reportRow{}}
+// Only immutable primary configuration and a snapshot of target bindings
+// are used outside the control lock. Never pass target paths to the query.
+type reportSource struct {
+	store   *backup.Store
+	targets map[string]backup.Target
+}
+
+func (c *Console) reportSource() reportSource {
+	return reportSource{store: c.store, targets: maps.Clone(c.targets)}
+}
+
+func (c *Console) authorizedReport(r *http.Request, s session, q url.Values) (backupReport, error) {
+	var result backupReport
 	if !s.canRun() && s.Role != "auditor" {
 		return result, problem("无统计报表权限")
 	}
+	source := c.reportSource()
+	err := c.authorizedRead(r, s, func(db *catalog.DB) error {
+		// Keep job names, counts and capacity forecasts on one WAL snapshot.
+		if err := db.Exec("BEGIN"); err != nil {
+			return err
+		}
+		defer db.Exec("ROLLBACK")
+		var err error
+		result, err = source.build(db, s, q, time.Now())
+		return err
+	})
+	if err != nil {
+		return backupReport{}, err
+	}
+	if !maps.Equal(c.targets, source.targets) {
+		return backupReport{}, problem("存储池配置已更新，请重新生成报表")
+	}
+	return result, nil
+}
+
+func (src reportSource) build(db *catalog.DB, s session, q url.Values, at time.Time) (backupReport, error) {
+	result := backupReport{At: at.Unix(), Zone: "UTC+08:00", Job: q.Get("reportJob"), Jobs: []reportRow{}}
 	today := at.In(reportZone).Format(time.DateOnly)
 	start, end := q.Get("reportStart"), q.Get("reportEnd")
 	if start == "" && end == "" {
@@ -107,7 +144,7 @@ func (c *Console) report(s session, q url.Values, at time.Time) (backupReport, e
 		dates[label] = len(result.Daily)
 		result.Daily = append(result.Daily, reportRow{ID: label, Label: label})
 	}
-	jobs, err := c.db.Query("SELECT id,name FROM plans WHERE (?1 IN ('*',host,'job:'||id)) AND (?2='' OR id=?2) ORDER BY name,id", s.Scope, result.Job)
+	jobs, err := db.Query("SELECT id,name FROM plans WHERE (?1 IN ('*',host,'job:'||id)) AND (?2='' OR id=?2) ORDER BY name,id", s.Scope, result.Job)
 	if err != nil {
 		return result, err
 	}
@@ -120,7 +157,11 @@ func (c *Console) report(s session, q url.Values, at time.Time) (backupReport, e
 		result.Jobs = append(result.Jobs, reportRow{ID: j[0], Label: j[1]})
 	}
 	until := min(through.AddDate(0, 0, 1).Unix(), at.Unix()+1)
-	rows, err := c.db.Query(reportQuery, s.Scope, result.Job, stamp(from.Unix()), stamp(until))
+	bindings, err := targetBindings(src.targets)
+	if err != nil {
+		return result, err
+	}
+	rows, err := db.Query(reportQuery, s.Scope, result.Job, bindings, stamp(from.Unix()), stamp(until))
 	if err != nil {
 		return result, err
 	}
@@ -144,15 +185,15 @@ func (c *Console) report(s session, q url.Values, at time.Time) (backupReport, e
 	if s.Scope == "*" && result.Job == "" {
 		names := []string{""}
 		if s.Role == "admin" {
-			names = append(names, c.store.PrimaryNames()...)
+			names = append(names, src.store.PrimaryNames()...)
 			result.PrimaryForecasts = make(map[string]capacityForecast)
 		}
 		for _, name := range names {
-			id := c.store.Repo
+			id := src.store.Repo
 			if name != "" {
-				id = c.store.Primaries[name].ID
+				id = src.store.Primaries[name].ID
 			}
-			samples, e := c.db.Query("SELECT at,total,free,filesystem FROM primary_volume_history WHERE name=? AND pool=? AND hour>? AND hour<=? AND at<=? ORDER BY hour", name, id, stamp(result.At/3600-historyHours), stamp(result.At/3600), stamp(result.At))
+			samples, e := db.Query("SELECT at,total,free,filesystem FROM primary_volume_history WHERE name=? AND pool=? AND hour>? AND hour<=? AND at<=? ORDER BY hour", name, id, stamp(result.At/3600-historyHours), stamp(result.At/3600), stamp(result.At))
 			if e != nil {
 				return result, e
 			}

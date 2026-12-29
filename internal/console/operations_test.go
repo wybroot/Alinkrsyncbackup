@@ -156,7 +156,7 @@ func TestNamedPrimaryForecast(t *testing.T) {
 	}
 	admin := session{Role: "admin", Scope: "*"}
 	report := func(s session, at int64) backupReport {
-		r, e := c.report(s, nil, time.Unix(at, 0))
+		r, e := c.reportSource().build(c.db, s, nil, time.Unix(at, 0))
 		must(t, e)
 		return r
 	}
@@ -209,7 +209,7 @@ func TestCapacityAfterClockRollback(t *testing.T) {
 		out := map[string]any{}
 		must(t, c.operations(admin, out, at))
 		ops := out["operations"].(map[string]any)
-		r, e := c.report(admin, nil, time.Unix(at, 0))
+		r, e := c.reportSource().build(c.db, admin, nil, time.Unix(at, 0))
 		must(t, e)
 		for name, rows := range map[string][]record{"": ops["trend"].([]record), "cold": ops["primaryTrends"].(map[string][]record)["cold"]} {
 			f := r.PrimaryForecasts[name]

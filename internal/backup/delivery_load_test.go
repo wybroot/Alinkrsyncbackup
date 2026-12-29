@@ -55,8 +55,7 @@ func TestBrowseSignedPages(t *testing.T) {
 	for n := range entries {
 		entries[n] = Entry{Path: []byte(fmt.Sprintf("合同/%06d.txt", n)), Mode: 0100640, SHA256: digest(nil)}
 	}
-	v, err := s.seal(dir, v, entries)
-	must(t, err)
+	v = sealBrowseVersion(t, s, dir, v, entries)
 	q := Delivery{Version: v.ID, Digest: v.Digest, Job: v.Job, Path: "合同"}
 	page, err := s.Browse(q, 0)
 	must(t, err)
@@ -112,8 +111,7 @@ func TestCompareSignedPages(t *testing.T) {
 			}
 			entries[i] = e
 		}
-		v, err := s.seal(dir, v, entries)
-		must(t, err)
+		v = sealBrowseVersion(t, s, dir, v, entries)
 		return Delivery{Version: v.ID, Digest: v.Digest, Job: v.Job, Path: "合同"}
 	}
 	base, current := build(false), build(true)
@@ -152,8 +150,7 @@ func TestConcurrentComparisonEviction(t *testing.T) {
 		for j := range entries {
 			entries[j] = Entry{Path: []byte(fmt.Sprintf("dir/%06d", j)), Mode: 0100600, UID: uint32(i + 1), SHA256: digest(nil)}
 		}
-		v, err := s.seal(dir, v, entries)
-		must(t, err)
+		v = sealBrowseVersion(t, s, dir, v, entries)
 		versions[i] = Delivery{Version: v.ID, Digest: v.Digest, Job: v.Job}
 	}
 	type sample struct {

@@ -25,7 +25,7 @@ function healthPanel(full){
   let text="未发现异常";
   if(id==="backup"&&!data.jobs.some(j=>j.archived!=="1"))text="暂无在用任务";
   if(id==="replica"&&!data.replicas?.length)text="尚未配置副本";
-  if(id==="drill"&&![...data.jobs,...(data.replicas||[])].some(j=>j.latest))text="暂无可演练版本";
+  if(id==="drill"&&!data.jobs.some(j=>j.latest)&&!data.replicas?.some(r=>r.drillable==="1"))text="暂无可演练版本";
   if(id==="delivery"&&!Object.keys(data.channels||{}).length)text="仅站内告警";
   return `<button data-do="risk-area" data-id="${id}" class="${cls}" aria-pressed="${full&&riskFilter===id}"><span>${label}</span><strong>${rows.length}</strong><small>${rows.length?riskLevels[cls]:text}</small></button>`;
  }).join("");

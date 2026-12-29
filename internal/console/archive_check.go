@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"time"
 )
 
 type checkPreview struct {
@@ -60,10 +59,10 @@ func (c *Console) prepareCheck(r *http.Request, s session, id, target string, pa
 		return nil, err
 	}
 	t := c.targets[p.Pool]
-	ctx, cancel := context.WithTimeout(backup.WithBandwidth(r.Context(), c.settings.Values.CopyKiB), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(backup.WithBandwidth(r.Context(), c.settings.Values.CopyKiB), archiveReadTimeout)
 	defer cancel()
 	c.mu.Unlock()
-	plan, err := c.store.PreviewReplicaCheck(ctx, t, p.version, paths, recursive)
+	plan, err := c.store.PreviewReplicaCheck(ctx, p.replicaPoint(t), paths, recursive)
 	c.mu.Lock()
 	current, ok := c.current(r)
 	if !ok || current.CSRF != s.CSRF {

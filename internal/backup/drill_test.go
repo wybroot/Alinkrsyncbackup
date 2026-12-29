@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -105,4 +106,49 @@ func TestDrillPoolIsolation(t *testing.T) {
 	if _, e = os.Stat(sample); e != nil {
 		t.Fatal("removed unrelated sample", e)
 	}
+}
+
+func TestDrillIndexChangeBeforeSample(t *testing.T) {
+	s, src := setup(t)
+	v := save(t, s, src)
+	run := newID()
+	result, err := s.Drill(t.Context(), run, v.ID, 1, 4096, func(string) {
+		must(t, s.db.Exec("UPDATE snapshots SET entries=entries+1 WHERE id=?", v.ID))
+	})
+	if !errors.Is(err, ErrDrillVerify) || result.Selected != 1 || result.Restored != 0 {
+		t.Fatal("sample proceeded after the version changed", result.Restored, err)
+	}
+	if _, err := os.Stat(filepath.Join(s.Pool, "work", "drill-"+run)); !os.IsNotExist(err) {
+		t.Fatal("unexpected drill directory", err)
+	}
+}
+
+func TestPrimaryDrillCommitAfterSample(t *testing.T) {
+	s, src := setup(t)
+	v := save(t, s, src)
+	result, err := s.Drill(t.Context(), newID(), v.ID, 1, 4096, nil)
+	must(t, err)
+	check := func(report DrillResult, want bool) {
+		t.Helper()
+		current, err := s.PrimaryDrillCurrent(s.db, v.Job, v.ID, report)
+		must(t, err)
+		if current != want {
+			t.Fatalf("current=%v, want %v", current, want)
+		}
+	}
+	check(result, true)
+	raw, err := json.Marshal(result)
+	must(t, err)
+	var decoded DrillResult
+	must(t, json.Unmarshal(raw, &decoded))
+	check(decoded, false)
+	must(t, s.db.Transaction(func() error {
+		must(t, s.db.Exec("UPDATE protection SET data_time='2001-01-01T00:00:00Z' WHERE id=?", v.ID))
+		check(result, false)
+		must(t, s.db.Exec("UPDATE protection SET data_time=? WHERE id=?", v.Started, v.ID))
+		check(result, true)
+		must(t, s.db.Exec("UPDATE snapshots SET status='suspect' WHERE id=?", v.ID))
+		check(result, false)
+		return nil
+	}))
 }

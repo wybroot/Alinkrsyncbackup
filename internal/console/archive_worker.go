@@ -137,7 +137,7 @@ func (c *Console) restoreArchiveOne(parent context.Context) (bool, error) {
 	if p.Scope != nil {
 		paths = p.Scope.Paths
 	}
-	result, runErr := c.store.RestoreReplica(ctx, target, dest, row[0], p.version, paths, progress, func() error {
+	result, runErr := c.store.RestoreReplica(ctx, p.replicaPoint(target), dest, row[0], paths, progress, func() error {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if run.stopping {

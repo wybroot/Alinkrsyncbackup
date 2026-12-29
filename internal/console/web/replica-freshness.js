@@ -1,7 +1,7 @@
 "use strict";
 
 function replicaWarnings(r){
- return [r.gap,r.lag,r.expired,r.difference,r.readback].filter(Boolean);
+ return [r.gap,r.lag,r.expired,r.difference,r.readback,r.unavailable].filter(Boolean);
 }
 
 function replicaNotice(k){
@@ -17,11 +17,14 @@ function replicaHealth(r){
  let status="";
  if(!r.sourceOrigin)status="暂无可用主版本";
  else if(r.mismatch===r.sourceOrigin)status="请核对最新主版本";
- else if(r.latestOrigin===r.sourceOrigin&&r.sourceState==="succeeded")status="最新版本已读回通过";
  else if(r.sourceState==="unverified")status="最新版本待整版复核";
+ else if(r.sourceIssue)status="最新版本 · "+r.sourceIssue;
+ else if(r.unavailable&&r.sourceState==="succeeded")status="最新版本暂不可用于演练";
+ else if(r.latestOrigin===r.sourceOrigin&&r.sourceState==="succeeded")status="最新版本已读回通过";
  else if(r.sourceState)status="最新版本 · "+(labels[r.sourceState]||r.sourceState);
  else if(r.enabled==="0")status="暂停中";
  return (status?"<small>"+esc(status)+"</small>":"")+
+  (["queued","running"].includes(r.latestState)?"<small>复核待完成，暂列上次读回结果</small>":"")+
   (r.lastChecked?"<small>上次读回 "+when(r.lastChecked)+"</small>":"")+
   (r.dataDeadline?"<small>数据截止 "+when(r.dataDeadline)+"</small>":"")+
   replicaWarnings(r).map(msg=>'<small class="bad">'+esc(msg)+'</small>').join("")+

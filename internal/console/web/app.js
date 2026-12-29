@@ -59,7 +59,7 @@ const table=(title,heads,rows,empty="暂无记录")=>`<article class="panel"><di
 let data,page="home",timer,notice,logID="",generation=0,runWatch=null;
 let historyQuery="",historyCursors=[""],focusList="";
 let copyState="",copyCursors=[""];
-const copyRanges={"":"优先关注",all:"全部历史",failed:"复制或复核失败",warning:"读回告警",pending:"待完成",verified:"已核验"};
+const copyRanges={"":"优先关注",all:"全部历史",failed:"复制或复核失败",warning:"读回告警",pending:"待完成",verified:"当前可供演练"};
 function resetCopyHistory(state=""){
  copyState=state;copyCursors=[""];
 }
@@ -259,13 +259,20 @@ function toast(msg){
  $("#toast").textContent=msg;$("#toast").hidden=false;clearTimeout(notice);
  notice=setTimeout(()=>$("#toast").hidden=true,3800);
 }
+function apiTimeout(path){
+ if(path.startsWith("restores/"))return 21600000;
+ // Allow for connection setup and delivery of the server's five-minute timeout response.
+ if(/^archive-points\/[^/]+\/(timeline|verify-file|check-preview)$/.test(path)||
+    /^archive-checks\/[^/]+\/retry-preview$/.test(path))return 330000;
+ return 30000;
+}
 async function api(path,method="GET",body){
  const started=generation;
  const headers={"Content-Type":"application/json","X-CSRF-Token":data?.me.CSRF||""};
  if(method==="POST"&&path.endsWith("/runs")){
   headers["Idempotency-Key"]=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
  }
- const res=await fetch("/api/v1/"+path,{headers,method,body:JSON.stringify(body),signal:AbortSignal.timeout(path.startsWith("restores/")?21600000:/^archive-points\/[^/]+\/(timeline|verify-file)$/.test(path)?305000:30000)});
+ const res=await fetch("/api/v1/"+path,{headers,method,body:JSON.stringify(body),signal:AbortSignal.timeout(apiTimeout(path))});
  if(!res.ok){
   // A response started before login must not discard a newer session.
   if(res.status===401&&started===generation&&headers["X-CSRF-Token"]===(data?.me.CSRF||""))signedOut();
@@ -367,7 +374,7 @@ function render(){
    ...(admin?[(r.enabled==="1"?button("pause","暂停",r.id):button("resume","恢复",r.id))+button("backfill-open","历史覆盖与补复制",r.id)+button("replica-freshness","副本时效",r.id)+(r.gap?button("replica-catch-up","补复制最新版本",r.id):"")+button("replica-retention","保留与预警",r.id)+button("cleanup-list","安全清理",r.id)]:[])
   ]),focusList==="replica-alert"?"当前没有时效与一致性异常":single?"未找到对应的复制任务":"先在「存储池」测试目标，再从「备份任务」创建副本。")+
   copyRangeButtons()+table("复制记录 · "+copyRanges[copyState],["任务 / 目标","数据时间 / 源版本","状态","阶段 / 尝试次数","上次读回通过",...(write?["操作"]:[])],copies.map(c=>[
-   esc(c.name)+"<small>"+esc(c.target)+"</small>",when(c.dataTime)+"<small>"+esc(c.origin)+"</small><small>副本 #"+esc(c.id)+"</small>",(c.warningSince&&c.state==="succeeded"?"":badge(c.state))+readbackWarning(c.warningSince),
+   esc(c.name)+"<small>"+esc(c.target)+"</small>",when(c.dataTime)+"<small>"+esc(c.origin)+"</small><small>副本 #"+esc(c.id)+"</small>",copyStatus(c),
    progress(c,activeCopy(c))+"<small>"+esc(c.attempts)+" 次</small>"+button("copy-detail","复制详情",c.id),when(c.checked),
    ...(write?[copyRowAction(c)+(admin&&["waiting","queued","failed"].includes(c.state)?button("abandon","放弃",c.id):"")]:[])
   ]),"没有符合条件的复制记录")+copyPager(copies.length);break;
@@ -469,9 +476,14 @@ function copyDetailActions(c){
   button("copy-alternatives","查找同版本副本",c.id):"";
  return '<p class="hint">'+message+action+alternatives+'</p>';
 }
+function copyStatus(c){
+ const warning=readbackWarning(c.warningSince);
+ if(c.state==="succeeded"&&c.warningSince)return warning;
+ if(c.state==="succeeded"&&c.unavailable)return '<small class="bad">暂不可用于演练 · '+esc(c.unavailable)+'</small>';
+ return badge(c.state)+warning;
+}
 function copyDetailHTML({copy:c,attempts}){
- const state=c.warningSince&&c.state==="succeeded"?"":badge(c.state);
- return "<h3>"+esc(c.name)+" → "+esc(c.target)+" "+state+readbackWarning(c.warningSince)+"</h3>"+
+ return "<h3>"+esc(c.name)+" → "+esc(c.target)+" "+copyStatus(c)+"</h3>"+
  "<p>源版本 "+esc(c.origin)+" · 逻辑大小 "+size(c.bytes)+"</p>"+
  "<p>"+progress(c,activeCopy(c))+"</p><p>创建于 "+when(c.created)+" · 上次读回通过 "+when(c.checked)+"</p>"+
  copyDetailActions(c)+

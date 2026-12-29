@@ -28,6 +28,14 @@ type archivePreview struct {
 	version                                                         backup.Version
 }
 
+// Keep version in its original form for persisted restore location bindings.
+// Replica reads also need the catalog data time, which may be an export time.
+func (p archivePreview) replicaPoint(target backup.Target) backup.ReplicaPoint {
+	return backup.ReplicaPoint{Target: target, Job: p.version.Job, CopyPoint: backup.CopyPoint{
+		ID: p.Origin, Digest: p.version.Digest, DataTime: p.Time, Bytes: p.Bytes,
+	}}
+}
+
 func (c *Console) archiveDestinations(s session) []string {
 	var ds []string
 	if s.Role != "admin" && s.Role != "restorer" {

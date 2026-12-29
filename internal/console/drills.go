@@ -148,8 +148,27 @@ func (c *Console) recoverDrills() error {
 func (c *Console) runDrill(parent context.Context) (bool, error) {
 	return c.runDrillLane(parent, primaryLane)
 }
+
+// Run in the same transaction that records the result and updates the alarm.
+func (c *Console) drillCurrent(lane int, row record, report backup.DrillResult) (bool, error) {
+	if lane == primaryLane {
+		return c.store.PrimaryDrillCurrent(c.db, row["job"], row["version"], report)
+	}
+	dst := c.targets[row["target"]]
+	if dst.ID != row["pool"] || dst.Fingerprint() != row["config"] {
+		return false, nil
+	}
+	valid, err := c.db.Query(`SELECT 1 FROM copies c JOIN replicas r ON r.id=c.replica
+ WHERE c.id=? AND c.replica=? AND c.origin=? AND c.digest=? AND c.data_time=? AND c.bytes=?
+ AND r.job=? AND r.target=? AND r.config=? AND r.pool=? AND `+eligibleDrillCopy,
+		row["copy"], row["replica"], row["version"], row["digest"], row["dataTime"], row["bytes"],
+		row["job"], row["target"], row["config"], row["pool"])
+	return len(valid) == 1, err
+}
+
 func (c *Console) runDrillLane(parent context.Context, lane int) (bool, error) {
 	c.mu.Lock()
+	columns := "id job samples mib version"
 	query := `SELECT d.id,d.job,d.samples,d.mib,
  (SELECT r.id FROM runs r JOIN snapshots b USING(id) WHERE r.job=d.job AND b.status='ready'
  AND r.id NOT IN(SELECT id FROM removals) ORDER BY r.rowid DESC LIMIT 1)
@@ -157,14 +176,11 @@ func (c *Console) runDrillLane(parent context.Context, lane int) (bool, error) {
 	table, firstPhase, hours := "drills", "全量校验主池版本", c.settings.Values.BackupHours
 	if lane == copyLane {
 		table, firstPhase, hours = "replica_drills", "全量校验副本版本", c.settings.Values.CopyHours
-		query = `SELECT d.id,r.job,d.samples,d.mib,c.origin,r.target,r.config,c.digest,r.pool
+		columns += " target config digest pool dataTime bytes copy replica"
+		query = `SELECT d.id,r.job,d.samples,d.mib,v.origin,r.target,r.config,v.digest,r.pool,v.data_time,v.bytes,v.id,r.id
  FROM replica_drills d JOIN replicas r ON r.id=d.replica
- LEFT JOIN copies c ON c.id=(SELECT v.id FROM copies v WHERE v.replica=r.id AND v.state='succeeded' AND v.checked>0
- AND NOT EXISTS(SELECT 1 FROM replica_differences WHERE id=v.id)
- AND NOT EXISTS(SELECT 1 FROM readback_warnings WHERE copy=v.id)
- AND NOT EXISTS(SELECT 1 FROM replica_cleanup WHERE copy=v.id AND state IN ('waiting','deleting'))
- AND unixepoch(v.data_time) IS NOT NULL
- ORDER BY ` + dataTimeKey("v.data_time") + ` DESC,v.id DESC LIMIT 1)
+ LEFT JOIN copies v ON v.id=(SELECT c.id FROM copies c WHERE c.replica=r.id AND ` + eligibleDrillCopy + `
+ ORDER BY ` + dataTimeKey("c.data_time") + ` DESC,c.id DESC LIMIT 1)
  WHERE d.state='queued'`
 	}
 	filter, args, err := c.maintenanceFilter(now(), true, lane == copyLane)
@@ -172,7 +188,7 @@ func (c *Console) runDrillLane(parent context.Context, lane int) (bool, error) {
 		c.mu.Unlock()
 		return false, err
 	}
-	rows, err := c.db.Query(query+filter+" ORDER BY d.rowid LIMIT 1", args...)
+	rows, err := c.records(columns, query+filter+" ORDER BY d.rowid LIMIT 1", args...)
 	if err != nil || len(rows) == 0 {
 		c.mu.Unlock()
 		return false, err
@@ -184,13 +200,12 @@ func (c *Console) runDrillLane(parent context.Context, lane int) (bool, error) {
 	}
 	defer c.releaseTransfer(lane)
 	row := rows[0]
-	id, job, version := row[0], row[1], row[4]
-	count, _ := strconv.Atoi(row[2])
-	mib, _ := strconv.ParseInt(row[3], 10, 64)
-	target := ""
+	id, job, version := row["id"], row["job"], row["version"]
+	count, _ := strconv.Atoi(row["samples"])
+	mib, _ := strconv.ParseInt(row["mib"], 10, 64)
+	target := row["target"]
 	var dst backup.Target
 	if lane == copyLane {
-		target = row[5]
 		dst = c.targets[target]
 	}
 	err = c.db.Exec("UPDATE "+table+" SET state='running',started=unixepoch(),version=?,phase=? WHERE id=?", version, firstPhase, id)
@@ -216,10 +231,15 @@ func (c *Console) runDrillLane(parent context.Context, lane int) (bool, error) {
 		}
 		if lane == primaryLane {
 			report, err = c.store.Drill(ctx, id, version, count, mib<<20, progress)
-		} else if dst.ID == "" || dst.ID != row[8] || dst.Fingerprint() != row[6] {
+		} else if dst.ID == "" || dst.ID != row["pool"] || dst.Fingerprint() != row["config"] {
 			err = errors.New("副本池配置已变更")
+		} else if size, e := strconv.ParseInt(row["bytes"], 10, 64); e != nil || size < 0 {
+			err = backup.ErrReplicaVerify
 		} else {
-			report, err = c.store.DrillReplica(backup.WithBandwidth(ctx, settings.CopyKiB), dst, id, version, job, row[7], count, mib<<20, progress)
+			point := backup.ReplicaPoint{Target: dst, Job: job, CopyPoint: backup.CopyPoint{
+				ID: version, Digest: row["digest"], DataTime: row["dataTime"], Bytes: size,
+			}}
+			report, err = c.store.DrillReplica(backup.WithBandwidth(ctx, settings.CopyKiB), point, id, count, mib<<20, progress)
 		}
 		switch {
 		case errors.Is(err, backup.ErrDrillCleanup):
@@ -239,6 +259,15 @@ func (c *Console) runDrillLane(parent context.Context, lane int) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return true, c.db.Transaction(func() error {
+		if state == "succeeded" || state == "partial" {
+			current, err := c.drillCurrent(lane, row, report)
+			if err != nil {
+				return err
+			}
+			if !current {
+				state, msg = "failed", "演练期间版本记录或可用状态发生变化，请核对后重新演练"
+			}
+		}
 		return c.finishDrill(id, job, target, state, msg, time.Since(start).Milliseconds(), report)
 	})
 }

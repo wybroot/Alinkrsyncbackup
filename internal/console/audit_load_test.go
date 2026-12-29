@@ -127,8 +127,8 @@ func TestAuditWaitingReader(t *testing.T) {
 	f := setup(t)
 	c := f.c
 	a := f.login(t, "reader", "auditor", "*")
-	for i := 0; i < cap(c.auditReaders); i++ {
-		c.auditReaders <- struct{}{}
+	for i := 0; i < cap(c.catalogReaders); i++ {
+		c.catalogReaders <- struct{}{}
 	}
 	for _, revoke := range []bool{false, true} {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -155,7 +155,7 @@ func TestAuditWaitingReader(t *testing.T) {
 		if revoke {
 			delete(c.sessions, a.cookie.Value)
 			expected = errReadRevoked
-			<-c.auditReaders
+			<-c.catalogReaders
 		} else {
 			cancel()
 		}

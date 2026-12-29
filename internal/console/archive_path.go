@@ -71,13 +71,13 @@ func (c *Console) archivePathRequest(r *http.Request, s session, id string, in a
 		}
 	}
 	target := c.targets[p.Pool]
-	ctx, cancel := context.WithTimeout(backup.WithBandwidth(r.Context(), c.settings.Values.CopyKiB), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(backup.WithBandwidth(r.Context(), c.settings.Values.CopyKiB), archiveReadTimeout)
 	defer cancel()
 	v := archiveTimeline{Path: in.Path, Name: p.Name, Pool: p.Pool, Items: []archivePathRow{}}
 	fileFailure := false
 	c.mu.Unlock()
 	for _, point := range points {
-		result, e := c.store.InspectReplicaPath(ctx, target, point.version, in.Path, verify)
+		result, e := c.store.InspectReplicaPath(ctx, point.replicaPoint(target), in.Path, verify)
 		row := archivePathRow{Copy: point.Copy, Origin: point.Origin, Time: point.Time, ArchivePath: result, Change: "first"}
 		if e != nil {
 			row.Change = "unavailable"
@@ -90,6 +90,15 @@ func (c *Console) archivePathRequest(r *http.Request, s session, id string, in a
 	}
 	c.mu.Lock()
 	if ctx.Err() != nil {
+		if verify {
+			label, outcome := "副本单文件读回超时", "failed"
+			if ctx.Err() == context.Canceled {
+				label, outcome = "副本单文件读回已取消", "canceled"
+			}
+			if err := auditResult(c.db, s.Name, label+" · "+p.Pool, p.Origin, outcome); err != nil {
+				return nil, err
+			}
+		}
 		return nil, problem("读取超时或已取消，请重试")
 	}
 	current, ok := c.current(r)
@@ -107,9 +116,9 @@ func (c *Console) archivePathRequest(r *http.Request, s session, id string, in a
 	}
 	if verify {
 		row := v.Items[0]
-		label := "副本单文件读回通过"
+		label, outcome := "副本单文件读回通过", "succeeded"
 		if !row.Verified {
-			label = "副本单文件读回未通过"
+			label, outcome = "副本单文件读回未通过", "failed"
 		}
 		err = c.db.Transaction(func() error {
 			if fileFailure {
@@ -118,7 +127,7 @@ func (c *Console) archivePathRequest(r *http.Request, s session, id string, in a
 				}
 				label = "副本单文件数据读回失败，待整版复核"
 			}
-			return audit(c.db, s.Name, label+" · "+p.Pool, p.Origin)
+			return auditResult(c.db, s.Name, label+" · "+p.Pool, p.Origin, outcome)
 		})
 		if err != nil {
 			return nil, err
