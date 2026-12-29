@@ -4,11 +4,9 @@ import (
 	"alinkbackup/internal/backup"
 	"alinkbackup/internal/catalog"
 	"context"
-	"embed"
 	"encoding/json"
 	"errors"
 	"io"
-	"io/fs"
 	"log"
 	"maps"
 	"mime"
@@ -20,9 +18,6 @@ import (
 	"strings"
 	"time"
 )
-
-//go:embed web/*
-var web embed.FS
 
 func send(w http.ResponseWriter, data any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -86,8 +81,7 @@ func (p problem) Error() string { return string(p) }
 
 func (c *Console) Handler() http.Handler {
 	mux := http.NewServeMux()
-	files, _ := fs.Sub(web, "web")
-	mux.Handle("GET /", http.FileServerFS(files))
+	registerWeb(mux)
 	mux.HandleFunc("POST /api/v1/sessions", c.login)
 	mux.HandleFunc("POST /api/v1/accounts/{op}", c.accountAction)
 	mux.HandleFunc("POST /api/v1/connections/{op}", c.connectionAction)

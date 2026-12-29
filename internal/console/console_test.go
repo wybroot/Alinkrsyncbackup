@@ -106,13 +106,6 @@ func (a *client) job(t *testing.T) string {
 
 func TestConsoleBackupRestore(t *testing.T) {
 	f := setup(t)
-	for _, path := range []string{"/", "/app.js", "/app.css"} {
-		rec := httptest.NewRecorder()
-		f.handler.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
-		if rec.Code != 200 || rec.Body.Len() == 0 || rec.Header().Get("Content-Security-Policy") == "" {
-			t.Fatal(path)
-		}
-	}
 	a := f.login(t, "admin", "admin", "")
 	job := a.job(t)
 	if got := a.call(t, "POST", "hosts/web/probe", "{}", 200); !strings.Contains(got, "连接正常") {

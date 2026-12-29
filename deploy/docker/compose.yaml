@@ -1,0 +1,97 @@
+x-service: &service
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+  pids_limit: 96
+
+x-nginx: &nginx
+  <<: *service
+  user: "41809:41809"
+  entrypoint: ["/usr/sbin/nginx", "-g", "daemon off;"]
+  mem_limit: 64m
+
+services:
+  api:
+    <<: *service
+    image: alinkbackup-api:preview
+    user: "41808:41808"
+    mem_limit: 320m
+    stop_grace_period: 60s
+    networks: [backend]
+    volumes:
+      - ${ALINK_INSTANCE:?set ALINK_INSTANCE}/data:/data
+      - ${ALINK_INSTANCE}/tls/api:/tls:ro
+    command:
+      - serve
+      - -state
+      - ${ALINK_HOME:-/data}/state
+      - -sources
+      - ${ALINK_HOME:-/data}/sources.json
+      - -targets
+      - ${ALINK_HOME:-/data}/targets.json
+      - -destinations
+      - ${ALINK_HOME:-/data}/destinations.json
+      - -control-dir
+      - ${ALINK_HOME:-/data}/control
+      - -control-key
+      - ${ALINK_HOME:-/data}/control.key
+      - -listen
+      - 0.0.0.0:8443
+      - -cert
+      - /tls/server.crt
+      - -key
+      - /tls/server.key
+
+  frontend:
+    <<: *nginx
+    image: alinkbackup-frontend:preview
+    build:
+      context: ../../internal/console/web
+      dockerfile: ../../../deploy/docker/frontend.Dockerfile
+    networks: [web]
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./frontend.conf:/etc/nginx/service.conf:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 20s
+      start_interval: 2s
+      start_period: 10s
+      timeout: 4s
+      retries: 3
+
+  gateway:
+    <<: *nginx
+    image: nginx:1.31.10
+    depends_on: [frontend, api]
+    networks: [ingress, web, backend]
+    ports:
+      - "${ALINK_LAN_IP:?set ALINK_LAN_IP}:${ALINK_PORT:-8443}:8443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./gateway.conf:/etc/nginx/service.conf:ro
+      - ${ALINK_INSTANCE}/tls/gateway:/tls:ro
+      - ${ALINK_INSTANCE}/tls/api/server.crt:/etc/nginx/api.crt:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          url=https://${ALINK_LAN_IP}:8443 &&
+          probe() { curl --noproxy '*' --resolve ${ALINK_LAN_IP}:8443:127.0.0.1
+          --cacert /tls/server.crt -sS -o /dev/null -w '%{http_code}' "$$url$$1"; } &&
+          [ "$$(probe /)" = 200 ] && [ "$$(probe /api/v1/me)" = 401 ]
+      interval: 20s
+      start_interval: 2s
+      start_period: 15s
+      timeout: 5s
+      retries: 3
+
+networks:
+  web:
+    internal: true
+  backend:
+    internal: true
+  ingress: {}

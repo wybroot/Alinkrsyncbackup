@@ -4,7 +4,7 @@
 
 给 Linux 服务器上的目录设定备份计划。文件被误删或覆盖后，可以按时间选择版本，比较变化，只把需要的文件恢复到隔离目录。还可以把已完成的版本复制到异地，在主存储不可用时从副本恢复。
 
-[快速试用](#快速试用) · [启动控制台](#启动控制台) · [配置数据源和副本](#配置数据源和副本) · [Apache-2.0](LICENSE)
+[快速试用](#快速试用) · [启动控制台](#启动控制台) · [Docker 局域网预览](#docker-局域网预览) · [配置数据源和副本](#配置数据源和副本) · [Apache-2.0](LICENSE)
 
 ![控制台概览，展示备份任务、可用空间和待执行的恢复演练](assets/console.png)
 
@@ -60,9 +60,32 @@ python3 -B deploy/setup.py --home "$demo/instance" --source "$demo/source" --adm
 3. 打开 **备份版本 → 浏览 / 恢复**，勾选 `合同.txt`，选择隔离目标 `sandbox`，点击 **预览恢复 → 开始恢复**。
 4. 在安装目录的 `recovered/` 下找到恢复的文件，核对内容。按 `Ctrl+C` 停止前台服务，实例和备份会保留。
 
+## Docker 局域网预览
+
+从源码启动三个独立容器。HTTPS 网关负责证书和路由，前端提供静态页面，Go 后端只提供 API 并运行调度与备份任务。只有网关发布端口。后端独占实例目录中的 SQLite 数据库，同一个实例只运行一个后端。
+
+这是本地文件预览配置，使用隔离网络和示例文件，不连接远端存储。适用于装有上述编译依赖、glibc、时区数据、OpenSSL 和 Docker Compose 插件的 Linux 主机。构建脚本会将本机的 rsync 和所需运行库打进本地镜像。以下命令使用常规 Docker 服务，初始化时需要设置容器文件属主。
+
+在仓库根目录执行，把示例地址改成**服务器的私网 IPv4**。首次初始化时设置 `admin` 密码。实例目录必须尚不存在。
+
+```bash
+deploy/docker/build-api.sh
+sudo python3 deploy/docker/init.py /srv/alink-preview 192.168.1.20
+sudo docker compose -p alink-preview --env-file /srv/alink-preview/.env \
+  -f deploy/docker/compose.yaml up -d --build --wait
+```
+
+打开 `https://192.168.1.20:8443/`。网关允许私网和回环来源。跨网段访问需要路由可达，并允许客户端访问该 TCP 端口。首次访问会提示自签名证书，请先核对下面的 SHA-256 指纹。网关和内部 API 的预览证书有效期均为 90 天。
+
+```bash
+sudo openssl x509 -in /srv/alink-preview/tls/gateway/server.crt -noout -fingerprint -sha256
+```
+
+登录后可以手动备份示例文件 `data/source/sample.txt`，再恢复到 `sandbox`。恢复文件位于实例目录的 `data/instance/recovered/` 下。停止容器可将上述 Compose 命令末尾的 `up -d --build --wait` 换成 `down`，实例目录会保留。再次启动直接运行 Compose 命令，无需重新初始化。
+
 ## 给任务选择主池和采集规则
 
-沿用上面的示例，停止服务后，可用安装账号登记第二个本地主池。父目录须存在，目标目录由程序创建，不能与数据源、控制目录或其他池重叠。
+沿用「启动控制台」中的本机安装示例，停止服务后，可用安装账号登记第二个本地主池。父目录须存在，目标目录由程序创建，不能与数据源、控制目录或其他池重叠。
 
 ```bash
 "$demo/instance/console" primary-add -name cold -pool "$demo/cold"
