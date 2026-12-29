@@ -92,7 +92,7 @@ func (s *Store) DrillReplica(ctx context.Context, point ReplicaPoint, run string
 		if err := a.advanceTo(pos); err != nil {
 			return err
 		}
-		if err := writeFile(io.LimitReader(&a, e.Size), path, e); err != nil {
+		if err := writeFileContext(ctx, io.LimitReader(&a, e.Size), path, e); err != nil {
 			return err
 		}
 		r.Restored++

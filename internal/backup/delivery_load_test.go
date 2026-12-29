@@ -200,7 +200,7 @@ func TestDeliveryWarningPriority(t *testing.T) {
 		must(t, os.WriteFile(filepath.Join(root.Name(), name), []byte("live"), 0600))
 		entries = append(entries, Entry{Path: []byte(name), Mode: 0100600})
 	}
-	must(t, op.plan(entries))
+	must(t, op.plan(t.Context(), entries))
 	if report.Conflicts != 105 || report.Skipped != 105 || len(report.Details) != 100 || !strings.Contains(report.Details[0], "report-000") {
 		t.Fatal(report)
 	}

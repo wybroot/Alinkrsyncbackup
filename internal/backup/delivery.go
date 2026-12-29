@@ -384,7 +384,7 @@ func receive(ctx context.Context, p AgentPolicy, pub ed25519.PublicKey, in io.Re
 	if q.Operation != "preview" && q.Operation != "apply" {
 		return result, errors.New("未知恢复操作")
 	}
-	if err = op.plan(e.Entries); err != nil {
+	if err = op.plan(ctx, e.Entries); err != nil {
 		return result, err
 	}
 	if q.Operation == "preview" {

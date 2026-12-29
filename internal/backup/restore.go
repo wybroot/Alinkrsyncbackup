@@ -21,22 +21,18 @@ type RestoreResult struct {
 	Warnings               []string
 }
 
-func copyFile(source *os.Root, target string, e Entry) error {
+func copyFile(ctx context.Context, source *os.Root, target string, e Entry) error {
 	in, err := source.OpenFile(string(e.Path), os.O_RDONLY|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	return writeFile(in, target, e)
-}
-
-func writeFile(in io.Reader, target string, e Entry) error {
-	return writeFileContext(context.Background(), in, target, e)
+	return writeFileContext(ctx, in, target, e)
 }
 
 type readbackReader struct {
 	ctx  context.Context
-	file *os.File
+	file io.Reader
 }
 
 func (r readbackReader) Read(b []byte) (int, error) {
@@ -52,7 +48,23 @@ func writeFileContext(ctx context.Context, in io.Reader, target string, e Entry)
 		return err
 	}
 	defer out.Close()
-	if _, err = io.Copy(out, in); err != nil {
+	if file, ok := in.(*os.File); ok {
+		// Keep the kernel file-to-file copy path, but bound the work
+		// between cancellation checks and detect a growing source.
+		for remaining := e.Size; remaining > 0; {
+			if err = ctx.Err(); err != nil {
+				return err
+			}
+			n, err := io.CopyN(out, file, min(remaining, 4<<20))
+			if err != nil {
+				return err
+			}
+			remaining -= n
+		}
+		if n, err := file.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+			return fmt.Errorf("恢复源长度校验失败 %q", e.Path)
+		}
+	} else if _, err = io.Copy(out, readbackReader{ctx, in}); err != nil {
 		return err
 	}
 	if err = ctx.Err(); err != nil {
@@ -177,7 +189,7 @@ func (s *Store) Restore(ctx context.Context, id, selection, to string, owners bo
 		return nil
 	}
 	result, err = restoreTreeFrom(ctx, id, entries, selection, dest, filepath.Dir(dest), owners, func(target string, e Entry) error {
-		return copyFile(root, target, e)
+		return copyFile(ctx, root, target, e)
 	}, func(stage, dest string) error {
 		if err := s.checkPrimary(v.Primary); err != nil {
 			return err

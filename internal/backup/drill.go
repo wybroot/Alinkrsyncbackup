@@ -142,7 +142,7 @@ func (s *Store) Drill(ctx context.Context, run, version string, count int, limit
 			return e1
 		}
 		defer in.Close()
-		if e1 = writeFile(io.LimitReader(in, e.Size+1), target, e); e1 != nil {
+		if e1 = writeFileContext(ctx, io.LimitReader(in, e.Size+1), target, e); e1 != nil {
 			return e1
 		}
 		r.Restored++
