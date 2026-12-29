@@ -34,11 +34,11 @@ func (s *Store) RestoreReplica(ctx context.Context, point ReplicaPoint, d Destin
 	if !idPattern.MatchString(run) || !d.Isolated || d.Host != "" || d.Original != "" || s.ValidateDestination(d) != nil || s.CheckTarget(t) != nil || t.CheckPaths(d.Root, d.Work) != nil {
 		return empty, errors.New("隔离恢复目标无效")
 	}
-	root, err := openArchiveDir(unix.AT_FDCWD, d.Root)
+	dirs, err := openRestoreDirs(d.Root, d.Work)
 	if err != nil {
 		return empty, ErrArchiveDestination
 	}
-	defer unix.Close(root)
+	defer dirs.close()
 	raw, err := t.open(ctx)
 	if err != nil {
 		return empty, err
@@ -70,7 +70,7 @@ func (s *Store) RestoreReplica(ctx context.Context, point ReplicaPoint, d Destin
 	}
 	emit(0)
 	dest := filepath.Join(d.Root, "archive-"+run)
-	out.RestoreResult, err = restoreTreeFrom(ctx, v.ID, entries, "", dest, d.Work, d.Owners, func(path string, e Entry) error {
+	out.RestoreResult, err = restoreTreeFrom(ctx, v.ID, entries, "", dest, dirs, d.Owners, func(path string, e Entry) error {
 		reader.progress = nil
 		if offsets != nil {
 			if err := reader.advanceTo(offsets[string(e.Path)]); err != nil {
@@ -88,25 +88,17 @@ func (s *Store) RestoreReplica(ctx context.Context, point ReplicaPoint, d Destin
 		out.VerifiedBytes += e.Size
 		emit(out.VerifiedBytes)
 		return nil
-	}, func(stage, dest string) error {
+	}, func() error {
 		if out.VerifiedBytes != scope.Bytes || out.VerifiedFiles != scope.Files || checkID(o, t.ID) != nil {
 			return ErrReplicaVerify
 		}
 		if err := authorize(); err != nil {
 			return err
 		}
-		if s.ValidateDestination(d) != nil || !archiveRootCurrent(root, d.Root) {
+		if s.ValidateDestination(d) != nil {
 			return ErrArchiveDestination
 		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		// Resolve the final name relative to the original directory even
-		// if the configured path changes again after the identity check.
-		if err := unix.Renameat2(unix.AT_FDCWD, stage, root, filepath.Base(dest), unix.RENAME_NOREPLACE); err != nil {
-			return err
-		}
-		return errors.Join(unix.Fsync(root), syncDir(d.Work))
+		return nil
 	})
 	return out, err
 }

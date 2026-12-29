@@ -45,6 +45,10 @@ func (c *Console) finishArchive(row []string, result backup.ArchiveResult, runEr
 	} else if runErr != nil {
 		state, msg = "failed", "恢复失败，请核对副本完整性、目标空间和目录权限"
 		switch {
+		case errors.Is(runErr, backup.ErrRestorePublishedChanged):
+			msg = backup.ErrRestorePublishedChanged.Error()
+		case errors.Is(runErr, backup.ErrRestoreSync):
+			msg = backup.ErrRestoreSync.Error()
 		case errors.Is(runErr, errArchiveChanged):
 			msg = errArchiveChanged.Error()
 		case errors.Is(runErr, backup.ErrArchiveSpace):

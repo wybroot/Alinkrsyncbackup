@@ -161,6 +161,11 @@ func (s *Store) Restore(ctx context.Context, id, selection, to string, owners bo
 	if selection != "" && (!filepath.IsLocal(selection) || selection == "." || filepath.Clean(selection) != selection) {
 		return result, errors.New("请选择版本中的相对路径")
 	}
+	dirs, err := openRestoreDirs(filepath.Dir(dest), filepath.Dir(dest))
+	if err != nil {
+		return result, err
+	}
+	defer dirs.close()
 	s.Progress("校验版本")
 	v, entries, err := s.Verify(ctx, id)
 	if err != nil {
@@ -188,19 +193,13 @@ func (s *Store) Restore(ctx context.Context, id, selection, to string, owners bo
 		}
 		return nil
 	}
-	result, err = restoreTreeFrom(ctx, id, entries, selection, dest, filepath.Dir(dest), owners, func(target string, e Entry) error {
+	result, err = restoreTreeFrom(ctx, id, entries, selection, dest, dirs, owners, func(target string, e Entry) error {
 		return copyFile(ctx, root, target, e)
-	}, func(stage, dest string) error {
+	}, func() error {
 		if err := s.checkPrimary(v.Primary); err != nil {
 			return err
 		}
-		if err := current(); err != nil {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return renameNew(stage, dest)
+		return current()
 	})
 	if err == nil && result.State == "succeeded" && selection == "" {
 		err = s.db.Transaction(func() error {
@@ -220,16 +219,22 @@ func (s *Store) Restore(ctx context.Context, id, selection, to string, owners bo
 }
 
 func restoreTree(ctx context.Context, id string, entries []Entry, selection, dest string, owners bool, copyEntry func(string, Entry) error) (result RestoreResult, err error) {
-	return restoreTreeFrom(ctx, id, entries, selection, dest, filepath.Dir(dest), owners, copyEntry, renameNew)
-}
-
-func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection, dest, work string, owners bool, copyEntry func(string, Entry) error, publish func(string, string) error) (result RestoreResult, err error) {
-	result = RestoreResult{ID: id, Destination: dest, State: "failed"}
-	stage, err := os.MkdirTemp(work, ".alink-restore-")
+	dirs, err := openRestoreDirs(filepath.Dir(dest), filepath.Dir(dest))
 	if err != nil {
 		return result, err
 	}
-	defer os.RemoveAll(stage)
+	defer dirs.close()
+	return restoreTreeFrom(ctx, id, entries, selection, dest, dirs, owners, copyEntry, nil)
+}
+
+func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection, dest string, dirs restoreDirs, owners bool, copyEntry func(string, Entry) error, beforePublish func() error) (result RestoreResult, err error) {
+	result = RestoreResult{ID: id, Destination: dest, State: "failed"}
+	pending, err := dirs.stage()
+	if err != nil {
+		return result, err
+	}
+	defer pending.close()
+	stage := dirFDPath(pending.fd)
 	var written []Entry
 	for _, e := range entries {
 		if err = ctx.Err(); err != nil {
@@ -278,7 +283,22 @@ func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection,
 	if err = ctx.Err(); err != nil {
 		return result, err
 	}
-	if err = publish(stage, dest); err != nil {
+	// Flush staging before the last authorization and version checks.
+	if err = unix.Fsync(pending.fd); err != nil {
+		return result, err
+	}
+	if err = ctx.Err(); err != nil {
+		return result, err
+	}
+	if beforePublish != nil {
+		if err = beforePublish(); err != nil {
+			return result, err
+		}
+	}
+	if err = pending.publish(ctx, dest); err != nil {
+		if errors.Is(err, ErrRestoreSync) {
+			result.Restored = len(written)
+		}
 		return result, err
 	}
 	result.Restored = len(written)
