@@ -442,7 +442,7 @@ func (s *Store) BackupPlan(ctx context.Context, job string, src Source, id strin
 			return v, err
 		}
 	}
-	v, err = s.seal(work, v, entries)
+	v, err = s.sealContext(ctx, work, v, entries)
 	if err != nil {
 		return v, err
 	}
