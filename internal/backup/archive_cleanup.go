@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"maps"
 	"os"
 	"time"
 
@@ -35,11 +37,11 @@ func (t Target) cleanupFiles(ctx context.Context) (*fileObjects, error) {
 	return o.(*fileObjects), nil
 }
 
-var ErrRemovalListing = errors.New("无法从 NFS 目录确认两份副本完整，请核对共享和目录读取权限")
+var ErrRemovalListing = errors.New("无法从 NAS 目录确认两份副本完整，请核对共享和目录读取权限")
 
 var ErrRemovalTime = errors.New("副本数据时间与签名记录不符或保留副本不够新，请核对后重新申请")
 
-// A cached NFS handle may outlive its directory entry. Require a listing
+// A cached NAS handle may outlive its directory entry. Require a listing
 // that includes a fresh probe and all objects from both verified archives.
 func (f *fileObjects) checkRemovalListing(required map[string]bool) error {
 	key := "probe-" + newID()
@@ -115,8 +117,13 @@ func (t Target) prepareRemoval(ctx context.Context, cfg Config, job string, cand
 		return "", err
 	}
 	defer f.close()
+	return f.prepareRemoval(cfg, job, candidate, keeper, journal)
+}
+
+func (f *fileObjects) prepareRemoval(cfg Config, job string, candidate, keeper CopyPoint, journal func(string) error) (string, error) {
+	t, ctx := f.target, f.ctx
 	var required map[string]bool
-	if f.nfs {
+	if t.Driver == "nas" {
 		required = map[string]bool{marker: true}
 	}
 	o := pacedObjects(ctx, f)
@@ -129,8 +136,15 @@ func (t Target) prepareRemoval(ctx context.Context, cfg Config, job string, cand
 		return "", err
 	}
 	if required != nil {
-		if err = f.checkRemovalListing(required); err != nil {
+		// Keep read-only or incomplete shares out of the deletion journal.
+		// The second probe must see a new listing on the same directory.
+		if err = f.checkRemovalListing(maps.Clone(required)); err != nil {
 			return "", err
+		}
+		if journal != nil {
+			if _, err = f.dir.Seek(0, io.SeekStart); err != nil {
+				return "", ErrRemovalListing
+			}
 		}
 	}
 	if err = checkID(f, t.ID); err != nil {
@@ -158,6 +172,13 @@ func (t Target) prepareRemoval(ctx context.Context, cfg Config, job string, cand
 		return "", err
 	}
 	checkKeeper := func() error {
+		// SMB may still return cached reads from the original directory
+		// while an unlink resolves against its replacement.
+		if required != nil {
+			if err := f.checkRemovalListing(required); err != nil {
+				return err
+			}
+		}
 		current, err := readReceipt(f, t, cfg, keeper.ID)
 		if err != nil || current.Attempt != kept.Attempt || current.Index != kept.Index {
 			return errors.New("保留副本提交已变化")

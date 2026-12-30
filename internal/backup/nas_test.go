@@ -170,3 +170,59 @@ func TestNASRemovalListingRequiresFreshProbe(t *testing.T) {
 		t.Fatal(files)
 	}
 }
+
+// Keep both receipts readable while a retained part disappears during
+// journaling. Only the second directory listing can detect this change.
+func TestNASRemovalAfterJournal(t *testing.T) {
+	s, src := setup(t)
+	target := archiveTarget(t, s)
+	saveCopy := func() Version {
+		t.Helper()
+		v := save(t, s, src)
+		_, err := s.Replicate(t.Context(), target, v.ID, nil)
+		must(t, err)
+		return v
+	}
+	old := saveCopy()
+	must(t, os.WriteFile(filepath.Join(src, "later"), []byte("later"), 0600))
+	keep := saveCopy()
+	parts, err := filepath.Glob(filepath.Join(target.Root, keep.ID+"*.bin"))
+	must(t, err)
+	if len(parts) != 1 {
+		t.Fatal(parts)
+	}
+	remove := func(journal func(string) error) error {
+		t.Helper()
+		f, err := target.cleanupFiles(t.Context())
+		must(t, err)
+		defer f.close()
+		var st unix.Statx_t
+		must(t, unix.Statx(int(f.dir.Fd()), "", unix.AT_EMPTY_PATH, unix.STATX_MNT_ID, &st))
+		if st.Mask&unix.STATX_MNT_ID == 0 {
+			t.Skip("mount IDs unavailable")
+		}
+		f.target.Driver, f.target.Mount, f.target.Share = "nas", "/srv/nas", "//store/data"
+		f.mountInfo = func() ([]byte, error) {
+			return []byte(fmt.Sprintf("%d 1 0:1 / /srv/nas rw - cifs //store/data rw", st.Mnt_id)), nil
+		}
+		_, err = f.prepareRemoval(s.Config, old.Job, old.copyPoint(), keep.copyPoint(), journal)
+		return err
+	}
+	hidden := filepath.Join(t.TempDir(), "hidden")
+	if err = remove(func(string) error { return os.Rename(parts[0], hidden) }); !errors.Is(err, ErrRemovalListing) {
+		t.Fatal("missed missing keeper part", err)
+	}
+	must(t, os.Rename(hidden, parts[0]))
+	// A fresh attempt must verify both versions and remove only the older one.
+	must(t, remove(func(string) error { return nil }))
+	entries, err := os.ReadDir(target.Root)
+	must(t, err)
+	for _, entry := range entries {
+		if entry.Name() != marker && !strings.HasPrefix(entry.Name(), keep.ID) {
+			t.Fatal("unexpected leftover", entry.Name())
+		}
+	}
+	if len(entries) != 4 {
+		t.Fatal(entries)
+	}
+}
