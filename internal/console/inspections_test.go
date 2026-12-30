@@ -112,7 +112,8 @@ func TestFailedInspectionFinalReadCount(t *testing.T) {
 	// separately fails its final manifest comparison after reading all bytes.
 	const volume = 16 << 20
 	const total = volume + 1
-	must(t, os.Truncate(filepath.Join(f.src, "报告"), total))
+	must(t, os.Truncate(filepath.Join(f.src, "报告"), volume))
+	must(t, os.WriteFile(filepath.Join(f.src, "报告2"), []byte{0}, 0600))
 	id := a.post(t, "jobs/"+job+"/runs", "{}")
 	_, err := c.runOne(t.Context())
 	must(t, err)
@@ -129,7 +130,7 @@ func TestFailedInspectionFinalReadCount(t *testing.T) {
 	must(t, err)
 	attempts := readCopyDetail(t, a, "1").Attempts
 	if len(attempts) != 2 || attempts[0]["state"] != "failed" ||
-		!strings.Contains(attempts[0]["phase"], "16777216/16777217 B") {
+		!strings.Contains(attempts[0]["phase"], "16777216/16777217 B · 1/2 项") {
 		t.Errorf("missing final read progress in copy detail: %v", attempts)
 	}
 	path := filepath.Join(c.store.Pool, "snapshots", id, "tree", "报告")

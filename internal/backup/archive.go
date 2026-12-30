@@ -167,6 +167,11 @@ func (w *archiveWriter) upload(tree string) error {
 			return err
 		}
 		if e.Mode&unix.S_IFMT == unix.S_IFREG {
+			// The previous full part flushed before its last file digest
+			// was checked. Report completed entries before the next part.
+			if len(w.buf) == 0 && w.files > 0 && e.Size > 0 {
+				w.progress.emit("传输", w.written, w.files, w.idx.Source.Version)
+			}
 			f, err := root.OpenFile(string(e.Path), os.O_RDONLY|unix.O_NOFOLLOW, 0)
 			if err != nil {
 				return err
@@ -183,12 +188,11 @@ func (w *archiveWriter) upload(tree string) error {
 		}
 		w.files++
 	}
-	if err := w.flush(); err != nil {
-		return err
+	if len(w.buf) == 0 {
+		w.progress.emit("传输", w.written, w.files, w.idx.Source.Version)
+		return nil
 	}
-	// Exactly full parts can flush before the final entry is counted.
-	w.progress.emit("传输", w.written, w.files, w.idx.Source.Version)
-	return nil
+	return w.flush()
 }
 
 type archiveReader struct {
@@ -247,6 +251,11 @@ func (a *archiveReader) verify() error {
 			return err
 		}
 		if e.Mode&unix.S_IFMT == unix.S_IFREG {
+			// Read reports bytes before the entry digest is known. Include
+			// newly verified entries even if the next part is unreadable.
+			if len(a.buf) == 0 && a.files > 0 && e.Size > 0 {
+				a.progress.emit("目标读回校验", a.done, a.files, a.idx.Source.Version)
+			}
 			h := sha256.New()
 			n, err := io.CopyN(h, a, e.Size)
 			if err != nil {

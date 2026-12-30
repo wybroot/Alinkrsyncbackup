@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -325,6 +326,47 @@ type noSpaceObjects struct {
 }
 
 func (o noSpaceObjects) put(string, []byte) error { return o.err }
+
+func TestArchiveProgressWithinOnePart(t *testing.T) {
+	s, src := setup(t)
+	for i := range 40 {
+		must(t, os.WriteFile(filepath.Join(src, fmt.Sprint(i)), []byte("x"), 0600))
+	}
+	v := save(t, s, src)
+	updates := map[string][]CopyProgress{}
+	_, err := s.Replicate(t.Context(), archiveTarget(t, s), v.ID, func(p CopyProgress) {
+		updates[p.Phase] = append(updates[p.Phase], p)
+	})
+	must(t, err)
+	for _, phase := range []string{"传输", "目标读回校验"} {
+		list := updates[phase]
+		if len(list) == 0 || len(list) > 3 || list[len(list)-1].Entries != v.Entries || list[len(list)-1].Done != v.Bytes {
+			t.Errorf("%s: expected part-level progress for %d entries, got %+v", phase, v.Entries, list)
+		}
+	}
+}
+
+func TestArchiveProgressBeforeSecondPartFailure(t *testing.T) {
+	s, src := setup(t)
+	must(t, os.Truncate(filepath.Join(src, "keep"), partSize))
+	must(t, os.WriteFile(filepath.Join(src, "last"), []byte("x"), 0600))
+	v := save(t, s, src)
+	_, entries, err := s.Verify(t.Context(), v.ID)
+	must(t, err)
+	target := archiveTarget(t, s)
+	o, err := target.open(t.Context())
+	must(t, err)
+	defer o.close()
+	free := uint64(partSize)
+	var last CopyProgress
+	_, err = s.publishArchive(t.Context(), target, o, ProbeResult{Free: &free}, v, entries, func(p CopyProgress) { last = p })
+	if err == nil || free != 0 || last.Phase != "传输" || last.Done != partSize || last.Entries != 1 || last.Count != 2 {
+		t.Fatalf("unexpected transfer progress %+v, remaining %d, error %v", last, free, err)
+	}
+	if _, err := os.Stat(filepath.Join(target.Root, v.ID+".commit")); !os.IsNotExist(err) {
+		t.Fatal("incomplete archive published", err)
+	}
+}
 
 func TestArchivePartCapacityFailures(t *testing.T) {
 	s, _ := setup(t)
