@@ -20,7 +20,7 @@ function planSummary(p){
  const rules=Object.entries(retainFields).map(([key,label])=>label+" "+p.Policy[key]).join(" · ");
  const routes=p.Routes==null?"跟随系统":p.Routes.length?p.Routes.join("、"):"仅站内";
  return esc(p.Name)+" · "+esc(p.Host)+"<small>"+(p.Archived?"已归档":p.Enabled?"已启用":"已停用")+" · "+esc(p.Cron)+" · "+esc(p.Zone)+"</small>"+
-  "<small>自动清理"+(p.Policy.Enabled?"开启":"关闭")+" · "+esc(rules)+"</small><small>通知 · "+esc(routes)+"</small>"+planInfo(p.Options)+freshnessSummary(p.Freshness)+(p.Flow?flowInfo(p.Flow.Before,p.Flow.Start,p.Flow.End,p.Flow.Retries):"");
+  "<small>自动清理"+(p.Policy.Enabled?"开启":"关闭")+" · 保留时区 "+esc(p.Policy.Zone||p.Zone)+" · "+esc(rules)+"</small><small>通知 · "+esc(routes)+"</small>"+planInfo(p.Options)+freshnessSummary(p.Freshness)+(p.Flow?flowInfo(p.Flow.Before,p.Flow.Start,p.Flow.End,p.Flow.Retries):"");
 }
 
 function managementHTML(view,admin){
@@ -37,7 +37,7 @@ function managementHTML(view,admin){
   when(row.at)+"<small>"+esc(row.actor)+"</small>",
   "<details><summary>"+esc(row.action)+"</summary>"+planSummary(JSON.parse(row.body))+"</details>"
  ]),"暂未记录配置变更"):"";
- return '<p>'+esc(p.Host)+" · "+esc(p.Cron)+" · "+esc(p.Zone)+'</p>'+
+ return '<p>'+esc(p.Host)+" · "+esc(p.Cron)+" · 计划时区 "+esc(p.Zone)+" · 保留时区 "+esc(p.Policy.Zone||p.Zone)+'</p>'+
  (help?'<p class="hint">'+help+'</p>':"")+
  (choices.length?'<form id="managePlan"><label>操作<select name="Operation"><option value="">请选择操作</option>'+
  choices.map(op=>'<option value="'+op+'">'+planActions[op][0]+'</option>').join("")+

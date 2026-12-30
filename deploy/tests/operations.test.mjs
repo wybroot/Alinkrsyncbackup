@@ -330,6 +330,9 @@ test("lifecycle controls depend on role, activity and deletion eligibility",()=>
  const {run}=consoleUI();
  run('const view={Config:{Name:"<name>",Host:"web",Cron:"0 2 * * *",Zone:"UTC",Policy:retainDefaults,Enabled:true},Busy:true};');
  assert.match(run('managementHTML(view,false)'),/暂停计划/);
+ assert.match(run('managementHTML(view,false)'),/保留时区 UTC/);
+ run('view.Config.Policy={...retainDefaults,Zone:"Asia/Shanghai"}');
+ assert.match(run('managementHTML(view,true)'),/保留时区 Asia\/Shanghai/);
  assert.doesNotMatch(run('managementHTML(view,false)'),/克隆|配置变更|删除/);
  assert.doesNotMatch(run('managementHTML(view,true)'),/value="archive"/);
  run('view.Busy=false;view.History=[{actor:"<owner>",action:"启用",body:JSON.stringify(view.Config)}]');
@@ -1071,14 +1074,15 @@ function delayedPrimaryRetention(){
 test("primary retention distinguishes the saved zone from a changed schedule",async()=>{
  const run=delayedPrimaryRetention();
  await run('const opened=retention("first");calls[0].resolve({...view,ScheduleZone:"Asia/Shanghai"});opened');
- assert.match(run('$("#detail").innerHTML'),/任务时区已改为 Asia\/Shanghai/);
+ assert.match(run('$("#policyZoneChange").textContent'),/任务时区已改为 Asia\/Shanghai/);
  assert.match(run("preview.innerHTML"),/当前策略 · UTC/);
  assert.doesNotMatch(run("preview.innerHTML"),/id="apply"/);
- await run('const changed=submit();calls[1].resolve({...view,ScheduleZone:"Asia/Shanghai",Policy:{...view.Policy,Zone:"Asia/Shanghai"},Token:"updated"});changed');
- assert.match(run("preview.innerHTML"),/变更预览 · Asia\/Shanghai/);
+ await run('const changed=submit();calls[1].resolve({...view,ScheduleZone:"Europe/Berlin",Policy:{...view.Policy,Zone:"Europe/Berlin"},Token:"updated"});changed');
+ assert.match(run("preview.innerHTML"),/变更预览 · Europe\/Berlin/);
+ assert.match(run('$("#policyZoneChange").textContent'),/任务时区已改为 Europe\/Berlin/);
  assert.match(run("preview.innerHTML"),/id="apply"/);
  await run('const saving=save();calls[2].resolve({id:"first"});saving');
- assert.equal(run("calls[2].body.Policy.Zone"),"Asia/Shanghai");
+ assert.equal(run("calls[2].body.Policy.Zone"),"Europe/Berlin");
  assert.equal(run("calls[2].body.Token"),"updated");
 });
 
