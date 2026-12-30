@@ -137,12 +137,15 @@ func TestExpiryRechecksHealth(t *testing.T) {
 func TestExportBatch(t *testing.T) {
 	s, src := setup(t)
 	source := Source{Local: src, Export: true}
-	write := func(batch string, age time.Duration, sum string) {
-		m := map[string]any{"ID": batch, "Database": "postgresql", "Tool": "pg_dump 16", "Exported": time.Now().Add(-age).UTC().Format(time.RFC3339Nano),
+	writeAt := func(batch, exported, sum string) {
+		m := map[string]any{"ID": batch, "Database": "postgresql", "Tool": "pg_dump 16", "Exported": exported,
 			"Files": []any{map[string]any{"Name": "keep", "Bytes": 4, "SHA256": sum}}}
 		b, err := json.Marshal(m)
 		must(t, err)
 		must(t, os.WriteFile(filepath.Join(src, "ready.json"), b, 0600))
+	}
+	write := func(batch string, age time.Duration, sum string) {
+		writeAt(batch, time.Now().Add(-age).UTC().Format(time.RFC3339Nano), sum)
 	}
 	try := func(want error) Version {
 		t.Helper()
@@ -199,8 +202,31 @@ func TestExportBatch(t *testing.T) {
 	if digest(b) != sum {
 		t.Fatal("restored batch mismatch")
 	}
-	write("batch2", time.Minute, sum)
+	// These invalid offsets would normalize to a plausible, newer time.
+	base := time.Now().UTC().Add(-time.Minute).Truncate(time.Second).Add(123456789 * time.Nanosecond)
+	wall := func(offset time.Duration) string {
+		return base.Add(offset).Format("2006-01-02T15:04:05.000000000")
+	}
+	for _, invalid := range []string{wall(time.Hour) + "+00:60", wall(24*time.Hour) + "+24:00",
+		wall(-time.Hour) + "-00:60", strings.Replace(wall(0), ".", ",", 1) + "Z"} {
+		writeAt("batch2", invalid, sum)
+		try(ErrIncomplete)
+	}
+	rows, err = s.db.Query("SELECT data_time FROM protection")
+	must(t, err)
+	if len(rows) != 1 || rows[0][0] != v.Export.Exported {
+		t.Fatal("invalid export refreshed data time", rows)
+	}
+	rows, err = s.db.Query("SELECT message FROM alarms")
+	must(t, err)
+	if len(rows) != 1 || rows[0][0] != ErrIncomplete.Error() {
+		t.Fatal(rows)
+	}
+	writeAt("batch2", wall(time.Hour)+"+01:00", sum)
 	latest := try(nil)
+	if latest.Export.Exported != base.Format(time.RFC3339Nano) {
+		t.Fatal("unexpected normalized export time", latest.Export.Exported)
+	}
 	rows, err = s.db.Query("SELECT message FROM alarms")
 	must(t, err)
 	if len(rows) != 0 {

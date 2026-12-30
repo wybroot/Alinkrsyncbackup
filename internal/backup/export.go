@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -35,6 +36,10 @@ var (
 	ErrMismatch   = errors.New("导出文件数量、大小或摘要不符")
 )
 
+// time.Parse also accepts a single-digit hour, comma fractions and
+// offsets such as +00:60. Reject these before they can advance freshness.
+var exportTimestamp = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
+
 // Validate the staged copy, never reopen a mutable business source.
 func (s *Store) checkExport(tree, job string, entries []Entry, now time.Time) (*Batch, error) {
 	files := map[string]Entry{}
@@ -58,8 +63,14 @@ func (s *Store) checkExport(tree, job string, entries []Entry, now time.Time) (*
 	if dec.Decode(&m) != nil || dec.Decode(new(any)) != io.EOF || m.Windows != "" || m.VM != "" || m.ManifestSHA256 != "" || len(m.Files) == 0 || !jobPattern.MatchString(m.ID) || strings.TrimSpace(m.Database) == "" || strings.TrimSpace(m.Tool) == "" {
 		return nil, ErrIncomplete
 	}
+	if !exportTimestamp.MatchString(m.Exported) {
+		return nil, ErrIncomplete
+	}
 	t, err := time.Parse(time.RFC3339Nano, m.Exported)
-	if err != nil || t.After(now) || now.Sub(t) > 26*time.Hour {
+	if err != nil {
+		return nil, ErrIncomplete
+	}
+	if t.After(now) || now.Sub(t) > 26*time.Hour {
 		return nil, ErrExpired
 	}
 	delete(files, "ready.json")
