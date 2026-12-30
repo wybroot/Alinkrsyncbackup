@@ -101,12 +101,24 @@ func (p AgentPolicy) validate() error {
 
 // Web reads run alongside the worker. Use a separate connection so they
 // cannot see the worker's uncommitted changes or alter verification state.
-func (s *Store) checkDeliveryIndex(ctx context.Context, v Version) error {
-	var status string
+// When comparing versions, check both against one committed catalog snapshot.
+func (s *Store) checkDeliveryIndex(ctx context.Context, versions ...Version) error {
+	ready := false
 	err := catalog.ReadOnly(ctx, filepath.Join(s.state, "catalog.db"), func(db *catalog.DB) error {
-		var err error
-		status, err = s.indexStatus(db, v)
-		return err
+		if len(versions) > 1 {
+			if err := db.Exec("BEGIN"); err != nil {
+				return err
+			}
+			defer db.Exec("ROLLBACK")
+		}
+		for _, v := range versions {
+			status, err := s.indexStatus(db, v)
+			if err != nil || status != "ready" {
+				return err
+			}
+		}
+		ready = true
+		return nil
 	})
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -114,7 +126,7 @@ func (s *Store) checkDeliveryIndex(ctx context.Context, v Version) error {
 	if err != nil {
 		return errors.New("无法读取版本索引，请稍后重试")
 	}
-	if status != "ready" {
+	if !ready {
 		return errors.New("版本未就绪或与索引不一致，请重新校验")
 	}
 	return nil

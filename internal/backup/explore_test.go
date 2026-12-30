@@ -220,7 +220,7 @@ func TestBrowseCancellation(t *testing.T) {
 	duringRead := func() context.Context {
 		ctx, cancel := context.WithCancel(t.Context())
 		t.Cleanup(cancel)
-		return cancelDuringHash{ctx, cancel, path, st.Size()}
+		return onFileProgress{ctx, cancel, path, st.Size()}
 	}
 	q := Delivery{Version: v.ID, Job: v.Job, Digest: v.Digest, Path: "file-499"}
 	if _, err := s.browse.load(duringRead(), path, v.Digest); !errors.Is(err, context.Canceled) {
@@ -257,5 +257,52 @@ func TestManifestCacheBusy(t *testing.T) {
 	}
 	if _, err := cache.load(ctx, "", "waiting"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("wait for cold decode ignored request deadline", err)
+	}
+}
+
+func TestCompareRechecksCurrentVersion(t *testing.T) {
+	s, src := setup(t)
+	for i := range 250 {
+		must(t, os.WriteFile(filepath.Join(src, fmt.Sprintf("doc-%03d", i)), nil, 0600))
+	}
+	base := save(t, s, src)
+	must(t, os.WriteFile(filepath.Join(src, "keep"), []byte("next"), 0600))
+	current := save(t, s, src)
+	must(t, os.Rename(src, src+".offline"))
+	old := Delivery{Version: base.ID, Job: base.Job, Digest: base.Digest}
+	q := Delivery{Version: current.ID, Job: current.Job, Digest: current.Digest, Path: "keep"}
+	path := filepath.Join(s.version(base.ID), "manifest.jsonl")
+	st, err := os.Stat(path)
+	must(t, err)
+	for _, warm := range []bool{false, true} {
+		changed := false
+		ctx := onFileProgress{t.Context(), func() {
+			if !changed {
+				must(t, s.db.Exec("UPDATE snapshots SET status='suspect' WHERE id=?", current.ID))
+				changed = true
+			}
+		}, path, st.Size()}
+		got, err := s.Explore(ctx, q, &old, "", 0)
+		if !changed {
+			t.Fatal("base read was not observed")
+		}
+		if err == nil || len(got.Items) != 0 || got.Counts != nil {
+			t.Errorf("warm=%t: returned comparison after current became suspect: %v %v", warm, got, err)
+		}
+		_, _, err = s.Verify(t.Context(), current.ID)
+		must(t, err)
+		got, err = s.Explore(t.Context(), q, &old, "", 0)
+		must(t, err)
+		if len(got.Items) != 1 || got.Items[0].Change != "content" || got.Items[0].Path != "keep" {
+			t.Fatal(got)
+		}
+	}
+	dest := filepath.Join(t.TempDir(), "recovered")
+	_, err = s.Restore(t.Context(), base.ID, "keep", dest, false)
+	must(t, err)
+	data, err := os.ReadFile(filepath.Join(dest, "keep"))
+	must(t, err)
+	if digest(data) != digest([]byte("keep")) {
+		t.Fatal("wrong bytes from base version")
 	}
 }

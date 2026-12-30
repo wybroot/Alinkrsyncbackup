@@ -152,7 +152,7 @@ func TestDeliveryCancelRollbackRead(t *testing.T) {
 	q.Operation = "rollback"
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	r, err = s.Deliver(cancelDuringHash{ctx, cancel, saved, int64(len(original))}, d, q, nil)
+	r, err = s.Deliver(onFileProgress{ctx, cancel, saved, int64(len(original))}, d, q, nil)
 	if !errors.Is(err, context.Canceled) || r.Written != 0 {
 		t.Fatalf("canceled rollback wrote %d: %v", r.Written, err)
 	}

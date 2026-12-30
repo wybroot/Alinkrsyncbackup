@@ -12,16 +12,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Cancel only at an actual checkpoint partway through the specified file.
+// Run the callback at an actual checkpoint partway through the specified file.
 // This avoids racing the OS page cache or assuming a specific buffer size.
-type cancelDuringHash struct {
+type onFileProgress struct {
 	context.Context
-	cancel context.CancelFunc
+	action func()
 	path   string
 	size   int64
 }
 
-func (c cancelDuringHash) Err() error {
+func (c onFileProgress) Err() error {
 	if err := c.Context.Err(); err != nil {
 		return err
 	}
@@ -37,7 +37,7 @@ func (c cancelDuringHash) Err() error {
 				continue
 			}
 			if pos, err := unix.Seek(n, 0, io.SeekCurrent); err == nil && pos > 0 && pos < c.size {
-				c.cancel()
+				c.action()
 				break
 			}
 		}
@@ -56,7 +56,7 @@ func TestManifestCancelBeforeCommit(t *testing.T) {
 	work := t.TempDir()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	test := cancelDuringHash{ctx, cancel, filepath.Join(work, "manifest.jsonl"), int64(len(data))}
+	test := onFileProgress{ctx, cancel, filepath.Join(work, "manifest.jsonl"), int64(len(data))}
 	if _, err := s.sealContext(test, work, Version{}, entries); !errors.Is(err, context.Canceled) {
 		t.Fatalf("no cancellation during manifest write: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestVerifyCancelDuringHash(t *testing.T) {
 			must(t, err)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			_, _, err = s.Verify(cancelDuringHash{ctx, cancel, name, st.Size()}, v.ID)
+			_, _, err = s.Verify(onFileProgress{ctx, cancel, name, st.Size()}, v.ID)
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("no cancellation during hash: %v", err)
 			}

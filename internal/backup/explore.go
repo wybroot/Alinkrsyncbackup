@@ -110,28 +110,41 @@ func (cache *manifestIndex) remember(index indexedManifest) {
 
 // Recheck the signed snapshot and on-disk digest on every page, including
 // cache hits. Parsed entries are immutable and shared by concurrent readers.
-func (s *Store) indexed(ctx context.Context, q Delivery) (indexedManifest, error) {
+func (s *Store) indexed(ctx context.Context, q Delivery) (indexedManifest, Version, error) {
 	var index indexedManifest
 	if err := ctx.Err(); err != nil {
-		return index, err
+		return index, Version{}, err
 	}
 	if !idPattern.MatchString(q.Version) {
-		return index, errors.New("无效版本")
+		return index, Version{}, errors.New("无效版本")
 	}
 	if err := s.checkPrimary(s.location(q.Version)); err != nil {
-		return index, err
+		return index, Version{}, err
 	}
 	v, err := s.recordContext(ctx, s.version(q.Version), q.Version)
 	if ctx.Err() != nil {
-		return index, ctx.Err()
+		return index, Version{}, ctx.Err()
 	}
 	if err != nil || v.Job != q.Job || v.Digest != q.Digest {
-		return index, errors.New("版本签名无效")
+		return index, Version{}, errors.New("版本签名无效")
 	}
-	if err := s.checkDeliveryIndex(ctx, v); err != nil {
-		return index, err
+	index, err = s.browse.load(ctx, filepath.Join(s.version(q.Version), "manifest.jsonl"), v.Digest)
+	return index, v, err
+}
+
+// A version may have gone offline, failed verification or been retired
+// while reading the other manifest. Keep identity out of the digest cache:
+// different versions can legitimately have identical manifests.
+func (s *Store) checkBrowse(ctx context.Context, versions ...Version) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	return s.browse.load(ctx, filepath.Join(s.version(q.Version), "manifest.jsonl"), v.Digest)
+	for _, v := range versions {
+		if err := s.checkPrimary(v.Primary); err != nil {
+			return err
+		}
+	}
+	return s.checkDeliveryIndex(ctx, versions...)
 }
 
 // Limit cold decodes to one per store without blocking cache hits. A waiter
@@ -219,7 +232,7 @@ func (s *Store) Browse(ctx context.Context, q Delivery, offset int) (Matches, er
 	if offset < 0 {
 		return page, errors.New("无效页码")
 	}
-	index, err := s.indexed(ctx, q)
+	index, v, err := s.indexed(ctx, q)
 	if err != nil {
 		return page, err
 	}
@@ -237,7 +250,10 @@ func (s *Store) Browse(ctx context.Context, q Delivery, offset int) (Matches, er
 		}
 		page.Names = append(page.Names, name)
 	}
-	return page, ctx.Err()
+	if err := s.checkBrowse(ctx, v); err != nil {
+		return Matches{}, err
+	}
+	return page, nil
 }
 
 type FileItem struct {
@@ -282,8 +298,11 @@ func (s *Store) Lookup(ctx context.Context, q Delivery) (FilePage, error) {
 	if !validRelative(q.Path) {
 		return page, errors.New("无效路径")
 	}
-	index, err := s.indexed(ctx, q)
+	index, v, err := s.indexed(ctx, q)
 	if err != nil {
+		return page, err
+	}
+	if err := s.checkBrowse(ctx, v); err != nil {
 		return page, err
 	}
 	path := []byte(q.Path)
@@ -305,22 +324,27 @@ func (s *Store) ExploreFiltered(ctx context.Context, q Delivery, base *Delivery,
 	if offset < 0 || filter != "" && (base == nil || !ValidChangeFilter(filter)) || dir != "" && (!validRelative(dir) || q.Path != "" || base != nil) {
 		return page, errors.New("无效目录或页码")
 	}
-	current, err := s.indexed(ctx, q)
+	current, v, err := s.indexed(ctx, q)
 	if err != nil {
 		return page, err
 	}
+	versions := []Version{v}
 	var old indexedManifest
 	if base != nil {
 		if base.Job != q.Job || base.Version == q.Version {
 			return page, errors.New("请选择同一任务的不同版本")
 		}
-		old, err = s.indexed(ctx, *base)
+		old, v, err = s.indexed(ctx, *base)
 		if err != nil {
 			return page, err
 		}
+		versions = append(versions, v)
 	}
 	page = filePage(current, old, base != nil, q.Path, dir, filter, offset)
-	return page, ctx.Err()
+	if err := s.checkBrowse(ctx, versions...); err != nil {
+		return FilePage{}, err
+	}
+	return page, nil
 }
 
 func filePage(current, old indexedManifest, compare bool, query, dir, filter string, offset int) FilePage {
