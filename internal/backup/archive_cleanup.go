@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"maps"
 	"os"
 	"time"
@@ -59,6 +58,22 @@ func (f *fileObjects) checkRemovalListing(required map[string]bool) error {
 	return nil
 }
 
+// Rewinding a CIFS directory can replay its cached entries. Read the first
+// probe on an independent stream and reserve the original one for unlink.
+func (f *fileObjects) preflightRemoval(required map[string]bool) error {
+	if err := f.check(); err != nil {
+		return err
+	}
+	fd, err := unix.Openat(int(f.dir.Fd()), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return ErrRemovalListing
+	}
+	stream := *f
+	stream.dir = os.NewFile(uintptr(fd), f.dir.Name())
+	defer stream.close()
+	return stream.checkRemovalListing(maps.Clone(required))
+}
+
 func verifyRemovalPoint(ctx context.Context, o objects, t Target, cfg Config, job string, point CopyPoint, required map[string]bool) (receipt, []archivePart, error) {
 	r, err := readReceipt(o, t, cfg, point.ID)
 	if err != nil {
@@ -107,11 +122,6 @@ func (t Target) prepareRemoval(ctx context.Context, cfg Config, job string, cand
 	if t.Driver != "local" && t.Driver != "nas" {
 		return "", errors.New("仅支持本地盘和 NAS 清理")
 	}
-	older, e1 := time.Parse(time.RFC3339Nano, candidate.DataTime)
-	newer, e2 := time.Parse(time.RFC3339Nano, keeper.DataTime)
-	if e1 != nil || e2 != nil || candidate.ID == keeper.ID || !newer.After(older) || newer.After(time.Now()) {
-		return "", ErrRemovalTime
-	}
 	f, err := t.cleanupFiles(ctx)
 	if err != nil {
 		return "", err
@@ -121,6 +131,23 @@ func (t Target) prepareRemoval(ctx context.Context, cfg Config, job string, cand
 }
 
 func (f *fileObjects) prepareRemoval(cfg Config, job string, candidate, keeper CopyPoint, journal func(string) error) (string, error) {
+	manifest, checkKeeper, err := f.verifyRemoval(cfg, job, candidate, keeper)
+	if err != nil || journal == nil {
+		return manifest, err
+	}
+	if err = journal(manifest); err != nil {
+		return "", err
+	}
+	return manifest, f.target.finishRemoval(f, candidate.ID, manifest, checkKeeper, false)
+}
+
+// The returned check must run after the ledger update, on this open directory.
+func (f *fileObjects) verifyRemoval(cfg Config, job string, candidate, keeper CopyPoint) (string, func() error, error) {
+	older, e1 := time.Parse(time.RFC3339Nano, candidate.DataTime)
+	newer, e2 := time.Parse(time.RFC3339Nano, keeper.DataTime)
+	if e1 != nil || e2 != nil || candidate.ID == keeper.ID || !newer.After(older) || newer.After(time.Now()) {
+		return "", nil, ErrRemovalTime
+	}
 	t, ctx := f.target, f.ctx
 	var required map[string]bool
 	if t.Driver == "nas" {
@@ -129,47 +156,36 @@ func (f *fileObjects) prepareRemoval(cfg Config, job string, candidate, keeper C
 	o := pacedObjects(ctx, f)
 	kept, _, err := verifyRemovalPoint(ctx, o, t, cfg, job, keeper, required)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	r, parts, err := verifyRemovalPoint(ctx, o, t, cfg, job, candidate, required)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if required != nil {
 		// Keep read-only or incomplete shares out of the deletion journal.
 		// The second probe must see a new listing on the same directory.
-		if err = f.checkRemovalListing(maps.Clone(required)); err != nil {
-			return "", err
-		}
-		if journal != nil {
-			if _, err = f.dir.Seek(0, io.SeekStart); err != nil {
-				return "", ErrRemovalListing
-			}
+		if err = f.preflightRemoval(required); err != nil {
+			return "", nil, err
 		}
 	}
 	if err = checkID(f, t.ID); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if current, e := readReceipt(f, t, cfg, keeper.ID); e != nil || current.Attempt != kept.Attempt || current.Index != kept.Index {
-		return "", errors.New("保留副本提交已变化")
+		return "", nil, errors.New("保留副本提交已变化")
 	}
 	raw, err := f.get(r.key(), 4096)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	expected, err := json.Marshal(r)
 	if err != nil || digest(raw) != digest(expected) {
-		return "", errors.New("副本提交已变化")
+		return "", nil, errors.New("副本提交已变化")
 	}
 	manifest, err := json.Marshal(archiveRemoval{t.ID, candidate.ID, r.Attempt, digest(raw), r.Index, parts})
 	if err != nil {
-		return "", err
-	}
-	if journal == nil {
-		return string(manifest), nil
-	}
-	if err := journal(string(manifest)); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	checkKeeper := func() error {
 		// SMB may still return cached reads from the original directory
@@ -185,13 +201,13 @@ func (f *fileObjects) prepareRemoval(cfg Config, job string, candidate, keeper C
 		}
 		return nil
 	}
-	return string(manifest), t.finishRemoval(f, candidate.ID, string(manifest), checkKeeper, false)
+	return string(manifest), checkKeeper, nil
 }
 
 // FinishRemoval resumes a journaled deletion. If its commit still exists,
-// both archives must be verified again before the first unlink.
-func (t Target) FinishRemoval(ctx context.Context, id, manifest string, recheck func() error) error {
-	if recheck == nil {
+// resolve the current pair before and after verifying it on the open directory.
+func (t Target) FinishRemoval(ctx context.Context, cfg Config, job, id, manifest string, resolve func() (CopyPoint, CopyPoint, error)) error {
+	if resolve == nil {
 		return errors.New("缺少副本清理复核")
 	}
 	f, err := t.cleanupFiles(ctx)
@@ -199,6 +215,27 @@ func (t Target) FinishRemoval(ctx context.Context, id, manifest string, recheck 
 		return err
 	}
 	defer f.close()
+	recheck := func() error {
+		candidate, keeper, err := resolve()
+		if err != nil {
+			return err
+		}
+		current, checkKeeper, err := f.verifyRemoval(cfg, job, candidate, keeper)
+		if err != nil {
+			return err
+		}
+		if current != manifest {
+			return errors.New("副本清理清单已变化")
+		}
+		old, keep, err := resolve()
+		if err != nil {
+			return err
+		}
+		if old != candidate || keep != keeper {
+			return errors.New("副本记录已变化")
+		}
+		return checkKeeper()
+	}
 	return t.finishRemoval(f, id, manifest, recheck, true)
 }
 

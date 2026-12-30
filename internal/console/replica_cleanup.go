@@ -139,28 +139,6 @@ func (c *Console) validateCleanup(w *cleanupWork) error {
 	return nil
 }
 
-// A failure before the first unlink (e.g. a read-only mount) can leave
-// both receipts published for days. Rebuild the exact intent from signed
-// data and check the ledger again after I/O, including for older journals.
-func (c *Console) recheckRemoval(ctx context.Context, w *cleanupWork) error {
-	validate := func() error {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		return c.validateCleanup(w)
-	}
-	if err := validate(); err != nil {
-		return err
-	}
-	manifest, err := w.target.PrepareRemoval(ctx, c.store.Config, w.job, w.candidate, w.keeper)
-	if err != nil {
-		return err
-	}
-	if manifest != w.manifest {
-		return problem("副本清理清单已变化")
-	}
-	return validate()
-}
-
 // Run on the single copy worker. No network or disk reads under c.mu.
 // The durable transition to deleting is the final cancellation boundary.
 func (c *Console) cleanupOne(parent context.Context) (bool, error) {
@@ -196,8 +174,11 @@ func (c *Console) cleanupOne(parent context.Context) (bool, error) {
 	defer cancel()
 	ctx = backup.WithBandwidth(ctx, settings.CopyKiB)
 	if err == nil && w.manifest != "" {
-		err = w.target.FinishRemoval(ctx, w.origin, w.manifest, func() error {
-			return c.recheckRemoval(ctx, &w)
+		err = w.target.FinishRemoval(ctx, c.store.Config, w.job, w.origin, w.manifest, func() (backup.CopyPoint, backup.CopyPoint, error) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			err := c.validateCleanup(&w)
+			return w.candidate, w.keeper, err
 		})
 	} else if err == nil {
 		err = w.target.RemoveVerified(ctx, c.store.Config, w.job, w.candidate, w.keeper, func(manifest string) error {
