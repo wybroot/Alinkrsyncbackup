@@ -211,7 +211,16 @@ func (c *Console) runDiagnostics(ctx context.Context, connections bool) {
 		}
 		checks = append(checks, r)
 		c.mu.Lock()
-		d.targets[id] = targetReading{t.Fingerprint(), at, ok}
+		fingerprint := t.Fingerprint()
+		if current, exists := c.targets[id]; exists && current.Fingerprint() == fingerprint {
+			d.targets[id] = targetReading{fingerprint, at, ok}
+			// An identity read can invalidate a cached write probe, but a
+			// later successful read must not restore that approval.
+			if !ok {
+				delete(c.probes, id)
+				delete(c.probeTimes, id)
+			}
+		}
 		d.progress.Done++
 		c.mu.Unlock()
 	}

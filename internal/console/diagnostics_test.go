@@ -12,13 +12,13 @@ import (
 )
 
 func TestDiagnosticWorker(t *testing.T) {
-	f, a, _, target := replicaSetup(t)
+	f, a, job, target := replicaSetup(t)
 	c := f.c
 	op := f.login(t, "ops", "operator", "db")
 	op.call(t, "POST", "diagnostics/connections", "{}", 403)
 	f.login(t, "restore", "restorer", "web").call(t, "GET", "dashboard?diagnostics=1", "", 403)
 	a.call(t, "POST", "diagnostics/other", "{}", 403)
-	c.probes = nil
+	delete(c.probes, "vault")
 	read := func(who *client) diagnosticReport {
 		t.Helper()
 		var result struct{ Diagnostics diagnosticReport }
@@ -81,6 +81,10 @@ func TestDiagnosticWorker(t *testing.T) {
 			t.Fatal(r)
 		}
 	}
+	a.post(t, "targets/vault/probe", "{}")
+	if !c.selectable("vault") {
+		t.Fatal("manual probe did not enable target")
+	}
 	must(t, os.Rename(f.src, f.src+".offline"))
 	must(t, os.Rename(target.Root, target.Root+".offline"))
 	a.call(t, "POST", "diagnostics/connections", "{}", 200)
@@ -88,6 +92,23 @@ func TestDiagnosticWorker(t *testing.T) {
 	check(v, "文件主机", "failed")
 	check(v, "vault", "failed")
 	check(v, "控制库", "ok")
+	if c.selectable("vault") {
+		t.Error("stale probe survived a failed identity check")
+	}
+	var view struct{ Targets []record }
+	must(t, json.Unmarshal([]byte(a.call(t, "GET", "dashboard", "", 200)), &view))
+	if len(view.Targets) != 1 || view.Targets[0]["selectable"] != "false" || !strings.Contains(view.Targets[0]["status"], "重新测试") {
+		t.Fatal("target list retained stale approval", view.Targets)
+	}
+	a.call(t, "POST", "jobs/"+job+"/replicas", `{"Target":"vault"}`, 403)
+	must(t, os.Rename(target.Root+".offline", target.Root))
+	a.call(t, "POST", "diagnostics/connections", "{}", 200)
+	check(wait(), "vault", "ok")
+	if c.selectable("vault") {
+		t.Fatal("read-only recovery revived stale approval")
+	}
+	a.post(t, "targets/vault/probe", "{}")
+	a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
 }
 
 func TestDiagnosticHeartbeatAndReadOnlyCatalog(t *testing.T) {

@@ -356,6 +356,9 @@ func (c *Console) copyView(s session, out map[string]any, q url.Values) error {
 			}
 			if c.probeTimes[id] > 0 {
 				row["status"] = "上次探测失败"
+			} else if last := c.diagnostics.targets[id]; !last.ok && last.fingerprint == t.Fingerprint() {
+				row["status"] = "巡检未确认池标识，请重新测试"
+				row["checked"] = stamp(last.checked)
 			}
 			if c.probing[id] {
 				row["status"] = "正在探测"
