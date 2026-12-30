@@ -2100,6 +2100,14 @@ test("log reconnect marks the stale content and revocation removes it",async()=>
  assert.match(run('$("#dialogError").textContent'),/权限/);
 });
 
+test("refresh keeps an unconfirmed retry submission visible",async()=>{
+ const {run}=consoleUI();
+ await run(`setTimeout=()=>0;dialog.open=true;runWatch={id:"run-1",session:data.me.CSRF,submitting:true};
+  $("#dialogError").textContent="未确认提交，请核对运行记录。";
+  api=async()=>{throw Error("offline")};refresh()`);
+ assert.equal(run('$("#dialogError").textContent'),"未确认提交，请核对运行记录。");
+});
+
 test("run timeline lists recorded stages and the available version after failure",()=>{
  const {run}=consoleUI();
  run(`globalThis.report={run:{id:"abc",state:"failed",actor:"ops",created:"10",started:"20",ended:"36",phase:"访问被拒绝"},attempts:[],
