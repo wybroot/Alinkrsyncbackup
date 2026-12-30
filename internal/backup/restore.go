@@ -279,14 +279,20 @@ func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection,
 	if len(written) == ancestors {
 		return result, errors.New("没有可恢复的条目")
 	}
+	var attributeWarnings []string
 	for i := len(written) - 1; i >= 0; i-- {
 		if err = ctx.Err(); err != nil {
 			return result, err
 		}
 		e := written[i]
 		if metaErr := metadata(filepath.Join(stage, string(e.Path)), e, owners); metaErr != nil {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("%q %s", e.Path, metaErr))
+			attributeWarnings = append(attributeWarnings, fmt.Sprintf("%q %s", e.Path, metaErr))
 		}
+	}
+	// Bounded reports should show differences on restored files before
+	// skipped links. Keep all warnings for the total and the CLI.
+	if len(attributeWarnings) > 0 {
+		result.Warnings = append(attributeWarnings, result.Warnings...)
 	}
 	if err = ctx.Err(); err != nil {
 		return result, err

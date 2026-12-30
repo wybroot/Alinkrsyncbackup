@@ -28,6 +28,11 @@ func TestArchiveFilesSelectionAndReport(t *testing.T) {
 	attrs := filepath.Join(f.src, "属性")
 	must(t, os.Mkdir(attrs, 0750))
 	must(t, os.WriteFile(filepath.Join(attrs, "样本"), []byte("sample"), 0600))
+	// Link warnings are discovered first. They must not crowd the only
+	// attribute difference out of the 100 displayed notes.
+	for i := range 101 {
+		must(t, os.Symlink("../outside", filepath.Join(attrs, fmt.Sprintf("链接-%03d", i))))
+	}
 	must(t, os.Chmod(attrs, 0750|os.ModeSticky))
 	stamp := time.Unix(1701234567, 123456777)
 	must(t, os.Chtimes(attrs, stamp, stamp))
@@ -136,8 +141,12 @@ func TestArchiveFilesSelectionAndReport(t *testing.T) {
 	report = run(id)
 	var details archiveReportData
 	must(t, json.Unmarshal([]byte(report), &details))
-	if details.Run["state"] != "partial" || details.Result == nil || len(details.Result.Notes) != 1 {
+	if details.Run["state"] != "partial" || details.Run["warnings"] != "102" ||
+		details.Result == nil || len(details.Result.Notes) != 100 {
 		t.Fatal("missing directory attribute warning", details.Run["state"])
+	}
+	if !strings.Contains(details.Result.Notes[1], "链接-000") || !strings.Contains(details.Result.Notes[99], "链接-098") {
+		t.Error("unexpected order of skipped links")
 	}
 	info, err := os.Stat(filepath.Join(root, "archive-"+id, "属性"))
 	must(t, err)
