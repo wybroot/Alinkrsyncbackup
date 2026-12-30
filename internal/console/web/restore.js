@@ -72,6 +72,9 @@ function restoreSelection(chosen,whole){
 function selectionSummary(paths){
  return paths?'<ol class="selected-paths">'+paths.map(p=>"<li>"+esc(p)+"</li>").join("")+"</ol>":"<strong>整个版本</strong>";
 }
+function sameRestoreDestination(a,b){
+ return a&&b&&["id","type","original","replace","owners"].every(key=>a[key]===b[key]);
+}
 
 function restoreEditor(id,initial=null){
  const version=initial?.version||data.versions.find(v=>v.id===id);
@@ -180,21 +183,23 @@ function restoreEditor(id,initial=null){
    const result=await api("restores/explore","POST",{Version:v.id,...next});
    if(!form.isConnected||!dialog.open)return;
    if(!result.Items.some(x=>x.Path===item.Path&&x.Kind===item.Kind))throw Error("基准版本中未找到原路径，请刷新版本列表");
-   restoreEditor(v.id,{version:{job:version.job,name:version.name,id:v.id,dataTime:v.time,bytes:v.bytes},next,result,target:form.elements.Target?.value});
+   const previousTarget=choices.find(t=>t.id===form.elements.Target?.value);
+   restoreEditor(v.id,{version:{job:version.job,name:version.name,id:v.id,dataTime:v.time,bytes:v.bytes},next,result,previousTarget});
   },"正在核对基准版本与路径…");
   if(d.download!==undefined)run(async()=>{
-   const Path=items[Number(d.download)].Path;
+   const Path=items[Number(d.download)].Path,session=data.me.CSRF;
    const b=await api("restores/download","POST",{Version:id,Path});
+   if(!data||data.me.CSRF!==session)return;
    const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=Path.split("/").pop();a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
   },"正在校验并下载文件…");
  };
  if(initial)load(initial.next,initial.result);else browse("");
  if(!choices.length){form.onsubmit=e=>e.preventDefault();return}
  const target=form.elements.Target,policy=form.elements.Policy;
- if(initial?.target!==undefined){
-  if(choices.some(t=>t.id===initial.target))target.value=initial.target;
+ if(initial){
+  if(choices.some(t=>sameRestoreDestination(t,initial.previousTarget)))target.value=initial.previousTarget.id;
   else{
-   const missing=new Option("原目标不可用，请重新选择","");
+   const missing=new Option("原目标已变化或不可用，请重新选择","");
    missing.disabled=true;
    target.add(missing,0);
    target.value="";
@@ -206,7 +211,7 @@ function restoreEditor(id,initial=null){
  function checkDestination(dest){
   // The dashboard can refresh while this dialog keeps its original options.
   const current=data?.destinations?.find(t=>t.id===dest.id);
-  if(!current||["type","original","replace","owners"].some(key=>current[key]!==dest[key]))
+  if(!sameRestoreDestination(current,dest))
    throw Error("恢复目标已变化，请重新打开浏览与恢复");
  }
  form.onsubmit=e=>{
@@ -236,14 +241,19 @@ function confirmDelivery(id,name,confirmName,rollback,body){
   <button class="primary">${rollback?"确认回退":"开始恢复"}</button></form>`);
  $("#applyRestore").onsubmit=async e=>{
   e.preventDefault();
-  const form=e.target;form.querySelector("button").disabled=true;
+  const form=e.target,session=data.me.CSRF;
+  const current=()=>data&&data.me.CSRF===session;
+  form.querySelector("button").disabled=true;
   try{
    const payload={ID:id,Confirm:form.elements.Confirm?.value||""};
    if(confirmName&&payload.Confirm!==name)throw Error("请输入完整目标名称");
    dialog.close();toast("请在恢复记录中查看进度");
    const result=await api("restores/"+(rollback?"rollback":"apply"),"POST",payload);
-   toast(labels[result.report.State]);
-  }catch(err){if(dialog.open)$("#dialogError").textContent=err.message;else toast(err.message)}
-  finally{form.querySelector("button").disabled=false;await refresh()}
+   if(current())toast(name+" · "+labels[result.report.State]);
+  }catch(err){
+   if(!current())return;
+   if(dialog.open&&form.isConnected)$("#dialogError").textContent=err.message;
+   else toast(name+" · "+err.message);
+  }finally{form.querySelector("button").disabled=false;if(current())await refresh()}
  };
 }

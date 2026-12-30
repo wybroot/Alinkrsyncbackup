@@ -384,7 +384,7 @@ test("restore selection requires explicit scope and preserves paths across pages
  assert.throws(()=>run("restoreSelection(new Set(Array.from({length:101},(_,i)=>String(i))),false)"),/100/);
  assert.match(run('selectionSummary(["<img>"])'),/&lt;img&gt;/);
 });
-async function openDeletedPath(removeDestination){
+async function openDeletedPath({removeDestination,changed}={}){
  const {run}=consoleUI();
  run(`data.versions=[{job:"first",id:"now",name:"job"}];
  data.destinations=[{id:"alpha"},{id:"beta",replace:"true"}];
@@ -408,19 +408,20 @@ async function openDeletedPath(removeDestination){
  await run('target.value="beta";target.onchange();policy.value="replace";$("#fileBase").value="old";$("#fileBase").onchange()');
  if(removeDestination)run("data.destinations.pop()");
  run('form.onclick({target:{closest:()=>({dataset:{previous:"0"}})}})');
+ if(changed)run(`data.destinations[1]={...data.destinations[1],...${JSON.stringify(changed)}}`);
  await new Promise(setImmediate);
  run('$("#fileResults").onchange({target:{dataset:{pick:"0"},checked:true}})');
  return run;
 }
 test("opening a deleted path previews the base version in the chosen primary restore destination",async()=>{
- const run=await openDeletedPath(false);
+ const run=await openDeletedPath();
  assert.equal(run("target.value"),"beta");
  assert.equal(run("policy.value"),"skip");
  run('form.onsubmit({preventDefault(){}})');
  assert.deepEqual(JSON.parse(run("JSON.stringify(calls.at(-1))")),{path:"restores/preview",body:{Version:"old",Target:"beta",Policy:"skip",Paths:["docs/old"]}});
 });
 test("opening a deleted path requires a new choice if the restore destination disappears",async()=>{
- const run=await openDeletedPath(true);
+ const run=await openDeletedPath({removeDestination:true});
  assert.equal(run("target.value"),"");
  assert.equal(run("target.placeholder.disabled"),true);
  run("form.onsubmit({preventDefault(){}})");
@@ -430,6 +431,55 @@ test("opening a deleted path requires a new choice if the restore destination di
  run('target.value="alpha";target.onchange();form.onsubmit({preventDefault(){}})');
  assert.equal(run("calls.at(-1).body.Target"),"alpha");
 });
+test("switching to a deleted path rechecks same-name destinations while the base loads",async()=>{
+ for(const changed of [{type:"原服务器"},{original:"files"},{replace:"false"},{owners:"true"}]){
+  const run=await openDeletedPath({changed});
+  assert.equal(run("target.value"),"");
+  run("form.onsubmit({preventDefault(){}})");
+  await new Promise(setImmediate);
+  assert.match(run('$("#dialogError").textContent'),/请重新选择恢复目标/);
+  assert.equal(run('calls.some(r=>r.path==="restores/preview")'),false);
+  run('target.value="beta";target.onchange();form.onsubmit({preventDefault(){}})');
+  assert.equal(run("calls.at(-1).body.Target"),"beta");
+ }
+});
+test("primary downloads do not save a delayed response in a new session",async()=>{
+ for(const change of ["","data=null",'data.me.CSRF="new"']){
+  const run=await openDeletedPath();
+  run(`let saved="";
+   data.me.CSRF="old";
+   document.createElement=()=>({click(){saved=this.download}});
+   globalThis.URL={createObjectURL:()=>"blob:local"};
+   globalThis.setTimeout=()=>{};
+   form.onclick({target:{closest:()=>({dataset:{download:"0"}})}})`);
+  run(change);
+  await new Promise(setImmediate);
+  assert.equal(run("calls.at(-1).path"),"restores/download");
+  assert.equal(run("saved"),change?"":"old");
+ }
+});
+test("late apply and rollback failures leave the new dialog intact",async()=>{
+ for(const rollback of [true,false])for(const switched of [true,false]){
+  const {run}=consoleUI();
+  const pending=run(`const notices=[];
+   let refreshes=0;
+   toast=m=>notices.push(m);refresh=async()=>refreshes++;
+   dialog.showModal=()=>dialog.open=true;dialog.close=()=>dialog.open=false;
+   data.me.CSRF="current";
+   api=async()=>{throw Error("旧操作失败")};
+   confirmDelivery("id","beta",true,${rollback},"");
+   const form=$("#applyRestore");
+   form.isConnected=true;form.querySelector=()=>({});form.elements.Confirm={value:"beta"};
+   form.onsubmit({target:form,preventDefault(){}})`);
+  run('form.isConnected=false;show("浏览与恢复","新版本");$("#dialogError").textContent="新版本提示"');
+  if(switched)run('data.me.CSRF="other"');
+  await pending;
+  assert.equal(run('$("#dialogError").textContent'),"新版本提示");
+  assert.equal(run("refreshes"),switched?0:1);
+  assert.equal(run("notices.length"),switched?1:2);
+  if(!switched)assert.equal(run("notices.at(-1)"),"beta · 旧操作失败");
+ }
+});
 test("primary preview drops responses after the selected files, scope, destination or policy change",async()=>{
  for(const change of [
   '$("#fileResults").onchange({target:{dataset:{pick:"0"},checked:false}})',
@@ -437,7 +487,7 @@ test("primary preview drops responses after the selected files, scope, destinati
   'target.value="alpha";target.onchange()',
   'policy.value="replace"'
  ]){
-  const run=await openDeletedPath(false);
+  const run=await openDeletedPath();
   run('form.onsubmit({preventDefault(){}})');
   run(change);
   await new Promise(setImmediate);
@@ -447,7 +497,7 @@ test("primary preview drops responses after the selected files, scope, destinati
  }
 });
 test("primary preview rechecks the destination after dashboard refreshes",async()=>{
- const run=await openDeletedPath(false);
+ const run=await openDeletedPath();
  run('form.onsubmit({preventDefault(){}});const original=data.destinations;data.destinations=[original[0],{...original[1],owners:"true"}]');
  await new Promise(setImmediate);
  assert.doesNotMatch(run('$("#detail").innerHTML'),/id="applyRestore"/);
@@ -466,7 +516,7 @@ test("primary preview rechecks the destination after dashboard refreshes",async(
 });
 test("whole-version preview confirms only in the editor that requested it",async()=>{
  for(const replaced of [false,true]){
-  const run=await openDeletedPath(false);
+  const run=await openDeletedPath();
   run('$("#fileScope").value="all";$("#fileScope").onchange();form.onsubmit({preventDefault(){}})');
   if(replaced)run('form.isConnected=false;show("浏览与恢复","新版本")');
   await new Promise(setImmediate);
