@@ -131,7 +131,9 @@ func (c *Console) maintenance(ctx context.Context, at time.Time) error {
 // publication clears a failed-backup alarm.
 func (c *Console) monitorSources(at time.Time) error {
 	c.mu.Lock()
-	rows, err := c.db.Query("SELECT p.id,h.id,h.fingerprint,(SELECT max(exported) FROM batches WHERE job=p.id) FROM plans p JOIN hosts h ON h.id=p.host WHERE NOT EXISTS(SELECT 1 FROM plan_archives WHERE job=p.id)")
+	rows, err := c.db.Query(`SELECT p.id,h.id,h.fingerprint,
+ (SELECT max(exported) FROM batches WHERE job=p.id),EXISTS(SELECT 1 FROM batches WHERE job=p.id)
+ FROM plans p JOIN hosts h ON h.id=p.host WHERE NOT EXISTS(SELECT 1 FROM plan_archives WHERE job=p.id)`)
 	c.mu.Unlock()
 	if err != nil {
 		return err
@@ -141,9 +143,14 @@ func (c *Console) monitorSources(at time.Time) error {
 		src, err := c.source(r[1], r[2])
 		if err != nil {
 			msg = "来源不可用，已冻结清理"
-		} else if (src.Export || src.Database != nil || src.Windows != "" || src.VM != "") && r[3] != "" {
+		} else if (src.Export || src.Database != nil || src.Windows != "" || src.VM != "") && r[4] == "1" {
 			exported, err := backup.ParseTimestamp(r[3])
-			if err != nil || at.Sub(exported) > 26*time.Hour {
+			switch {
+			case err != nil:
+				msg = "导出批次时间格式无效，已冻结清理"
+			case exported.After(at):
+				msg = "导出批次时间晚于当前时间，请核对时钟，已冻结清理"
+			case at.Sub(exported) > 26*time.Hour:
 				msg = "导出批次超过 26 小时，已冻结清理"
 			}
 		}

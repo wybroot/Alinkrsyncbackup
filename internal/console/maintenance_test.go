@@ -509,6 +509,55 @@ func TestRecoveryDeletedSuspect(t *testing.T) {
 	check(true)
 }
 
+func TestSourceAlarmForPausedExport(t *testing.T) {
+	f := setup(t)
+	c := f.c
+	src := backup.Source{Local: f.src, Export: true}
+	c.sources["web"] = src
+	a := f.login(t, "boss", "admin", "")
+	job := a.job(t)
+	must(t, c.db.Exec("UPDATE plans SET due=0 WHERE id=?", job))
+	at := time.Now().UTC().Add(-time.Minute)
+	check := func(now time.Time, want string) {
+		t.Helper()
+		must(t, c.monitorSources(now))
+		rows, err := c.db.Query("SELECT message FROM alarms WHERE job=? AND kind='source'", job)
+		must(t, err)
+		if want == "" && len(rows) == 0 {
+			return
+		}
+		if want == "" || len(rows) != 1 || !strings.Contains(rows[0][0], want) {
+			t.Errorf("source alarms %v, want %q", rows, want)
+		}
+	}
+	check(at, "") // No published batch yet.
+	data, err := os.ReadFile(filepath.Join(f.src, "报告"))
+	must(t, err)
+	ready, err := json.Marshal(map[string]any{"ID": "sample", "Database": "test", "Tool": "fixture", "Exported": at,
+		"Files": []any{map[string]any{"Name": "报告", "Bytes": len(data), "SHA256": fmt.Sprintf("%x", sha256.Sum256(data))}}})
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(f.src, "ready.json"), ready, 0600))
+	v, err := c.store.Backup(t.Context(), job, src)
+	must(t, err)
+	check(at.Add(26*time.Hour+time.Nanosecond), "超过 26 小时")
+	check(at.Add(-time.Nanosecond), "晚于当前时间")
+	check(at, "")
+	must(t, c.db.Exec("UPDATE protection SET expires=? WHERE id=?", stamp(backup.CleanupDeadline(at)), v.ID))
+	check(at.Add(-time.Minute), "晚于当前时间")
+	rows, err := c.db.Query("SELECT expires FROM protection WHERE id=?", v.ID)
+	must(t, err)
+	if len(rows) != 1 || rows[0][0] != "0" {
+		t.Fatalf("cleanup deadline not reset: %v", rows)
+	}
+	check(at.Add(26*time.Hour), "")
+	for _, invalid := range []string{"2026-01-01T00:00:00+00:60", ""} {
+		must(t, c.db.Exec("UPDATE batches SET exported=? WHERE version=?", invalid, v.ID))
+		check(at, "时间格式无效")
+	}
+	must(t, c.db.Exec("UPDATE batches SET exported=? WHERE version=?", v.Export.Exported, v.ID))
+	check(at, "")
+}
+
 func TestRetentionZoneAfterScheduleEdit(t *testing.T) {
 	f := setup(t)
 	admin := f.login(t, "boss", "admin", "")
