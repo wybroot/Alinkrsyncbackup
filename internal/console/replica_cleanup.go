@@ -9,6 +9,20 @@ import (
 	"time"
 )
 
+// Manual locks, holds and automatic baseline locks can all start and end
+// between worker checks. Invalidate waiting applications in the same write.
+// A committed removal (deleting) must still follow its original journal.
+const stopCleanupOnLock = `CREATE TRIGGER IF NOT EXISTS stop_cleanup_on_lock
+ AFTER UPDATE OF locked ON protection WHEN NEW.locked=1
+ BEGIN
+ INSERT INTO activity(at,actor,action,target)
+ SELECT unixepoch(),'@replica','清理已停止 '||r.target||' · 主版本已锁定',NEW.id
+ FROM copies c JOIN replicas r ON r.id=c.replica JOIN replica_cleanup x ON x.copy=c.id
+ WHERE c.origin=NEW.id AND x.state='waiting';
+ UPDATE replica_cleanup SET state='blocked',detail='主版本已锁定，解锁后请重新申请'
+ WHERE state='waiting' AND copy IN (SELECT id FROM copies WHERE origin=NEW.id);
+ END`
+
 func (c *Console) cleanupAction(s session, id, op string, in action) error {
 	if s.Role != "admin" {
 		return problem("仅管理员可申请或撤销清理")

@@ -74,13 +74,26 @@ func TestReplicaCleanup(t *testing.T) {
 			t.Fatal("cleanup did not run")
 		}
 	}
-	a.post(t, "versions/"+old+"/lock", "{}")
-	due()
-	if preview(action{}).Versions[1].Cleanup != "blocked" {
-		t.Fatal("lock ignored")
+	// A lock can be acquired and released entirely between worker ticks.
+	// The original application must not revive after an explicit unlock.
+	op.post(t, "versions/"+old+"/lock", "{}")
+	if d := preview(action{}).Versions[1]; d.Cleanup != "blocked" || !strings.Contains(d.Detail, "锁定") {
+		t.Errorf("waiting application survived lock: %s %s", d.Cleanup, d.Detail)
 	}
 	guardAction(t, a, old, "unlock", 0, 200)
+	must(t, f.c.db.Exec("UPDATE replica_cleanup SET due=unixepoch()-1"))
+	if more, err := f.c.cleanupOne(t.Context()); more || err != nil {
+		t.Fatalf("old application ran after unlock: ran=%t err=%v", more, err)
+	}
+	for _, id := range []string{old, newest} {
+		_, err := os.Stat(filepath.Join(target.Root, id+".commit"))
+		must(t, err)
+	}
+	earliest = time.Now().Add(24 * time.Hour)
 	request()
+	if d := preview(action{}).Versions[1]; d.Cleanup != "waiting" || time.Unix(d.Due, 0).Before(earliest) {
+		t.Fatal("new application did not restart the waiting period", d)
+	}
 	// Both ledger records agree, but an invalid timestamp after approval
 	// must still block deletion and require a new application.
 	updateTime := func(value string) {
@@ -443,5 +456,59 @@ func TestReplicaCleanupProtectionDrift(t *testing.T) {
 	must(t, request(v.Token))
 	if d := preview().Versions[1]; d.Cleanup != "waiting" || time.Unix(d.Due, 0).Before(earliest) {
 		t.Fatal(d)
+	}
+}
+
+// Old control databases can contain locks acquired before pending replica
+// cleanup was withdrawn automatically. Don't disturb any committed intent.
+func TestReplicaCleanupLockUpgrade(t *testing.T) {
+	f := setup(t)
+	a := f.login(t, "boss", "admin", "")
+	job := a.job(t)
+	id := a.post(t, "jobs/"+job+"/runs", "{}")
+	_, err := f.c.runOne(t.Context())
+	must(t, err)
+	db := f.c.db
+	for _, name := range []string{"one", "two", "committed", "other"} {
+		origin, state, manifest, copyState := id, "waiting", "", "succeeded"
+		if name == "other" {
+			origin = "independent"
+		}
+		if name == "committed" {
+			state, manifest, copyState = "deleting", "journal", "retiring"
+		}
+		must(t, db.Exec("INSERT INTO replicas(id,job,target,pool,config) VALUES(?,?,?,?,'config')", name, job, name, name))
+		must(t, db.Exec("INSERT INTO copies(replica,origin,data_time,digest,bytes,state) VALUES(?,?,'2026-01-02T00:00:00Z','sample',1,?)", name, origin, copyState))
+		must(t, db.Exec("INSERT INTO replica_cleanup(copy,ticket,state,due,manifest) SELECT id,replica,?,12345,? FROM copies WHERE replica=?", state, manifest, name))
+	}
+	// A failed audit must not leave a partial lock or a lost application.
+	must(t, db.Exec(`CREATE TRIGGER fail_lock_audit BEFORE INSERT ON activity WHEN NEW.actor='@replica'
+ BEGIN SELECT RAISE(ABORT,'audit unavailable'); END`))
+	if err := db.Exec("UPDATE protection SET locked=1 WHERE id=?", id); err == nil {
+		t.Fatal("lock succeeded without audit")
+	}
+	must(t, db.Exec("DROP TRIGGER fail_lock_audit"))
+	rows, err := db.Query("SELECT locked,(SELECT count(*) FROM replica_cleanup WHERE state='waiting') FROM protection WHERE id=?", id)
+	must(t, err)
+	if len(rows) != 1 || rows[0][0] != "0" || rows[0][1] != "3" {
+		t.Fatal("incomplete rollback", rows)
+	}
+	must(t, db.Exec("DROP TRIGGER stop_cleanup_on_lock"))
+	must(t, db.Exec("UPDATE protection SET locked=1 WHERE id=?", id))
+	for range 2 {
+		store := f.c.store
+		f.c.Close()
+		f.c, err = Open(t.Context(), f.state, f.path, store)
+		must(t, err)
+		rows, err = f.c.db.Query("SELECT ticket,state,manifest,due FROM replica_cleanup ORDER BY ticket")
+		must(t, err)
+		if len(rows) != 4 || rows[0][1] != "deleting" || rows[0][2] != "journal" || rows[0][3] != "12345" || rows[1][1] != "blocked" || rows[2][1] != "waiting" || rows[3][1] != "blocked" {
+			t.Fatal("wrong applications blocked", rows)
+		}
+		rows, err = f.c.db.Query("SELECT action FROM activity WHERE actor='@replica' AND target=? AND action LIKE '清理已停止%' ORDER BY action", id)
+		must(t, err)
+		if len(rows) != 2 || !strings.Contains(rows[0][0], "one") || !strings.Contains(rows[1][0], "two") {
+			t.Fatal("missing or duplicated stop audit", rows)
+		}
 	}
 }

@@ -185,6 +185,7 @@ func openDB(state string) (*catalog.DB, error) {
 			"CREATE TABLE IF NOT EXISTS volume_history(hour INTEGER PRIMARY KEY,at INTEGER NOT NULL,pool_total TEXT,pool_free TEXT,control_total TEXT,control_free TEXT)",
 			"CREATE TABLE IF NOT EXISTS control_publications(name TEXT PRIMARY KEY,digest TEXT NOT NULL CHECK(length(digest)=64)) WITHOUT ROWID",
 			"CREATE TABLE IF NOT EXISTS activity(seq INTEGER PRIMARY KEY,at INTEGER,actor TEXT,action TEXT,target TEXT)",
+			stopCleanupOnLock,
 			"CREATE INDEX IF NOT EXISTS control_activity ON activity(action,seq DESC,target) WHERE actor='@worker'",
 			"CREATE TABLE IF NOT EXISTS runtime_settings(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,actor TEXT NOT NULL,body TEXT NOT NULL,origin INTEGER NOT NULL)",
 		} {
@@ -372,6 +373,11 @@ func Open(ctx context.Context, state, path string, store *backup.Store) (*Consol
 			return err
 		}
 		// Outstanding references may predate installation of the triggers.
+		// Reapply existing locks only when there is still work to stop.
+		if err := db.Exec(`UPDATE protection SET locked=1,expires=0 WHERE locked=1 AND id IN (
+ SELECT c.origin FROM replica_cleanup x JOIN copies c ON c.id=x.copy WHERE x.state='waiting')`); err != nil {
+			return err
+		}
 		if err := db.Exec(`UPDATE protection SET expires=0 WHERE expires<>0 AND EXISTS (
  SELECT 1 FROM copies c WHERE c.origin=protection.id AND c.state NOT IN ('succeeded','abandoned','expired'))`); err != nil {
 			return err
