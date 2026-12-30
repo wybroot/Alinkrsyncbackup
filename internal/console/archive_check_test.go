@@ -192,12 +192,20 @@ func TestArchiveCheckLargeRetry(t *testing.T) {
 		must(t, os.WriteFile(filepath.Join(folder, fmt.Sprintf("%03d", i)), data, 0600))
 	}
 	origin := a.post(t, "jobs/"+job+"/runs", "{}")
-	_, err := c.runOne(t.Context())
+	started, err := c.runOne(t.Context())
 	must(t, err)
+	// Dispatch can succeed even when the backup itself fails. Preserve the
+	// publication and copy states if this fixture never reaches readback.
+	rows, err := c.db.Query(`SELECT q.state,q.phase,c.state FROM queue q
+ LEFT JOIN copies c ON c.origin=q.id WHERE q.id=?`, origin)
+	must(t, err)
+	if !started || len(rows) != 1 || rows[0][0] != "succeeded" || rows[0][2] == "" {
+		t.Fatalf("readback setup: started=%t, backup state/phase and copy state=%v", started, rows)
+	}
 	ok, err := c.copyOne(t.Context())
 	must(t, err)
 	if !ok {
-		t.Fatal("missing copy")
+		t.Fatalf("copy not dispatched from state %q", rows[0][2])
 	}
 	base := "archive-points/1/check-"
 	body := `{"Target":"safe","Paths":["large","large/100"],"Recursive":true}`
