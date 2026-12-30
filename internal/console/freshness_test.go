@@ -136,6 +136,42 @@ func TestFreshnessDataTimeAndPolicy(t *testing.T) {
 	check("已无有效")
 }
 
+func TestFuturePrimaryCannotClearFreshness(t *testing.T) {
+	f := setup(t)
+	a := f.login(t, "boss", "admin", "")
+	job := a.job(t)
+	db := f.c.db
+	at := now()
+	must(t, db.Exec("UPDATE plans SET due=?", stamp(at+600)))
+	must(t, db.Exec("INSERT INTO jobs VALUES(?,?)", job, f.src))
+	must(t, db.Exec("INSERT INTO runs(id,job,started,state) VALUES('future',?,?,'succeeded')", job, time.Now().Format(time.RFC3339)))
+	must(t, db.Exec("INSERT INTO snapshots VALUES('future','test',1,2,'ready')"))
+	zone := time.FixedZone("west", -4*3600)
+	data := time.Unix(at+60, 999999999).In(zone).Format(time.RFC3339Nano)
+	must(t, db.Exec("INSERT INTO protection(id,data_time) VALUES('future',?)", data))
+	must(t, backup.Alarm(db, job, "freshness", "过期"))
+	must(t, f.c.schedule(at))
+	var dashboard struct{ Jobs []record }
+	must(t, json.Unmarshal([]byte(a.call(t, "GET", "dashboard", "", 200)), &dashboard))
+	status := dashboard.Jobs[0]
+	if !strings.Contains(status["stale"], "未来") || status["dataDeadline"] != "" {
+		t.Error("future timestamp produced a normal freshness deadline")
+	}
+	alarms, err := db.Query("SELECT message FROM alarms WHERE kind='freshness'")
+	must(t, err)
+	if len(alarms) != 1 || !strings.Contains(alarms[0][0], "未来") {
+		t.Error("future timestamp cleared the freshness warning")
+	}
+	// Scheduling uses whole seconds. A fractional timestamp in the current
+	// second should no longer trigger a clock warning.
+	must(t, f.c.schedule(at+60))
+	alarms, err = db.Query("SELECT message FROM alarms WHERE kind='freshness'")
+	must(t, err)
+	if len(alarms) != 0 {
+		t.Error("clock warning did not clear when time caught up")
+	}
+}
+
 func TestFreshnessWeeklyAndUpgrade(t *testing.T) {
 	f := setup(t)
 	job := f.login(t, "boss", "admin", "").job(t)

@@ -142,6 +142,11 @@ func freshnessStatus(r record, at int64) (stale, missed string, err error) {
 		if e != nil {
 			return "主池恢复点数据时间无效", missed, nil
 		}
+		// Schedule ticks only carry whole seconds. A later second cannot
+		// establish freshness, even if the previous point was already stale.
+		if data.Unix() > at {
+			return "主池恢复点的数据时间在未来，请核对时钟和源数据时间", missed, nil
+		}
 		deadline, e = dataDeadline(data, r["maxHours"], r["cron"], r["zone"], grace)
 		if e != nil {
 			return "", "", e
