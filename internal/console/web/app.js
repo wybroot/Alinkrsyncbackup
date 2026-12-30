@@ -535,43 +535,58 @@ async function logs(id){
  const rows=await api("runs/"+id+"/events");
  if(id===logID&&dialog.open)$("#detail").innerHTML=table(id,["时间","运行事件"],rows.map(r=>[when(r.at),esc(r.message)]));
 }
+let primaryRetentionRequest=0;
 async function retention(id){
  const path="jobs/"+id+"/retention";
- const initial=await api(path,"POST",{});
- const admin=data.me.Role==="admin";
+ const seq=++primaryRetentionRequest,from=page,filter=focusList,{CSRF,Role}=data.me;
+ const current=()=>seq===primaryRetentionRequest&&page===from&&focusList===filter&&
+  data?.me.CSRF===CSRF&&data?.me.Role===Role;
+ let initial;
+ try{initial=await api(path,"POST",{})}
+ catch(err){if(current()&&!dialog.open)throw err;return}
+ if(!current()||dialog.open)return;
+ const job=data.jobs.find(j=>j.id===id);
+ if(!job||job.archived==="1")throw Error("任务已变化，请刷新后重试");
+ const admin=Role==="admin";
  const fields=retainFields;
  const inputs=Object.entries(fields).map(([key,title])=>`<label>${title}<input type="number" name="${key}" min="0" max="9999" required value="${initial.Policy[key]}"></label>`).join("");
- show("版本保留 · "+data.jobs.find(j=>j.id===id).name,`<form id="policy">
+ show("版本保留 · "+job.name,`<form id="policy">
  <p class="hint">按 ${esc(initial.Policy.Zone)} 取各规则的并集。候选版本至少保留 24 小时，可在版本页撤回并锁定。清理检查发现主池离线时，涉及该池的任务在恢复后重新计算 24 小时撤回期。恢复预览有效期间暂停清理。下载或恢复预览开始后，原清理时间撤销，重新成为候选时再等至少 24 小时。</p>
  <div class="rules">${inputs}</div><label>自动清理<select name="mode"><option value="off">停用</option><option value="on" ${initial.Policy.Enabled?"selected":""}>启用</option></select></label>
  <button>预览变更</button></form><div id="preview"></div>`);
  const form=$("#policy");
  const preview=$("#preview");
+ const active=()=>current()&&dialog.open&&form.isConnected;
  const display=view=>{
   const count=view.Versions.filter(d=>d.Candidate).length;
   preview.innerHTML=`<p class="hint">${count} 个候选，逻辑大小 ${size(view.LogicalBytes)}。硬链接共享空间，实际释放量未知。</p>`+
    table("按数据时间排列",["版本","保留或清理原因"],view.Versions.map(d=>[when(d.Time)+"<small>"+esc(d.ID)+"</small>",esc(d.Reason)]))+
    (admin?`<button class="primary" id="apply">${view.Policy.Enabled?"保存并启用清理":"保存并停用清理"}</button>`:"");
   if(admin)$("#apply").onclick=async e=>{
+   if(!active()||form.inert)return;
+   form.inert=true;
    e.target.disabled=true;
    try{
     await api(path,"POST",{Policy:view.Policy,Token:view.Token});
-    dialog.close();await refresh();toast("已保存保留策略");
-   }catch(err){$("#dialogError").textContent=err.message}
+    if(active()){dialog.close();await refresh();toast("已保存保留策略")}
+   }catch(err){if(active()){preview.replaceChildren();$("#dialogError").textContent=err.message}}
+   finally{form.inert=false}
   };
  };
  let revision=0;
  form.oninput=()=>{revision++;preview.replaceChildren()};
  form.onsubmit=async e=>{
   e.preventDefault();
+  if(!active()||form.inert)return;
   const request=++revision;
+  preview.replaceChildren();
   const Policy={Enabled:form.elements.mode.value==="on"};
   for(const k in fields)Policy[k]=Number(form.elements[k].value);
   $("#dialogError").textContent="";
   try{
    const view=await api(path,"POST",{Policy});
-   if(request===revision&&dialog.open&&form.isConnected)display(view);
-  }catch(err){$("#dialogError").textContent=err.message}
+   if(request===revision&&active())display(view);
+  }catch(err){if(request===revision&&active())$("#dialogError").textContent=err.message}
  };
  display(initial);
 }

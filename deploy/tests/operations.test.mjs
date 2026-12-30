@@ -1003,6 +1003,76 @@ test("replica lock dates distinguish complete protection from the cleanup bound"
  assert.equal(run('replicaLockDates({},"")'),"—");
 });
 
+function delayedPrimaryRetention(){
+ const {run}=consoleUI();
+ run(`page="jobs";data.me.CSRF="active";data.jobs.push({id:"other",name:"另一任务"});
+  dialog.showModal=()=>{dialog.open=true};dialog.close=()=>{dialog.open=false};
+  const calls=[],title=()=>$("dialog h2").textContent;
+  const view={Policy:{...retainDefaults,Enabled:true,Zone:"UTC"},Token:"initial",Versions:[],LogicalBytes:0};
+  api=(path,method,body)=>new Promise((resolve,reject)=>calls.push({path,body,resolve,reject}));
+  refresh=async()=>{};toast=()=>{};
+  const form=$("#policy"),preview=$("#preview");
+  form.isConnected=true;form.elements.mode={value:"on"};
+  for(const [key,value] of Object.entries(retainDefaults))form.elements[key]={value:String(value)};
+  const submit=()=>form.onsubmit({preventDefault(){}});
+  const save=()=>$("#apply").onclick({target:$("#apply")});`);
+ return run;
+}
+test("primary retention opens only the latest task in the original page and session",async()=>{
+ const run=delayedPrimaryRetention();
+ await run('const old=retention("first"),latest=retention("other");calls[1].resolve(view);latest');
+ await run("calls[0].resolve(view);old");
+ assert.equal(run("title()"),"版本保留 · 另一任务");
+ await run('dialog.close();const moved=retention("first");page="home";calls[2].resolve(view);moved');
+ assert.ok(!run("dialog.open"));
+ await run('const expired=retention("first");data.me.CSRF="changed";calls[3].resolve(view);expired');
+ assert.ok(!run("dialog.open"));
+});
+test("late primary retention saves cannot dismiss a new dialog or replace its error",async()=>{
+ for(const result of ['resolve({id:"first"})','reject(Error("旧请求"))']){
+  const run=delayedPrimaryRetention();
+  await run('const opened=retention("first");calls[0].resolve(view);opened');
+  run('const saving=save();dialog.close();form.isConnected=false;show("另一操作","");$("#dialogError").textContent="当前提示"');
+  await run("calls[1]."+result+";saving");
+  assert.ok(run("dialog.open"));
+  assert.equal(run('$("#dialogError").textContent'),"当前提示");
+ }
+});
+test("primary retention discards stale preview errors and saves the latest admin policy",async()=>{
+ const run=delayedPrimaryRetention();
+ await run('page="home";const opened=retention("first");calls[0].resolve(view);opened');
+ await run(`const earlier=submit();form.elements.Recent.value="12";form.oninput();
+  const latest=submit();calls[2].resolve({...view,Policy:calls[2].body.Policy,Token:"current"});latest`);
+ await run('calls[1].reject(Error("旧预览"));earlier');
+ assert.equal(run('$("#dialogError").textContent'),"");
+ await run('const saving=save();calls[3].resolve({id:"first"});saving');
+ assert.equal(run("calls[3].path"),"jobs/first/retention");
+ assert.equal(run("calls[3].body.Policy.Recent"),12);
+ assert.equal(run("calls[3].body.Token"),"current");
+ assert.ok(!run("dialog.open"));
+});
+test("primary retention prevents duplicate saves and requires another preview after a rejection",async()=>{
+ const run=delayedPrimaryRetention();
+ await run('const opened=retention("first");calls[0].resolve(view);opened');
+ await run('const saving=save();save();submit();calls[1].reject(Error("请重新预览"));saving');
+ assert.equal(run("calls.length"),2);
+ assert.equal(run("preview.innerHTML"),"");
+ assert.equal(run('$("#dialogError").textContent'),"请重新预览");
+ assert.equal(run("form.inert"),false);
+ await run('const retry=submit();calls[2].resolve(view);retry');
+ assert.match(run("preview.innerHTML"),/id="apply"/);
+ assert.equal(run("calls[2].body.Token"),undefined);
+});
+test("primary retention lets an operator preview without a save action",async()=>{
+ const run=delayedPrimaryRetention();
+ await run('data.me.Role="operator";const opened=retention("first");calls[0].resolve(view);opened');
+ assert.doesNotMatch(run("preview.innerHTML"),/id="apply"/);
+ await run("const changed=submit();calls[1].resolve(view);changed");
+ assert.match(run("preview.innerHTML"),/逻辑大小/);
+ assert.doesNotMatch(run("preview.innerHTML"),/id="apply"/);
+ assert.equal(run("calls[1].body.Token"),undefined);
+});
+
 function delayedReplicaRetention(){
  const {run}=consoleUI();
  run(`page="copies";data.me.CSRF="active";
