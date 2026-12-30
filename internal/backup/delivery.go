@@ -42,6 +42,7 @@ type DeliveryReport struct {
 	Bytes                              int64
 	Free                               uint64
 	Conflicts, Skipped, Written, Items int
+	Replacements                       *int `json:",omitempty"`
 	Unchanged                          int
 	Details                            []string
 }

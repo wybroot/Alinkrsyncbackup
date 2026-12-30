@@ -439,3 +439,60 @@ func TestPrimaryDeliveryIndexDrift(t *testing.T) {
 		t.Fatal("wrong version after restoring the original data time")
 	}
 }
+
+func TestDeliveryWithoutReplacement(t *testing.T) {
+	f := setup(t)
+	admin := f.login(t, "boss", "admin", "")
+	job := admin.job(t)
+	must(t, os.Symlink("报告", filepath.Join(f.src, "link")))
+	version := admin.post(t, "jobs/"+job+"/runs", "{}")
+	_, err := f.c.runOne(t.Context())
+	must(t, err)
+	dest := backup.Destination{Root: t.TempDir(), Work: t.TempDir(), Allow: []string{"boss"}, Replace: []string{"boss"}}
+	must(t, os.Chmod(dest.Work, 0700))
+	f.c.destinations = map[string]backup.Destination{"new": dest}
+	must(t, os.WriteFile(filepath.Join(dest.Root, "link"), []byte("other"), 0600))
+	var result struct {
+		ID     string
+		Report backup.DeliveryReport
+	}
+	body := `{"Target":"new","Version":"` + version + `","Policy":"replace"}`
+	must(t, json.Unmarshal([]byte(admin.call(t, "POST", "restores/preview", body, 200)), &result))
+	confirm := `{"ID":"` + result.ID + `","Confirm":"new"}`
+	must(t, json.Unmarshal([]byte(admin.call(t, "POST", "restores/apply", confirm, 200)), &result))
+	if result.Report.State != "partial" || result.Report.Conflicts != 1 || result.Report.Written != 1 {
+		t.Fatal(result.Report)
+	}
+	var view struct{ Deliveries []record }
+	must(t, json.Unmarshal([]byte(admin.call(t, "GET", "dashboard", "", 200)), &view))
+	if len(view.Deliveries) != 1 || view.Deliveries[0]["canRollback"] != "false" {
+		t.Error("offered rollback without a replaced file")
+	}
+	admin.call(t, "POST", "restores/rollback", confirm, 403)
+	rows, err := f.c.db.Query("SELECT state FROM deliveries WHERE id=?", result.ID)
+	must(t, err)
+	if len(rows) != 1 || rows[0][0] != "partial" {
+		t.Fatal(rows)
+	}
+}
+
+func TestDeliveryRollbackEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		op, state, result string
+		eligible          bool
+	}{
+		{"apply", "succeeded", `{"Conflicts":0}`, false},
+		{"apply", "partial", `{"Conflicts":1,"Replacements":0}`, false},
+		{"apply", "succeeded", `{"Conflicts":1}`, true},
+		{"apply", "succeeded", `{"Conflicts":1,"Replacements":1}`, true},
+		{"apply", "interrupted", "", true},
+		{"apply", "failed", `{"Conflicts":0}`, true},
+		{"rollback", "failed", `{"Conflicts":0}`, true},
+		{"preview", "interrupted", "", false},
+		{"rollback", "reverted", `{"Conflicts":1}`, false},
+	} {
+		if rollbackCandidate(tc.op, "replace", tc.state, "signed", tc.result) != tc.eligible {
+			t.Error(tc)
+		}
+	}
+}

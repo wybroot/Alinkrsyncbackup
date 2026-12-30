@@ -115,6 +115,7 @@ func (i *installation) plan(ctx context.Context, entries []Entry) error {
 		}
 	}
 	names := map[string]bool{}
+	replacements := 0
 	for _, e := range entries {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -174,6 +175,9 @@ func (i *installation) plan(ctx context.Context, entries []Entry) error {
 				}
 				r.Conflicts++
 				m.Action = i.Policy
+				if m.Action == "replace" {
+					replacements++
+				}
 				if m.Action == "rename" {
 					m.Name = name + ".restored-" + i.ID
 					if s, err := stateAt(ctx, i.root, m.Name); err != nil || s.Inode != 0 || names[m.Name] {
@@ -210,6 +214,13 @@ func (i *installation) plan(ctx context.Context, entries []Entry) error {
 	}
 	r.Items = len(i.moves)
 	r.Rollback = i.dir
+	if i.Policy == "replace" {
+		// A skipped link is a name conflict but never has a rollback slot.
+		r.Replacements = &replacements
+		if replacements == 0 {
+			r.Rollback = ""
+		}
+	}
 	i.previewRoot = root
 	before, err := planDigest(i.AgentPolicy, root, i.moves, i.Policy)
 	if err != nil {

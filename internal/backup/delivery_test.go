@@ -33,6 +33,9 @@ func TestDelivery(t *testing.T) {
 			if r.Conflicts != 1 || r.Before == "" {
 				t.Fatal(r)
 			}
+			if policy == "replace" && (r.Replacements == nil || *r.Replacements != 1 || r.Rollback == "") {
+				t.Fatal("missing planned replacement")
+			}
 			q.Operation = "apply"
 			q.Before = r.Before
 			r, err = s.Deliver(t.Context(), d, q, nil)
@@ -287,6 +290,9 @@ func TestDeliverySkippedLinkConflict(t *testing.T) {
 				t.Helper()
 				if r.Skipped != 1 || r.Conflicts != 1 || len(r.Details) != 1 || !strings.Contains(r.Details[0], "跳过链接") {
 					t.Errorf("misleading link conflict: %+v", r.Details)
+				}
+				if policy == "replace" && (r.Replacements == nil || *r.Replacements != 0 || r.Rollback != "") {
+					t.Fatal("skipped link was counted as a replacement")
 				}
 			}
 			r, err := s.Deliver(t.Context(), d, q, nil)

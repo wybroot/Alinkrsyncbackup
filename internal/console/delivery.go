@@ -154,9 +154,23 @@ func configDigest(d backup.Destination) string {
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
-func rollbackCandidate(operation, policy, state, before string) bool {
-	return (operation == "apply" || operation == "rollback") && policy == "replace" && before != "" &&
-		slices.Contains([]string{"succeeded", "partial", "interrupted", "failed"}, state)
+func rollbackCandidate(operation, policy, state, before, result string) bool {
+	if (operation != "apply" && operation != "rollback") || policy != "replace" || before == "" ||
+		!slices.Contains([]string{"succeeded", "partial", "interrupted", "failed"}, state) {
+		return false
+	}
+	// Lost acknowledgements and older receivers may have no replacement
+	// count. Keep recovery available unless a completed apply ruled it out.
+	if operation == "apply" && (state == "succeeded" || state == "partial") {
+		var report struct{ Replacements, Conflicts *int }
+		if json.Unmarshal([]byte(result), &report) == nil {
+			if report.Replacements != nil {
+				return *report.Replacements != 0
+			}
+			return report.Conflicts == nil || *report.Conflicts != 0
+		}
+	}
+	return true
 }
 
 var errDeliveryCursor = errors.New("恢复记录游标无效")
@@ -216,7 +230,7 @@ func (c *Console) deliveryView(s session, out map[string]any, before string) err
 	var checked, canSign bool
 	for _, row := range rows {
 		cfg, allowed := replace[row["target"]]
-		candidate := allowed && cfg == row["config"] && rollbackCandidate(row["operation"], row["policy"], row["state"], row["before"])
+		candidate := allowed && cfg == row["config"] && rollbackCandidate(row["operation"], row["policy"], row["state"], row["before"], row["result"])
 		if candidate && !checked {
 			info, e := os.Lstat(filepath.Join(filepath.Dir(c.catalogPath), "signing.key"))
 			canSign = e == nil && info.Mode().IsRegular() && info.Size() == ed25519.SeedSize
@@ -304,7 +318,7 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 				return denied
 			}
 		case "apply", "rollback":
-			rows, err := c.db.Query(`SELECT request,state,host,config FROM deliveries WHERE id=? AND actor=? AND `+deliveryScopeSQL, in.ID, s.Name, s.Scope, s.Scope, s.Scope)
+			rows, err := c.db.Query(`SELECT request,state,host,config,result FROM deliveries WHERE id=? AND actor=? AND `+deliveryScopeSQL, in.ID, s.Name, s.Scope, s.Scope, s.Scope)
 			if err != nil {
 				return err
 			}
@@ -330,7 +344,7 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 				}
 				state = "running"
 			} else {
-				if !rollbackCandidate(q.Operation, q.Policy, rows[0][1], q.Before) {
+				if !rollbackCandidate(q.Operation, q.Policy, rows[0][1], q.Before, rows[0][4]) {
 					return denied
 				}
 				q.Expires = now() + 600
