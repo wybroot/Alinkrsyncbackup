@@ -39,9 +39,9 @@ func (s *Store) CompareReplicas(ctx context.Context, base, current ReplicaPoint,
 	if err != nil {
 		return out, err
 	}
-	a, b := visibleEntries(entries), visibleEntries(old)
+	a, b := visibleEntries(ctx, entries), visibleEntries(ctx, old)
 	out.Hidden = a.hidden + b.hidden
-	out.Counts, out.Next = changePage(a, b, query, filter, offset, func(e, previous Entry, change, matched string) {
+	out.Counts, out.Next, err = changePage(ctx, a, b, query, filter, offset, func(e, previous Entry, change, matched string) {
 		x := ReplicaChange{MatchedPath: matched, Path: string(e.Path), Change: change}
 		if change == "deleted" {
 			previous = e
@@ -56,6 +56,9 @@ func (s *Store) CompareReplicas(ctx context.Context, base, current ReplicaPoint,
 		}
 		out.Items = append(out.Items, x)
 	})
+	if err != nil {
+		return ReplicaChanges{}, err
+	}
 	return out, nil
 }
 
@@ -80,17 +83,19 @@ func (s *Store) PreviewPrevious(ctx context.Context, base, current ReplicaPoint,
 		}
 		wanted[p] = ""
 	}
-	visitEntries(indexedManifest{entries: entries}, indexedManifest{entries: old}, func(e, previous Entry, change string) bool {
+	err = visitEntries(ctx, indexedManifest{entries: entries}, indexedManifest{entries: old}, func(e, previous Entry, change string) {
 		p := string(e.Path)
 		if _, ok := wanted[p]; !ok {
-			return true
+			return
 		}
 		if change == "deleted" && e.Mode&unix.S_IFMT != unix.S_IFLNK ||
 			!deletedOnly && change != "added" && change != "deleted" && previous.Mode&unix.S_IFMT == unix.S_IFREG {
 			wanted[p] = change
 		}
-		return true
 	})
+	if err != nil {
+		return empty, err
+	}
 	changes := make([]string, len(paths))
 	for i, p := range paths {
 		if wanted[p] == "" {

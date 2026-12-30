@@ -96,6 +96,27 @@ func TestSelectDirectoryUnion(t *testing.T) {
 	}
 }
 
+func comparisonPage(t *testing.T, current, old indexedManifest, query, dir, filter string, offset int) FilePage {
+	t.Helper()
+	page, err := filePage(t.Context(), current, old, true, query, dir, filter, offset)
+	must(t, err)
+	return page
+}
+
+func TestManifestMergeCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	current := indexedManifest{entries: make([]Entry, 10000)}
+	visited := 0
+	err := visitEntries(ctx, current, indexedManifest{}, func(Entry, Entry, string) {
+		visited++
+		cancel()
+	})
+	if !errors.Is(err, context.Canceled) || visited == 0 || visited > 1024 {
+		t.Fatalf("canceled merge visited %d entries, err=%v", visited, err)
+	}
+}
+
 func TestFileAttributesComparison(t *testing.T) {
 	e := Entry{Path: []byte("file"), Mode: 0100644, UID: 1001, GID: 1002, MtimeNS: 1, SHA256: "a"}
 	other := e
@@ -106,16 +127,16 @@ func TestFileAttributesComparison(t *testing.T) {
 	other.SHA256 = "b"
 	old := indexedManifest{entries: []Entry{e}}
 	now := indexedManifest{entries: []Entry{other}}
-	item := filePage(now, old, true, "", "", "", 0).Items[0]
+	item := comparisonPage(t, now, old, "", "", "", 0).Items[0]
 	if item.Change != "content" || item.Previous == nil || item.Previous.Permissions != "0644" || item.Previous.UID != 1001 || item.Attributes.Permissions != "4750" || item.Attributes.GID != 1004 || item.Previous.ModifiedUTC == item.Attributes.ModifiedUTC {
 		t.Fatal(item)
 	}
 	other.SHA256 = e.SHA256
 	now.entries[0] = other
-	if got := filePage(now, old, true, "", "", "", 0).Items[0]; got.Change != "metadata" || got.Previous == nil {
+	if got := comparisonPage(t, now, old, "", "", "", 0).Items[0]; got.Change != "metadata" || got.Previous == nil {
 		t.Fatal(got)
 	}
-	if got := filePage(old, now, true, "", "", "", 0).Items[0]; got.Previous.UID != 1003 || got.Attributes.UID != 1001 {
+	if got := comparisonPage(t, old, now, "", "", "", 0).Items[0]; got.Previous.UID != 1003 || got.Attributes.UID != 1001 {
 		t.Fatal(got)
 	}
 }
@@ -154,13 +175,13 @@ func TestComparisonMoveHints(t *testing.T) {
 	current := indexedManifest{entries: []Entry{file("after")}}
 	check := func(want string) {
 		t.Helper()
-		page := filePage(current, old, true, "before", "", "deleted", 0)
+		page := comparisonPage(t, current, old, "before", "", "deleted", 0)
 		if len(page.Items) != 1 || page.Items[0].MatchedPath != want || page.Counts["deleted"] != 1 || page.Counts["added"] != 0 {
 			t.Fatal(page)
 		}
 	}
 	check("after")
-	if page := filePage(current, old, true, "", "", "added", 0); page.Items[0].MatchedPath != "before" {
+	if page := comparisonPage(t, current, old, "", "", "added", 0); page.Items[0].MatchedPath != "before" {
 		t.Fatal(page)
 	}
 	current.hidden = 1

@@ -340,18 +340,22 @@ func (s *Store) ExploreFiltered(ctx context.Context, q Delivery, base *Delivery,
 		}
 		versions = append(versions, v)
 	}
-	page = filePage(current, old, base != nil, q.Path, dir, filter, offset)
+	page, err = filePage(ctx, current, old, base != nil, q.Path, dir, filter, offset)
+	if err != nil {
+		return FilePage{}, err
+	}
 	if err := s.checkBrowse(ctx, versions...); err != nil {
 		return FilePage{}, err
 	}
 	return page, nil
 }
 
-func filePage(current, old indexedManifest, compare bool, query, dir, filter string, offset int) FilePage {
+func filePage(ctx context.Context, current, old indexedManifest, compare bool, query, dir, filter string, offset int) (FilePage, error) {
 	page := FilePage{Items: []FileItem{}}
 	page.Hidden = current.hidden + old.hidden
 	if compare {
-		page.Counts, page.Next = changePage(current, old, query, filter, offset, func(e, previous Entry, change, matched string) {
+		var err error
+		page.Counts, page.Next, err = changePage(ctx, current, old, query, filter, offset, func(e, previous Entry, change, matched string) {
 			item := fileItem(e, change)
 			item.MatchedPath = matched
 			if change != "deleted" && change != "added" {
@@ -362,10 +366,16 @@ func filePage(current, old indexedManifest, compare bool, query, dir, filter str
 			}
 			page.Items = append(page.Items, item)
 		})
-		return page
+		if err != nil {
+			return FilePage{}, err
+		}
+		return page, nil
 	}
 	seen := 0
-	for _, e := range current.entries {
+	for i, e := range current.entries {
+		if i%1024 == 0 && ctx.Err() != nil {
+			return FilePage{}, ctx.Err()
+		}
 		path := string(e.Path)
 		if query == "" {
 			parent := ""
@@ -387,7 +397,10 @@ func filePage(current, old indexedManifest, compare bool, query, dir, filter str
 		}
 		seen++
 	}
-	return page
+	if err := ctx.Err(); err != nil {
+		return FilePage{}, err
+	}
+	return page, nil
 }
 
 func fileItem(e Entry, change string) FileItem {
@@ -412,7 +425,7 @@ func ValidChangeFilter(filter string) bool {
 
 // Count all visible matches for the path query. Only materialize one page of
 // the selected change kind, even when the result spans many pages.
-func changePage(current, old indexedManifest, query, filter string, offset int, emit func(Entry, Entry, string, string)) (map[string]int, int) {
+func changePage(ctx context.Context, current, old indexedManifest, query, filter string, offset int, emit func(Entry, Entry, string, string)) (map[string]int, int, error) {
 	type result struct {
 		entry, previous Entry
 		kind            string
@@ -420,13 +433,13 @@ func changePage(current, old indexedManifest, query, filter string, offset int, 
 	var page []result
 	counts := changeCounts()
 	seen, next := 0, 0
-	visitEntries(current, old, func(e, previous Entry, change string) bool {
+	err := visitEntries(ctx, current, old, func(e, previous Entry, change string) {
 		if !strings.Contains(string(e.Path), query) {
-			return true
+			return
 		}
 		counts[change]++
 		if filter != "" && change != filter {
-			return true
+			return
 		}
 		seen++
 		if seen > offset {
@@ -436,8 +449,10 @@ func changePage(current, old indexedManifest, query, filter string, offset int, 
 				next = offset + 100
 			}
 		}
-		return true
 	})
+	if err != nil {
+		return nil, 0, err
+	}
 	// Only index content keys for visible rows. Check uniqueness across
 	// both complete manifests, including unchanged and off-page copies.
 	matches := make(map[contentKey]*contentMatch)
@@ -450,7 +465,10 @@ func changePage(current, old indexedManifest, query, filter string, offset int, 
 	}
 	if len(matches) > 0 {
 		for side, entries := range [][]Entry{old.entries, current.entries} {
-			for _, e := range entries {
+			for i, e := range entries {
+				if i%1024 == 0 && ctx.Err() != nil {
+					return nil, 0, ctx.Err()
+				}
 				if !matchable(e) {
 					continue
 				}
@@ -479,7 +497,7 @@ func changePage(current, old indexedManifest, query, filter string, offset int, 
 		}
 		emit(r.entry, r.previous, r.kind, matched)
 	}
-	return counts, next
+	return counts, next, ctx.Err()
 }
 
 type contentKey struct {
@@ -505,9 +523,12 @@ func findEntry(entries []Entry, path []byte) (int, bool) {
 }
 
 // Both primary and replica views use the same ordered manifest merge.
-func visitEntries(current, old indexedManifest, visit func(Entry, Entry, string) bool) {
+func visitEntries(ctx context.Context, current, old indexedManifest, visit func(Entry, Entry, string)) error {
 	a, b := current.entries, old.entries
-	for len(a)+len(b) > 0 {
+	for n := 0; len(a)+len(b) > 0; n++ {
+		if n%1024 == 0 && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		var e, previous Entry
 		change := ""
 		switch {
@@ -523,8 +544,7 @@ func visitEntries(current, old indexedManifest, visit func(Entry, Entry, string)
 				continue
 			}
 		}
-		if !visit(e, previous, change) {
-			return
-		}
+		visit(e, previous, change)
 	}
+	return ctx.Err()
 }

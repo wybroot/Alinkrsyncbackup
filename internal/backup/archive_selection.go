@@ -61,18 +61,30 @@ func (s *Store) replicaIndex(o objects, want ReplicaPoint) (receipt, *archiveInd
 }
 
 func (s *Store) replicaEntries(ctx context.Context, want ReplicaPoint) ([]Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	t := want.Target
 	if s.CheckTarget(t) != nil {
 		return nil, ErrReplicaVerify
 	}
 	raw, err := t.open(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, ErrReplicaVerify
 	}
 	defer raw.close()
 	o := pacedObjects(ctx, raw)
 	_, idx, err := s.replicaIndex(o, want)
-	if err != nil || checkID(o, t.ID) != nil {
+	if err == nil {
+		err = checkID(o, t.ID)
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
 		return nil, ErrReplicaVerify
 	}
 	return idx.Files, nil
@@ -86,13 +98,16 @@ func (s *Store) ExploreReplica(ctx context.Context, want ReplicaPoint, dir, quer
 	if err != nil {
 		return FilePage{}, err
 	}
-	return filePage(visibleEntries(entries), indexedManifest{}, false, query, dir, "", offset), nil
+	return filePage(ctx, visibleEntries(ctx, entries), indexedManifest{}, false, query, dir, "", offset)
 }
-func visibleEntries(entries []Entry) indexedManifest {
+func visibleEntries(ctx context.Context, entries []Entry) indexedManifest {
 	var current indexedManifest
 	// Compact the privately decoded index in place, keeping manifest order.
 	current.entries = entries[:0]
-	for _, e := range entries {
+	for i, e := range entries {
+		if i%1024 == 0 && ctx.Err() != nil {
+			return indexedManifest{}
+		}
 		if !utf8.Valid(e.Path) {
 			current.hidden++
 			continue

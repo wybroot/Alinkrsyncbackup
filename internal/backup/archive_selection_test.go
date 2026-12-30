@@ -72,3 +72,31 @@ func TestArchiveSelectedCrossPart(t *testing.T) {
 		t.Fatal(string(b))
 	}
 }
+
+func TestCanceledReplicaBrowse(t *testing.T) {
+	s, src := setup(t)
+	target := archiveTarget(t, s)
+	point := func(name string) ReplicaPoint {
+		t.Helper()
+		must(t, os.WriteFile(filepath.Join(src, name), []byte(name), 0600))
+		v := save(t, s, src)
+		_, err := s.Replicate(t.Context(), target, v.ID, nil)
+		must(t, err)
+		return ReplicaPoint{Target: target, Job: v.Job, CopyPoint: v.copyPoint()}
+	}
+	base := point("before")
+	current := point("after")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if page, err := s.ExploreReplica(ctx, current, "", "", 0); !errors.Is(err, context.Canceled) || len(page.Items) != 0 {
+		t.Errorf("canceled browse returned %d results, error %v", len(page.Items), err)
+	}
+	if page, err := s.CompareReplicas(ctx, base, current, "", "", 0); !errors.Is(err, context.Canceled) || len(page.Items) != 0 {
+		t.Errorf("canceled comparison returned %d results, error %v", len(page.Items), err)
+	}
+	page, err := s.CompareReplicas(t.Context(), base, current, "", "", 0)
+	must(t, err)
+	if len(page.Items) != 1 || page.Items[0].Path != "after" {
+		t.Fatal("fresh comparison after cancellation", page)
+	}
+}

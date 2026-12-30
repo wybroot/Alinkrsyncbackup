@@ -65,6 +65,15 @@ func TestArchivePreviewOrder(t *testing.T) {
 		if w.Code != 403 {
 			t.Errorf("%s: superseded request returned %d", op, w.Code)
 		}
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+		retry := httptest.NewRequestWithContext(canceled, "POST", "https://localhost/api/v1/"+endpoint, strings.NewReader(`{"Target":"safe","Paths":["报告"]}`))
+		retry.Header = req.Header.Clone()
+		response := httptest.NewRecorder()
+		f.handler.ServeHTTP(response, retry)
+		if response.Code != 403 || !strings.Contains(response.Body.String(), "已取消") {
+			t.Errorf("%s: canceled read did not report cancellation", op)
+		}
 		if op == "selection" {
 			restore = newer.Token
 			p := c.archivePreviews[a.csrf]

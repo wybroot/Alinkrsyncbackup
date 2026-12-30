@@ -182,7 +182,10 @@ func (c *Console) archiveFiles(r *http.Request, s session, id string, in action)
 	if finish != nil && !finish() {
 		return nil, problem("已有更新的恢复预览请求，请核对当前选择")
 	}
-	if err != nil || ctx.Err() != nil {
+	if ctx.Err() != nil {
+		return nil, problem("读取超时或已取消，请重试")
+	}
+	if err != nil {
 		return nil, problem("无法核对副本清单或所选范围，请检查版本与路径")
 	}
 	current, ok := c.current(r)

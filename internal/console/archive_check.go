@@ -84,11 +84,14 @@ func (c *Console) prepareCheck(r *http.Request, s session, id, target string, pa
 	if e != nil || live.binding != p.binding {
 		return nil, problem("副本或权限已变化，请重新预览")
 	}
+	if ctx.Err() != nil {
+		return nil, problem("读取超时或已取消，请重试")
+	}
 	switch err {
 	case backup.ErrCheckTooLarge, backup.ErrCheckPath, backup.ErrCheckEmpty:
 		return nil, problem(err.Error())
 	}
-	if err != nil || ctx.Err() != nil {
+	if err != nil {
 		return nil, problem("无法核对签名清单，请检查副本、重复路径及文件类型")
 	}
 	if c.checkPreviews == nil {
