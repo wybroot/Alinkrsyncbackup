@@ -563,9 +563,13 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 	defer cancel()
 	var progressErr error
 	var meter backup.StageProgress
+	var read int64
 	var lockPhase string
 	var protectedUntil, lockedThrough int64
 	progress := func(p backup.CopyProgress) {
+		if inspection != "" {
+			read = max(read, p.Done)
+		}
 		if p.ProtectedUntil > 0 {
 			protectedUntil, lockedThrough = p.ProtectedUntil, p.LockedThrough
 			lockPhase = p.Phase
@@ -665,7 +669,7 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 			return err
 		}
 		if inspection != "" {
-			if e := c.finishInspection(inspection, attemptState, msg); e != nil {
+			if e := c.finishInspection(inspection, attemptState, msg, read); e != nil {
 				return e
 			}
 		}

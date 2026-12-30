@@ -104,6 +104,48 @@ func TestInspectionCenter(t *testing.T) {
 	}
 }
 
+func TestFailedInspectionFinalReadCount(t *testing.T) {
+	f, a, job, target := replicaSetup(t)
+	c := f.c
+	rid := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	// A second volume fails after a complete first volume. The primary
+	// separately fails its final manifest comparison after reading all bytes.
+	const volume = 16 << 20
+	const total = volume + 1
+	must(t, os.Truncate(filepath.Join(f.src, "报告"), total))
+	id := a.post(t, "jobs/"+job+"/runs", "{}")
+	_, err := c.runOne(t.Context())
+	must(t, err)
+	_, err = c.copyOne(t.Context())
+	must(t, err)
+	parts, err := filepath.Glob(filepath.Join(target.Root, "*-00000001.bin"))
+	must(t, err)
+	if len(parts) != 1 {
+		t.Fatal("missing second volume")
+	}
+	must(t, os.WriteFile(parts[0], []byte{1}, 0600))
+	a.post(t, "replicas/"+rid+"/inspections/run", "{}")
+	_, err = c.copyOne(t.Context())
+	must(t, err)
+	path := filepath.Join(c.store.Pool, "snapshots", id, "tree", "报告")
+	must(t, os.Chmod(path, 0640))
+	a.post(t, "jobs/"+job+"/inspections/run", "{}")
+	must(t, c.inspectPrimary(t.Context(), time.Now()))
+	rows := inspectionsFor(t, a).Inspections
+	if len(rows) != 2 {
+		t.Fatal("unexpected inspection count", len(rows))
+	}
+	for _, row := range rows {
+		want := int64(total)
+		if row["replica"] == rid {
+			want = volume
+		}
+		if row["state"] != "failed" || row["done"] != stamp(want) || row["bytes"] != stamp(total) {
+			t.Errorf("target %q: got %s %s/%s, want failed %d/%d", row["target"], row["state"], row["done"], row["bytes"], want, total)
+		}
+	}
+}
+
 func TestInspectionKeepsReadBytesDuringLockCheck(t *testing.T) {
 	f, a, job, _ := replicaSetup(t)
 	rid := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
@@ -121,7 +163,7 @@ func TestInspectionKeepsReadBytesDuringLockCheck(t *testing.T) {
 		}
 	}
 	check("running", lock.Phase)
-	must(t, f.c.finishInspection(id, "failed", "目标标识不一致"))
+	must(t, f.c.finishInspection(id, "failed", "目标标识不一致", 0))
 	check("failed", "目标标识不一致")
 }
 

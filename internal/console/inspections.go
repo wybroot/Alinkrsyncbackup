@@ -55,8 +55,11 @@ func (c *Console) recoverInspectionsAndCopies() error {
 func (c *Console) startInspection(id, job, origin, replica, target, digest, size, reason string) error {
 	return c.db.Exec("INSERT INTO inspections(id,job,origin,replica,target,digest,bytes,reason,started) VALUES(?,?,?,?,?,?,?,?,unixepoch())", id, job, origin, replica, target, digest, size, reason)
 }
-func (c *Console) finishInspection(id, state, msg string) error {
-	return c.db.Exec("UPDATE inspections SET state=?,phase=?,ended=unixepoch(),done=CASE WHEN ?='succeeded' THEN bytes ELSE done END WHERE id=?", state, msg, state, id)
+func (c *Console) finishInspection(id, state, msg string, read int64) error {
+	// Live updates are throttled. Commit the final byte count with the
+	// outcome even if the last progress event was never shown.
+	return c.db.Exec(`UPDATE inspections SET state=?,phase=?,ended=unixepoch(),
+ done=CASE WHEN ?='succeeded' THEN bytes ELSE max(done,CAST(? AS INTEGER)) END WHERE id=?`, state, msg, state, stamp(read), id)
 }
 func (c *Console) inspectionProgress(id string, p backup.CopyProgress) error {
 	// A phase-only update (e.g. Object Lock confirmation) carries no
@@ -92,8 +95,10 @@ func (c *Console) inspectPrimary(ctx context.Context, at time.Time) error {
 		return err
 	}
 	var last time.Time
+	var read int64
 	var progressErr error
 	progress := func(p backup.CopyProgress) {
+		read = p.Done
 		if progressErr != nil || time.Since(last) < time.Second {
 			return
 		}
@@ -128,7 +133,7 @@ func (c *Console) inspectPrimary(ctx context.Context, at time.Time) error {
 				return e
 			}
 		}
-		if e := c.finishInspection(id, state, msg); e != nil {
+		if e := c.finishInspection(id, state, msg, read); e != nil {
 			return e
 		}
 		return auditResult(c.db, "@worker", msg, r[0], state)
