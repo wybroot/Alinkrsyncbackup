@@ -61,7 +61,7 @@ const table=(title,heads,rows,empty="暂无记录")=>`<article class="panel"><di
  `<div class="scroll"><table><thead><tr>${heads.map(h=>`<th>${h}</th>`).join("")}</tr></thead>
  <tbody>${rows.map(row=>`<tr>${row.map(v=>`<td>${v}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`:
  `<div class="empty">${empty}</div>`}</article>`;
-let data,page="home",timer,notice,logID="",generation=0,runWatch=null;
+let data,page="home",timer,notice,logWatch=null,generation=0,runWatch=null;
 let historyQuery="",historyCursors=[""],focusList="";
 let copyState="",copyCursors=[""];
 const copyRanges={"":"优先关注",all:"全部历史",failed:"复制或复核失败",warning:"读回告警",pending:"待完成",verified:"当前可供演练"};
@@ -245,10 +245,10 @@ async function refreshHistory(){
  await refresh();
 }
 const dialog=$("dialog");
-dialog.onclose=()=>{if(!dialog.open){runWatch=null;logID="";stopBackfill();stopArchiveView()}if(!dialog.open&&$("#accountForm,#settingsForm,#connectionForm,#restoreForm,#applyRestore,.incident"))$("#detail").replaceChildren()};
+dialog.onclose=()=>{if(!dialog.open){runWatch=null;logWatch=null;stopBackfill();stopArchiveView()}if(!dialog.open&&$("#accountForm,#settingsForm,#connectionForm,#restoreForm,#applyRestore,.incident"))$("#detail").replaceChildren()};
 function signedOut(){
  cancelAuditTransfer();
- runWatch=null;logID="";
+ runWatch=null;logWatch=null;
  taskCalendarView=null;taskCalendarRequest++;
  diagnosticFilter="";diagnosticCursors=[];
  incidentQuery="";incidentCursors=[""];
@@ -402,14 +402,17 @@ function render(){
 }
 // Keep the event list stable while checking the session and any open run.
 async function checkEventSession(current){
+ const log=logWatch;
  try{
   const me=await api("me");
   if(current!==generation)return;
   if(me.CSRF!==data.me.CSRF){signedOut();return}
-  if(dialog.open&&logID)await logs(logID);
+  if(currentLog(log))await logs(log.id);
   if(dialog.open&&runWatch)await updateRunDetail(runWatch);
  }catch(e){
-  if(current===generation)toast(e.message);
+  if(current===generation){
+   if(log)logError(log,e);else toast(e.message);
+  }
  }finally{
   if(current===generation)timer=setTimeout(()=>checkEventSession(current),5000);
  }
@@ -417,7 +420,7 @@ async function checkEventSession(current){
 async function refresh(){
  cancelAuditTransfer();
  clearTimeout(timer);
- const current=++generation;
+ const current=++generation,log=logWatch;
  try{
   const next=await api(historyPath());
   if(current!==generation)return;
@@ -429,10 +432,11 @@ async function refresh(){
   $("#signin").hidden=true;$("#app").hidden=false;
   $("#sync").className="";
   $("#sync").textContent="更新于 "+new Date().toLocaleTimeString("zh-CN")+" · 时间按浏览器所在时区显示"+(page==="events"?" · 点击查询刷新日志":"");
-  if(dialog.open&&logID)await logs(logID);
+  if(currentLog(log))await logs(log.id);
   if(dialog.open&&runWatch)await updateRunDetail(runWatch);
  }catch(e){
   if(current!==generation)return;
+  logError(log,e);
   if(runWatch&&dialog.open)$("#dialogError").textContent="连接中断，正在重连。显示的是上次获取的运行信息。";
   $("#sync").className="bad";
   $("#sync").textContent=(page==="audit"||page==="events"||page==="reports"?"查询失败，请重新查询。":"刷新失败，正在重连。")+e.message;
@@ -446,7 +450,7 @@ async function refresh(){
  }
 }
 function show(title,html){
- runWatch=null;
+ runWatch=null;logWatch=null;
  $("dialog h2").textContent=title;$("#detail").innerHTML=html;$("#dialogError").textContent="";
  dialog.showModal();
 }
@@ -531,9 +535,30 @@ async function updateRunDetail(watch){
   }
  }finally{watch.pending=false}
 }
+function currentLog(watch){
+ return watch&&logWatch===watch&&dialog.open&&watch.session===data?.me.CSRF;
+}
+function logError(watch,error){
+ if(!currentLog(watch))return;
+ if([401,403,404].includes(error.status)){
+  logWatch=null;
+  $("#detail").replaceChildren();
+  $("#dialogError").textContent="记录不存在或权限已变更。";
+ }else{
+  $("#dialogError").textContent="日志暂时不可用，正在重连。"+(watch.loaded?"显示的是上次获取的日志。":"");
+ }
+}
 async function logs(id){
- const rows=await api("runs/"+id+"/events");
- if(id===logID&&dialog.open)$("#detail").innerHTML=table(id,["时间","运行事件"],rows.map(r=>[when(r.at),esc(r.message)]));
+ // The initial read can overlap polling, even for the very same run.
+ const watch={id,session:data.me.CSRF,loaded:logWatch?.loaded};
+ logWatch=watch;
+ try{
+  const rows=await api("runs/"+encodeURIComponent(id)+"/events");
+  if(!currentLog(watch))return;
+  $("#detail").innerHTML=table(id,["时间","运行事件"],rows.map(r=>[when(r.at),esc(r.message)]));
+  watch.loaded=true;
+  $("#dialogError").textContent="";
+ }catch(e){logError(watch,e)}
 }
 let primaryRetentionRequest=0;
 async function retention(id){
@@ -869,14 +894,14 @@ document.addEventListener("click",async e=>{
   }
   if(op==="run-detail"||op==="copy-detail"){
    const copy=op==="copy-detail";
-   logID="";
+   logWatch=null;
    if(!dialog.open)show(copy?"复制详情":"运行详情","读取中…");
    else{$("#detail").textContent="读取中…";$("#dialogError").textContent=""}
    runWatch={id,copy,session:data.me.CSRF,active:true};
    await updateRunDetail(runWatch);
    return;
   }
-  if(op==="log"){logID=id;show("运行日志","读取中…");await logs(id);return}
+  if(op==="log"){show("运行日志","读取中…");await logs(id);return}
   if(op==="run"&&!confirmFlow(id))return;
   if(op==="cancel"&&!confirm("确认取消本次运行？已发布的版本会保留。"))return;
   const path={run:"jobs/"+id+"/runs",cancel:"runs/"+id+"/cancel",probe:"hosts/"+id+"/probe"}[op];

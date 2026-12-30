@@ -2008,6 +2008,69 @@ test("replication detail keeps progress, readback warnings and past failures sep
  assert.doesNotMatch(legacy,/成功/);
 });
 
+function logUI(){
+ const {run}=consoleUI();
+ run(`page="events";data.me.CSRF="session";globalThis.setTimeout=()=>{};
+ dialog.showModal=()=>dialog.open=true;
+ dialog.close=()=>{dialog.open=false;dialog.onclose()};
+ const openLog=id=>document.click({target:{closest:()=>({dataset:{do:"log",id}})}});
+ const replies=[];
+ api=async path=>path==="me"?data.me:new Promise((resolve,reject)=>replies.push({resolve,reject}));`);
+ return run;
+}
+
+test("a slow initial log response cannot hide a failure returned by polling",async()=>{
+ const run=logUI();
+ const initial=run('openLog("A")');
+ const poll=run('checkEventSession(generation)');
+ await new Promise(resolve=>setImmediate(resolve));
+ run('replies[1].resolve([{message:"校验失败"},{message:"传输 100%"}])');
+ await poll;
+ run('replies[0].resolve([{message:"传输 100%"}])');
+ await initial;
+ assert.match(run('$("#detail").innerHTML'),/校验失败/);
+});
+
+test("log responses and errors stay with the original dialog and session",async()=>{
+ const run=logUI();
+ const first=run('openLog("A")'),other=run('dialog.close();openLog("B")'),current=run('dialog.close();openLog("A")');
+ run('replies[2].resolve([{message:"current"}])');
+ await current;
+ run('replies[1].reject(Object.assign(Error("old error"),{status:403}));replies[0].resolve([{message:"old"}])');
+ await Promise.all([first,other]);
+ assert.match(run('$("#detail").innerHTML'),/current/);
+ assert.equal(run('$("#dialogError").textContent'),"");
+ assert.notEqual(run('$("#toast").textContent'),"old error");
+ const stale=run('dialog.close();openLog("A")');
+ run('data.me.CSRF="new";replies[3].resolve([{message:"old session"}])');
+ await stale;
+ assert.doesNotMatch(run('$("#detail").innerHTML'),/old session/);
+ const closed=run('dialog.close();openLog("B")');
+ run('dialog.close();replies[4].reject(Error("after close"))');
+ await closed;
+ assert.notEqual(run('$("#toast").textContent'),"after close");
+});
+
+test("log reconnect marks the stale content and revocation removes it",async()=>{
+ const run=logUI();
+ await run('api=async()=>[{message:"传输 100%"}];openLog("A")');
+ await run('page="runs";api=async()=>{throw Error("offline")};refresh()');
+ assert.match(run('$("#dialogError").textContent'),/上次获取的日志/);
+ await run('api=async path=>path.startsWith("dashboard")?data:[{message:"传输 100%"}];refresh()');
+ assert.equal(run('$("#dialogError").textContent'),"");
+ await run('page="events";api=async()=>{throw Error("offline")};checkEventSession(generation)');
+ assert.match(run('$("#dialogError").textContent'),/重连/);
+ await run('api=async path=>{if(path==="me")return data.me;throw Error("offline")};checkEventSession(generation)');
+ assert.match(run('$("#dialogError").textContent'),/重连/);
+ assert.match(run('$("#detail").innerHTML'),/传输 100%/);
+ await run('api=async path=>path==="me"?data.me:[{message:"校验失败"}];checkEventSession(generation)');
+ assert.equal(run('$("#dialogError").textContent'),"");
+ assert.match(run('$("#detail").innerHTML'),/校验失败/);
+ await run('api=async path=>{if(path==="me")return data.me;throw Object.assign(Error("denied"),{status:403})};checkEventSession(generation)');
+ assert.equal(run('$("#detail").innerHTML'),"");
+ assert.match(run('$("#dialogError").textContent'),/权限/);
+});
+
 test("run timeline lists recorded stages and the available version after failure",()=>{
  const {run}=consoleUI();
  run(`globalThis.report={run:{id:"abc",state:"failed",actor:"ops",created:"10",started:"20",ended:"36",phase:"访问被拒绝"},attempts:[],
