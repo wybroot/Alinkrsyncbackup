@@ -40,10 +40,10 @@ run(`data={me:{Role:"admin"},hosts:[{id:"docs",name:"docs",type:"本机目录"}]
   if(path==="archive-restores?filter=retry")return {Items:[{state:"succeeded",retryOf:"failed",id:"planned"}]};
   if(path==="archive-restores/failed")return {Destinations:["test"],RetryAvailable:true,Run:{id:"failed",copy:"22",origin:"v1",destination:"test",state:"failed"},Scope:{Paths:["合同/合同书"],Entries:1,Files:1,Bytes:10}};
   if(path==="archive-points/33/alternative-preview")return {ID:"alt",Copy:"33",Origin:"v1",Pool:"mirror",Destination:"test",Reference:"22",Token:"alt-ticket",Scope:body.Paths?{Paths:body.Paths,Files:1,Entries:1,Bytes:10}:null};
-  if(path==="archive-points/22/check-preview")return {Copy:"22",Origin:"v1",Pool:"vault",Name:"合同",Token:"check-ticket",Bytes:10,Parts:1,ReadBytes:200,Directories:1,SkippedLinks:1,Items:body.Paths.map(Path=>({Path,Digest:"sha",Bytes:10}))};
+  if(path==="archive-points/22/check-preview")return {Copy:"22",Origin:"v1",Destination:"test",Pool:"vault",Name:"合同",Token:"check-ticket",Bytes:10,Parts:1,ReadBytes:200,Directories:1,SkippedLinks:1,Items:body.Paths.map(Path=>({Path,Digest:"sha",Bytes:10}))};
   if(path==="archive-points/22/check-apply")return {id:"check"};
-  if(path==="archive-checks/check/retry-preview")return {RetryOf:"check",Copy:"22",Origin:"v1",Token:"retry",Items:[{Path:"合同/合同书",Bytes:10}]};
-  if(path==="archive-checks/check")return {Run:{id:"check",copy:"22",warningSince:"12345",copyState:"succeeded",enabled:"1",destination:"test",state:"failed",origin:"v1",pool:"vault",name:"合同",passed:"1",failed:"1",total:"2"},Items:[{Path:"通过项",State:"passed"},{Path:"合同/合同书",State:"failed",Detail:"分卷不可读"}]};
+  if(path==="archive-checks/check/retry-preview")return {RetryOf:"check",Copy:"22",Origin:"v1",Destination:"test",Token:"retry",Items:[{Path:"合同/合同书",Digest:"sha",Bytes:10,State:"pending"}]};
+  if(path==="archive-checks/check")return {Run:{id:"check",copy:"22",warningSince:"12345",copyState:"succeeded",enabled:"1",destination:"test",state:"failed",origin:"v1",pool:"vault",name:"合同",passed:"1",failed:"1",total:"2"},Items:[{Path:"通过项",State:"passed"},{Path:"合同/合同书",Digest:"sha",Bytes:10,State:"failed",Detail:"分卷不可读"}]};
   if(path==="archive-checks")return {Items:[{id:"pending",state:"running",passed:"1",failed:"0",total:"3"}]};
   if(path==="archive-checks/pending")return {Run:{id:"pending",state:"canceled",passed:"1",failed:"0",total:"3"},Items:[]};
   if(path==="archive-points/22/bases?target=test")return {Current:{Copy:"22",Destination:"test",Name:"合同",Pool:"vault",Origin:"v1"},Items:[{id:"11",origin:"v0",pool:"old"}]};
