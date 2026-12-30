@@ -142,7 +142,7 @@ func (c *Console) monitorSources(at time.Time) error {
 		if err != nil {
 			msg = "来源不可用，已冻结清理"
 		} else if (src.Export || src.Database != nil || src.Windows != "" || src.VM != "") && r[3] != "" {
-			exported, err := time.Parse(time.RFC3339Nano, r[3])
+			exported, err := backup.ParseTimestamp(r[3])
 			if err != nil || at.Sub(exported) > 26*time.Hour {
 				msg = "导出批次超过 26 小时，已冻结清理"
 			}

@@ -132,7 +132,7 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 		if v[18] != "1" {
 			view.ProtectionInvalid = true
 		}
-		times[i], err = time.Parse(time.RFC3339Nano, v[2])
+		times[i], err = backup.ParseTimestamp(v[2])
 		if err != nil || times[i].After(instant) {
 			view.TimeInvalid = true
 		}

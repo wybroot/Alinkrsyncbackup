@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 )
 
 type ArchivePoint struct {
@@ -137,8 +136,8 @@ func (t Target) Inventory(ctx context.Context, cfg Config, full bool) (Inventory
 		return Inventory{}, err
 	}
 	sort.SliceStable(result.Versions, func(i, j int) bool {
-		a, _ := time.Parse(time.RFC3339Nano, result.Versions[i].Started)
-		b, _ := time.Parse(time.RFC3339Nano, result.Versions[j].Started)
+		a, _ := ParseTimestamp(result.Versions[i].Started)
+		b, _ := ParseTimestamp(result.Versions[j].Started)
 		return a.After(b)
 	})
 	if len(result.Quarantined) > 0 {

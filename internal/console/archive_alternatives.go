@@ -1,8 +1,8 @@
 package console
 
 import (
+	"alinkbackup/internal/backup"
 	"fmt"
-	"time"
 )
 
 type archiveAlternatives struct {
@@ -31,7 +31,7 @@ func (c *Console) archiveAlternatives(s session, id string) (archiveAlternatives
 	}
 	ref := rows[0]
 	v.Copy, v.Name, v.Pool, v.Origin, v.Time, v.Bytes = id, ref[1], ref[2], ref[3], ref[4], ref[5]
-	when, err := time.Parse(time.RFC3339Nano, v.Time)
+	when, err := backup.ParseTimestamp(v.Time)
 	if err != nil {
 		return v, problem("原副本数据时间无效，请核对复制记录")
 	}
@@ -51,7 +51,7 @@ func (c *Console) archiveAlternatives(s session, id string) (archiveAlternatives
 	// Compare full precision, as the signed replica check does.
 	v.Items = items[:0]
 	for _, item := range items {
-		at, err := time.Parse(time.RFC3339Nano, item["time"])
+		at, err := backup.ParseTimestamp(item["time"])
 		if err == nil && at.Equal(when) {
 			delete(item, "time")
 			v.Items = append(v.Items, item)

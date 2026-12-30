@@ -86,7 +86,7 @@ func (s *Store) indexStatus(db *catalog.DB, v Version) (string, error) {
 		return "", err
 	}
 	row := rows[0]
-	at, err := time.Parse(time.RFC3339Nano, v.dataTime())
+	at, err := ParseTimestamp(v.dataTime())
 	if err != nil || !matchesDataTime(at, row[0]) {
 		return "", nil
 	}

@@ -12,7 +12,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -374,7 +373,7 @@ func (point CopyPoint) check(job string, v Version) error {
 	if v.Bytes != point.Bytes {
 		return errors.New("源版本字节数与签名记录不符")
 	}
-	at, err := time.Parse(time.RFC3339Nano, point.DataTime)
+	at, err := ParseTimestamp(point.DataTime)
 	if err != nil || !matchesDataTime(at, v.dataTime()) {
 		return ErrCopyTime
 	}

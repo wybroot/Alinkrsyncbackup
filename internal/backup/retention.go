@@ -82,7 +82,7 @@ type point struct {
 }
 
 func matchesDataTime(at time.Time, indexed string) bool {
-	t, err := time.Parse(time.RFC3339Nano, indexed)
+	t, err := ParseTimestamp(indexed)
 	return err == nil && t.Equal(at)
 }
 
@@ -128,7 +128,7 @@ func Plan(db *catalog.DB, job string, p Policy, now time.Time) (Preview, error) 
 	freeze := len(frozen) > 0
 	var points []point
 	for _, r := range rows {
-		t, parseErr := time.Parse(time.RFC3339Nano, r[1])
+		t, parseErr := ParseTimestamp(r[1])
 		size, err := strconv.ParseInt(r[2], 10, 64)
 		if err != nil {
 			return result, err

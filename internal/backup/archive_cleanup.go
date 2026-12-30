@@ -143,8 +143,8 @@ func (f *fileObjects) prepareRemoval(cfg Config, job string, candidate, keeper C
 
 // The returned check must run after the ledger update, on this open directory.
 func (f *fileObjects) verifyRemoval(cfg Config, job string, candidate, keeper CopyPoint) (string, func() error, error) {
-	older, e1 := time.Parse(time.RFC3339Nano, candidate.DataTime)
-	newer, e2 := time.Parse(time.RFC3339Nano, keeper.DataTime)
+	older, e1 := ParseTimestamp(candidate.DataTime)
+	newer, e2 := ParseTimestamp(keeper.DataTime)
 	if e1 != nil || e2 != nil || candidate.ID == keeper.ID || !newer.After(older) || newer.After(time.Now()) {
 		return "", nil, ErrRemovalTime
 	}

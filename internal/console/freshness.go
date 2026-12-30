@@ -138,7 +138,7 @@ func freshnessStatus(r record, at int64) (stale, missed string, err error) {
 			stale = "首次计划已超时，尚无可用恢复点"
 		}
 	} else {
-		data, e := time.Parse(time.RFC3339Nano, r["latest"])
+		data, e := backup.ParseTimestamp(r["latest"])
 		if e != nil {
 			return "主池恢复点数据时间无效", missed, nil
 		}

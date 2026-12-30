@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
-	"time"
 )
 
 type replicaLimits struct {
@@ -175,7 +174,7 @@ func replicaStatus(r record, at int64) error {
 		}
 		hours = r["primaryHours"]
 	}
-	data, e := time.Parse(time.RFC3339Nano, r["latest"])
+	data, e := backup.ParseTimestamp(r["latest"])
 	if e != nil {
 		r["expired"] = "副本数据时间无效"
 		return nil

@@ -5,7 +5,6 @@ import (
 	"context"
 	"net/http"
 	"strings"
-	"time"
 )
 
 const archivePathLimit = 8
@@ -31,7 +30,7 @@ func (c *Console) pathPoints(s session, p archivePreview, before string) ([]arch
 		if e != nil || prev.replica != p.replica {
 			return nil, problem("路径历史分页已失效")
 		}
-		at, e := time.Parse(time.RFC3339Nano, prev.Time)
+		at, e := backup.ParseTimestamp(prev.Time)
 		if e != nil {
 			return nil, problem("路径历史数据时间无效")
 		}

@@ -40,6 +40,15 @@ var (
 // offsets such as +00:60. Reject these before they can advance freshness.
 var exportTimestamp = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 
+// ParseTimestamp accepts the canonical RFC3339 forms used in signed catalog
+// and export records. time.Parse alone also accepts offsets such as +00:60.
+func ParseTimestamp(value string) (time.Time, error) {
+	if !exportTimestamp.MatchString(value) {
+		return time.Time{}, errors.New("invalid RFC3339 timestamp")
+	}
+	return time.Parse(time.RFC3339Nano, value)
+}
+
 // Validate the staged copy, never reopen a mutable business source.
 func (s *Store) checkExport(tree, job string, entries []Entry, now time.Time) (*Batch, error) {
 	files := map[string]Entry{}
@@ -63,10 +72,7 @@ func (s *Store) checkExport(tree, job string, entries []Entry, now time.Time) (*
 	if dec.Decode(&m) != nil || dec.Decode(new(any)) != io.EOF || m.Windows != "" || m.VM != "" || m.ManifestSHA256 != "" || len(m.Files) == 0 || !jobPattern.MatchString(m.ID) || strings.TrimSpace(m.Database) == "" || strings.TrimSpace(m.Tool) == "" {
 		return nil, ErrIncomplete
 	}
-	if !exportTimestamp.MatchString(m.Exported) {
-		return nil, ErrIncomplete
-	}
-	t, err := time.Parse(time.RFC3339Nano, m.Exported)
+	t, err := ParseTimestamp(m.Exported)
 	if err != nil {
 		return nil, ErrIncomplete
 	}

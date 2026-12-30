@@ -282,7 +282,7 @@ func (s *Store) checkVM(tree, job, uuid string, entries []Entry, now time.Time) 
 	if err != nil {
 		return nil, err
 	}
-	t, err := time.Parse(time.RFC3339Nano, m.Exported)
+	t, err := ParseTimestamp(m.Exported)
 	if err != nil || t.After(now) || now.Sub(t) > 26*time.Hour {
 		return nil, ErrExpired
 	}
