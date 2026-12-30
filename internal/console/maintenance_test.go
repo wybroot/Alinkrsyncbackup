@@ -90,7 +90,9 @@ func TestDailyRestoreSuspendsWebOperations(t *testing.T) {
 		`INSERT INTO diagnostic_members VALUES('host-web','week')`,
 		`INSERT INTO archive_checks(id,copy,actor,revision,destination,binding,created,state,phase,items,total) SELECT 'pending',id,'boss','old','dest','binding',1,'queued','','[]',1 FROM copies WHERE origin='waiting'`,
 		`INSERT INTO replica_restores(id,copy,actor,revision,destination,binding,created,state,phase) SELECT 'restore',id,'boss','old','dest','binding',1,'queued','' FROM copies WHERE origin='waiting'`,
-		`INSERT INTO restore_reviews(id,run,revision,state,created,phase) VALUES('review','restore','old','canceling',1,'')`,
+		`INSERT INTO replica_restores(id,copy,actor,revision,destination,binding,created,state,phase) SELECT 'published',id,'boss','old','dest','binding',1,'succeeded','' FROM copies WHERE origin='waiting'`,
+		`INSERT INTO restore_reviews(id,run,revision,state,created,phase) VALUES('finished','published','old','partial',1,''),('review','published','old','canceling',2,'')`,
+		`INSERT INTO restore_review_issues VALUES('finished',1,'known','[]',1),('review',1,'unconfirmed','[]',1)`,
 		`INSERT INTO copy_attempts(copy,attempt,kind,started,rate,hours,state,phase) SELECT id,1,'copy',1,0,1,'running','test' FROM copies WHERE origin='waiting'`,
 		`INSERT INTO outbox(id,route,event,fingerprint,created,state) VALUES('test','hook','test','fp',1,'sending')`,
 		`INSERT INTO outbox(id,route,event,fingerprint,created,state) VALUES('paused','hook','raised','fp',1,'paused')`,
@@ -127,6 +129,11 @@ func TestDailyRestoreSuspendsWebOperations(t *testing.T) {
 	if _, e := os.Stat(dest); !os.IsNotExist(e) {
 		t.Fatal("preview installed node")
 	}
+	original, err := f.c.db.Query("SELECT count(*) FROM restore_review_issues")
+	must(t, err)
+	if original[0][0] != "2" {
+		t.Fatal("preview changed original review details", original)
+	}
 	report, err := backup.Recover(t.Context(), dest, "", archive, key)
 	must(t, err)
 	if report.Added != 1 || report.Impact != preview.Impact {
@@ -143,11 +150,21 @@ func TestDailyRestoreSuspendsWebOperations(t *testing.T) {
 		}
 	}
 	for _, table := range []string{"drills", "replica_drills", "inspections", "archive_checks", "replica_restores", "restore_reviews", "copy_attempts", "notice_attempts", "deliveries"} {
-		rows, e := db.Query("SELECT state FROM " + table)
+		query := "SELECT state FROM " + table
+		if table == "replica_restores" || table == "restore_reviews" {
+			query += " WHERE id IN ('restore','review')"
+		}
+		rows, e := db.Query(query)
 		must(t, e)
 		if len(rows) != 1 || rows[0][0] != "interrupted" {
 			t.Fatal(table, rows)
 		}
+	}
+	details, err := db.Query(`SELECT v.id,v.state,r.state,i.path FROM restore_reviews v
+		JOIN replica_restores r ON r.id=v.run LEFT JOIN restore_review_issues i ON i.review=v.id ORDER BY v.id`)
+	must(t, err)
+	if len(details) != 2 || strings.Join(details[0], ",") != "finished,partial,succeeded,known" || strings.Join(details[1], ",") != "review,interrupted,succeeded," {
+		t.Fatal("unexpected recovered review details", details)
 	}
 	rows, err := db.Query("SELECT state FROM outbox WHERE id='paused'")
 	must(t, err)

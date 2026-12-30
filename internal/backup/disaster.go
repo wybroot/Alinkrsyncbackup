@@ -413,6 +413,14 @@ func (s *Store) interruptRecoveredWork(impact *RecoveryImpact) error {
 		}
 		*item.count += n
 	}
+	// Review details are written in batches. Only a finished review has a
+	// complete index. Older control backups may predate the index table.
+	if tables["restore_reviews"] && tables["restore_review_issues"] {
+		if err := s.db.Exec(`DELETE FROM restore_review_issues WHERE review IN
+ (SELECT id FROM restore_reviews WHERE state IN ('queued','running','canceling'))`); err != nil {
+			return err
+		}
+	}
 	for _, table := range []string{"archive_checks", "replica_restores", "restore_reviews", "inspections"} {
 		if tables[table] {
 			if err := s.db.Exec("UPDATE " + table + " SET state='interrupted',ended=unixepoch(),phase='控制库重建，请核对原执行结果' WHERE state IN ('queued','running','canceling')"); err != nil {
