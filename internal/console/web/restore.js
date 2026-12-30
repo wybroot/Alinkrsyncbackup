@@ -2,7 +2,7 @@
 function deliveryTable(){
  return table("我的恢复记录",["创建时间 / 恢复 ID","目标 / 源版本","状态","进度或结果","操作"],(data.deliveries||[]).map(r=>{
   const report=JSON.parse(r.result||"{}");
-  const rollback=r.policy==="replace"&&["apply","rollback"].includes(r.operation)&&["succeeded","partial","failed","interrupted"].includes(r.state);
+  const rollback=r.canRollback==="true";
   const counts=rollbackCounts(report,r.operation)||deliveryCounts(r,report);
   return [when(r.created)+"<small>"+esc(r.id)+"</small>",esc(r.target)+"<small>"+esc(r.origin)+"</small>",badge(r.state),
    r.phase?progress(r)+(counts?"<small>"+counts+"</small>":""):counts||"—",

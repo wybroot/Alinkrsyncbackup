@@ -2186,8 +2186,13 @@ test("interrupted previews cannot roll back and replay reports only actual chang
  run('data.deliveries=[{id:"r",operation:"preview",policy:"replace",state:"interrupted",phase:"服务中断"}]');
  assert.doesNotMatch(run("deliveryTable()"),/回退覆盖/);
  run('data.deliveries[0].operation="apply"');
+ assert.doesNotMatch(run("deliveryTable()"),/回退覆盖/);
+ run('data.deliveries[0].canRollback="false"');
+ assert.doesNotMatch(run("deliveryTable()"),/回退覆盖/);
+ assert.match(run("deliveryTable()"),/详情/);
+ run('data.deliveries[0].canRollback="true"');
  assert.match(run("deliveryTable()"),/回退覆盖/);
- run('Object.assign(data.deliveries[0],{operation:"rollback",state:"reverted",phase:"",result:JSON.stringify({Rollback:"work",Items:3,Written:0,Unchanged:3})})');
+ run('Object.assign(data.deliveries[0],{operation:"rollback",state:"reverted",canRollback:"false",phase:"",result:JSON.stringify({Rollback:"work",Items:3,Written:0,Unchanged:3})})');
  assert.match(run("deliveryTable()"),/本次回退 0 项 · 已是原状 3 项/);
  assert.doesNotMatch(run("deliveryTable()"),/回退覆盖/);
  assert.match(run('reportHTML({Rollback:"work",Items:3,Written:1,Unchanged:2},"rollback")'),/本次回退 1 项 · 已是原状 2 项/);

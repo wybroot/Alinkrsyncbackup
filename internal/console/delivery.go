@@ -3,6 +3,7 @@ package console
 import (
 	"alinkbackup/internal/backup"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -152,6 +153,11 @@ func configDigest(d backup.Destination) string {
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
+func rollbackCandidate(operation, policy, state, before string) bool {
+	return (operation == "apply" || operation == "rollback") && policy == "replace" && before != "" &&
+		slices.Contains([]string{"succeeded", "partial", "interrupted", "failed"}, state)
+}
+
 func (c *Console) deliveryView(s session, out map[string]any) error {
 	if s.Role != "restorer" && s.Role != "admin" {
 		return nil
@@ -162,6 +168,7 @@ func (c *Console) deliveryView(s session, out map[string]any) error {
 	}
 	ds := []record{}
 	var denied []string
+	replace := make(map[string]string)
 	for name, d := range c.destinations {
 		if !s.destinationGrant(d.Allow) || d.Original != "" && scope != "*" && scope != d.Original {
 			denied = append(denied, name)
@@ -173,11 +180,32 @@ func (c *Console) deliveryView(s session, out map[string]any) error {
 		} else if d.Original != "" {
 			kind = "原服务器"
 		}
-		ds = append(ds, record{"id": name, "type": kind, "original": d.Original, "replace": fmt.Sprint(s.destinationGrant(d.Replace)), "owners": fmt.Sprint(d.Owners)})
+		allowed := s.destinationGrant(d.Replace)
+		if allowed {
+			replace[name] = configDigest(d)
+		}
+		ds = append(ds, record{"id": name, "type": kind, "original": d.Original, "replace": fmt.Sprint(allowed), "owners": fmt.Sprint(d.Owners)})
 	}
 	out["destinations"] = ds
 	rawDenied, _ := json.Marshal(denied)
-	rows, err := c.records("id origin target state phase result created policy operation", `SELECT id,origin,target,state,phase,result,created,json_extract(request,'$.Policy'),json_extract(request,'$.Operation') FROM deliveries WHERE actor=? AND `+deliveryScopeSQL+` AND target<>'' AND target NOT IN (SELECT value FROM json_each(?) WHERE value IS NOT NULL) AND coalesce(json_extract(request,'$.Role'),?)=? ORDER BY rowid DESC LIMIT 100`, s.Name, s.Scope, s.Scope, s.Scope, string(rawDenied), s.Role, s.Role)
+	rows, err := c.records("id origin target state phase result created policy operation config before", `SELECT id,origin,target,state,phase,result,created,
+ json_extract(request,'$.Policy'),json_extract(request,'$.Operation'),config,json_extract(request,'$.Before')
+ FROM deliveries WHERE actor=? AND `+deliveryScopeSQL+` AND target<>'' AND target NOT IN (SELECT value FROM json_each(?) WHERE value IS NOT NULL) AND coalesce(json_extract(request,'$.Role'),?)=? ORDER BY rowid DESC LIMIT 100`, s.Name, s.Scope, s.Scope, s.Scope, string(rawDenied), s.Role, s.Role)
+	// A read-only recovery node has no signing key. Check metadata at most
+	// once, leaving key validation and receiver checks to the actual request.
+	var checked, canSign bool
+	for _, row := range rows {
+		cfg, allowed := replace[row["target"]]
+		candidate := allowed && cfg == row["config"] && rollbackCandidate(row["operation"], row["policy"], row["state"], row["before"])
+		if candidate && !checked {
+			info, e := os.Lstat(filepath.Join(filepath.Dir(c.catalogPath), "signing.key"))
+			canSign = e == nil && info.Mode().IsRegular() && info.Size() == ed25519.SeedSize
+			checked = true
+		}
+		row["canRollback"] = fmt.Sprint(candidate && canSign)
+		delete(row, "config")
+		delete(row, "before")
+	}
 	out["deliveries"] = rows
 	return err
 }
@@ -281,7 +309,7 @@ func (c *Console) beginDelivery(s session, in deliveryInput, op string) (q backu
 				}
 				state = "running"
 			} else {
-				if (q.Operation != "apply" && q.Operation != "rollback") || q.Policy != "replace" || !slices.Contains([]string{"succeeded", "partial", "interrupted", "failed"}, rows[0][1]) || q.Before == "" {
+				if !rollbackCandidate(q.Operation, q.Policy, rows[0][1], q.Before) {
 					return denied
 				}
 				q.Expires = now() + 600

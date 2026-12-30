@@ -105,9 +105,59 @@ func TestWebRestoreAuthorizationAndRollback(t *testing.T) {
 		}
 	}
 	check("secret file")
+	checkRollback := func(t *testing.T, want string) {
+		t.Helper()
+		var dashboard struct{ Deliveries []record }
+		must(t, json.Unmarshal([]byte(ops.call(t, "GET", "dashboard", "", 200)), &dashboard))
+		if want == "" {
+			if len(dashboard.Deliveries) != 0 {
+				t.Error("history still visible without access")
+			}
+			return
+		}
+		if len(dashboard.Deliveries) != 1 || dashboard.Deliveries[0]["id"] != id {
+			t.Fatal("lost restore history")
+		}
+		row := dashboard.Deliveries[0]
+		if row["canRollback"] != want || row["config"] != "" || row["request"] != "" || row["before"] != "" {
+			t.Errorf("rollback eligibility for %s: got %q, want %q", row["state"], row["canRollback"], want)
+		}
+	}
+	checkRollback(t, "true")
+	for _, tc := range []string{"missing", "replace revoked", "changed", "access revoked"} {
+		t.Run(tc, func(t *testing.T) {
+			updated := d
+			want := "false"
+			switch tc {
+			case "replace revoked":
+				updated.Replace = nil
+			case "changed":
+				updated.Work = t.TempDir()
+			case "access revoked":
+				updated.Allow = []string{"boss"}
+				want = ""
+			}
+			if tc == "missing" {
+				delete(f.c.destinations, "original")
+			} else {
+				f.c.destinations["original"] = updated
+			}
+			defer func() { f.c.destinations["original"] = d }()
+			checkRollback(t, want)
+			ops.call(t, "POST", "restores/rollback", confirm, 403)
+			check("secret file")
+		})
+	}
+	// A read-only recovery node has a catalog but no local signing key.
+	signing := filepath.Join(f.state, "signing.key")
+	must(t, os.Rename(signing, signing+".offline"))
+	checkRollback(t, "false")
+	must(t, os.Rename(signing+".offline", signing))
+	checkRollback(t, "true")
 	must(t, os.Rename(file, file+".saved"))
 	must(t, os.WriteFile(file, []byte("newer"), 0600))
 	ops.call(t, "POST", "restores/rollback", confirm, 409)
+	checkRollback(t, "true")
 	check("newer")
 	must(t, os.Rename(file+".saved", file))
 	var reverted struct{ Report backup.DeliveryReport }
@@ -121,6 +171,7 @@ func TestWebRestoreAuthorizationAndRollback(t *testing.T) {
 		t.Fatal(rows)
 	}
 	check("live")
+	checkRollback(t, "false")
 	got := ops.call(t, "GET", "dashboard", "", 200)
 	if !strings.Contains(got, `"operation":"rollback"`) || !strings.Contains(got, "reverted") || !strings.Contains(got, "rollback reverted") {
 		t.Fatal(got)
