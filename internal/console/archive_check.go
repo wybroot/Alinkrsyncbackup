@@ -69,9 +69,13 @@ func (c *Console) prepareCheck(r *http.Request, s session, id, target string, pa
 	t := c.targets[p.Pool]
 	ctx, cancel := context.WithTimeout(backup.WithBandwidth(r.Context(), c.settings.Values.CopyKiB), archiveReadTimeout)
 	defer cancel()
+	finish := c.startPreviewRead(s, "check")
 	c.mu.Unlock()
 	plan, err := c.store.PreviewReplicaCheck(ctx, p.replicaPoint(t), paths, recursive)
 	c.mu.Lock()
+	if !finish() {
+		return nil, problem("已有更新的读回预览请求，请核对当前选择")
+	}
 	current, ok := c.current(r)
 	if !ok || current.CSRF != s.CSRF {
 		return nil, problem("会话已变化")

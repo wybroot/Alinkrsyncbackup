@@ -153,6 +153,10 @@ func (c *Console) archiveFiles(r *http.Request, s session, id string, in action)
 	var scope backup.ArchiveScope
 	var budget backup.ArchiveBudget
 	var checkErr error
+	var finish func() bool
+	if !checkOnly && (selectPaths || op == "preview") {
+		finish = c.startPreviewRead(s, "restore")
+	}
 	c.mu.Unlock()
 	switch op {
 	case "compare":
@@ -171,11 +175,14 @@ func (c *Console) archiveFiles(r *http.Request, s session, id string, in action)
 	if err == nil && reviewID != "" && scope.Files != len(paths) {
 		err = backup.ErrReplicaVerify
 	}
-	if err == nil && !checkOnly && (selectPaths || op == "preview") {
+	if err == nil && finish != nil && ctx.Err() == nil {
 		budget, checkErr = c.store.CheckArchiveDestination(dest, scope)
 	}
 	c.mu.Lock()
-	if err != nil {
+	if finish != nil && !finish() {
+		return nil, problem("已有更新的恢复预览请求，请核对当前选择")
+	}
+	if err != nil || ctx.Err() != nil {
 		return nil, problem("无法核对副本清单或所选范围，请检查版本与路径")
 	}
 	current, ok := c.current(r)

@@ -19,6 +19,7 @@ import (
 )
 
 type Console struct {
+	previewReads    map[string]string
 	checkPreviews   map[string]checkPreview
 	checkCancels    map[string]context.CancelFunc
 	reviewCancels   map[string]context.CancelFunc

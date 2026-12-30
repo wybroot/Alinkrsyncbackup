@@ -143,6 +143,23 @@ func (c *Console) availableArchive(s session, copyID, dest string) (archivePrevi
 	return p, err
 }
 
+// Start and finish under c.mu. A slower read from the same session must
+// not overwrite a newer preview, even if that preview was already used.
+func (c *Console) startPreviewRead(s session, kind string) func() bool {
+	if c.previewReads == nil {
+		c.previewReads = map[string]string{}
+	}
+	key, id := kind+":"+s.CSRF, token()
+	c.previewReads[key] = id
+	return func() bool {
+		if c.previewReads[key] != id {
+			return false
+		}
+		delete(c.previewReads, key)
+		return true
+	}
+}
+
 func (c *Console) rememberArchive(s session, p archivePreview) archivePreview {
 	if c.archivePreviews == nil {
 		c.archivePreviews = map[string]archivePreview{}
