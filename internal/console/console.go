@@ -368,16 +368,7 @@ func Open(ctx context.Context, state, path string, store *backup.Store) (*Consol
 		if e = c.db.Exec("UPDATE inspections SET state='interrupted',phase='服务中断，未确认结果',ended=unixepoch() WHERE state='running'"); e != nil {
 			return e
 		}
-		if e = db.Exec("UPDATE archive_checks SET state='interrupted',phase='服务中断，保留已完成明细',ended=unixepoch() WHERE state IN ('running','canceling')"); e != nil {
-			return e
-		}
-		if e = db.Exec("DELETE FROM restore_review_issues WHERE review IN (SELECT id FROM restore_reviews WHERE state IN ('running','canceling'))"); e != nil {
-			return e
-		}
-		if e = db.Exec("UPDATE restore_reviews SET state='interrupted',phase='服务中断，请重新复查',ended=unixepoch() WHERE state IN ('running','canceling')"); e != nil {
-			return e
-		}
-		if e = db.Exec("UPDATE replica_restores SET state='interrupted',phase='服务中断，请核对隔离目录',ended=unixepoch() WHERE state='running'"); e != nil {
+		if e = c.recoverArchiveWork(); e != nil {
 			return e
 		}
 		if e = c.recoverDrills(); e != nil {
