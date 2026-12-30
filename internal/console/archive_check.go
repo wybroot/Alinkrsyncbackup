@@ -253,16 +253,19 @@ func (c *Console) cancelCheck(s session, id string) error {
 	if err != nil {
 		return err
 	}
+	var state string
 	switch report.Run["state"] {
 	case "queued":
-		err = c.db.Exec("UPDATE archive_checks SET state='canceled',phase='用户取消',ended=unixepoch() WHERE id=?", id)
+		state = "canceled"
+		err = c.db.Exec("UPDATE archive_checks SET state=?,phase='用户取消',ended=unixepoch() WHERE id=?", state, id)
 	case "running":
-		err = c.db.Exec("UPDATE archive_checks SET state='canceling',phase='正在停止读回' WHERE id=?", id)
+		state = "canceling"
+		err = c.db.Exec("UPDATE archive_checks SET state=?,phase='正在停止读回' WHERE id=?", state, id)
 	default:
 		return problem("仅能取消排队或执行中的读回任务")
 	}
 	if err != nil {
 		return err
 	}
-	return audit(c.db, s.Name, "取消副本批量读回 "+id, report.Run["origin"])
+	return auditResult(c.db, s.Name, "取消副本批量读回 "+id, report.Run["origin"], state)
 }

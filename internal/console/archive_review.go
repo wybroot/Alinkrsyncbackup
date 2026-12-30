@@ -117,15 +117,18 @@ func (c *Console) cancelReview(s session, key string) (func(), error) {
 		return nil, err
 	}
 	var after func()
+	var state string
 	switch report.Run["state"] {
 	case "queued":
-		err = c.db.Exec("UPDATE restore_reviews SET state='canceled',phase='已取消排队',ended=unixepoch() WHERE id=?", key)
+		state = "canceled"
+		err = c.db.Exec("UPDATE restore_reviews SET state=?,phase='已取消排队',ended=unixepoch() WHERE id=?", state, key)
 	case "running":
 		cancel := c.reviewCancels[key]
 		if cancel == nil {
 			return nil, problem("复查已结束")
 		}
-		err = c.db.Exec("UPDATE restore_reviews SET state='canceling',phase='正在停止复查' WHERE id=?", key)
+		state = "canceling"
+		err = c.db.Exec("UPDATE restore_reviews SET state=?,phase='正在停止复查' WHERE id=?", state, key)
 		after = cancel
 	default:
 		return nil, problem("仅可取消排队或执行中的复查")
@@ -133,7 +136,7 @@ func (c *Console) cancelReview(s session, key string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	return after, audit(c.db, s.Name, "取消隔离目录复查 "+key, report.Run["origin"])
+	return after, auditResult(c.db, s.Name, "取消隔离目录复查 "+key, report.Run["origin"], state)
 }
 
 func (c *Console) reviewOne(parent context.Context) (bool, error) {

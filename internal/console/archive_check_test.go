@@ -96,6 +96,7 @@ func TestArchiveCheckBatch(t *testing.T) {
 	a.call(t, "POST", "copies/1/verify", "{}", 403)
 	checkBusyReplica(t, a, replicaID)
 	a.call(t, "POST", "archive-checks/"+id+"/cancel", "{}", 200)
+	checkAuditCount(t, c, "boss", id, origin, "canceled", 1)
 	if report(id).Run["state"] != "canceled" {
 		t.Fatal(report(id))
 	}
@@ -123,6 +124,8 @@ func TestArchiveCheckBatch(t *testing.T) {
 	}
 	a.call(t, "POST", "archive-checks/"+id+"/cancel", "{}", 200)
 	must(t, <-done)
+	checkAuditCount(t, c, "boss", "取消副本批量读回 "+id, origin, "recorded", 1)
+	checkAuditCount(t, c, "boss", id, origin, "canceled", 1)
 	c.settings.Values.CopyKiB = 0
 	if report(id).Run["state"] != "canceled" {
 		t.Fatal(report(id))

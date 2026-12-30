@@ -3,9 +3,20 @@ package console
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 )
+
+func checkAuditCount(t *testing.T, c *Console, actor, action, origin, outcome string, want int) {
+	t.Helper()
+	q := url.Values{"actor": {actor}, "action": {action}, "target": {origin}, "outcome": {outcome}}
+	rows, _, err := c.auditPage(session{Role: "auditor", Scope: "*"}, q, 25)
+	must(t, err)
+	if len(rows) != want {
+		t.Errorf("audit %s %s %s: got %d, want %d", actor, action, outcome, len(rows), want)
+	}
+}
 
 func TestAuditHistory(t *testing.T) {
 	f := setup(t)

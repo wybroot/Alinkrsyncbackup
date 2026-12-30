@@ -300,5 +300,5 @@ func (c *Console) cancelArchive(s session, id string) error {
 	if err = c.db.Exec("UPDATE replica_restores SET state='canceled',phase='用户取消',ended=unixepoch() WHERE id=?", id); err != nil {
 		return err
 	}
-	return audit(c.db, s.Name, "取消副本隔离恢复 "+id, rows[0][0])
+	return auditResult(c.db, s.Name, "取消副本隔离恢复 "+id, rows[0][0], "canceled")
 }

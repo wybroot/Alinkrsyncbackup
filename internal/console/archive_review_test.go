@@ -19,7 +19,7 @@ func TestArchiveReview(t *testing.T) {
 	c.destinations = map[string]backup.Destination{"safe": d}
 	replicaID := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
 	must(t, os.WriteFile(filepath.Join(f.src, "跳过"), []byte("unused"), 0600))
-	a.post(t, "jobs/"+job+"/runs", "{}")
+	origin := a.post(t, "jobs/"+job+"/runs", "{}")
 	_, err := c.runOne(t.Context())
 	must(t, err)
 	_, err = c.copyOne(t.Context())
@@ -40,6 +40,7 @@ func TestArchiveReview(t *testing.T) {
 	other.call(t, "POST", base+key+"/cancel", "{}", 403)
 	a.call(t, "POST", start, "{}", 403)
 	a.call(t, "POST", base+key+"/cancel", "{}", 200)
+	checkAuditCount(t, c, "boss", key, origin, "canceled", 1)
 	review := func(want string) reviewReport {
 		t.Helper()
 		key := a.post(t, start, "{}")

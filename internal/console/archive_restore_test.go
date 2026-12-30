@@ -139,6 +139,7 @@ func TestArchiveRestoreIndependent(t *testing.T) {
 	a.call(t, "POST", cancel, "{}", 403)
 	rest.call(t, "POST", cancel, "{}", 200)
 	rest.call(t, "POST", cancel, "{}", 403)
+	checkAuditCount(t, c, "writer", canceled, origin, "canceled", 1)
 	run := func(want string) string {
 		t.Helper()
 		id := rest.post(t, base+"apply", preview())
