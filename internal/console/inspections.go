@@ -59,6 +59,11 @@ func (c *Console) finishInspection(id, state, msg string) error {
 	return c.db.Exec("UPDATE inspections SET state=?,phase=?,ended=unixepoch(),done=CASE WHEN ?='succeeded' THEN bytes ELSE done END WHERE id=?", state, msg, state, id)
 }
 func (c *Console) inspectionProgress(id string, p backup.CopyProgress) error {
+	// A phase-only update (e.g. Object Lock confirmation) carries no
+	// measurement of bytes read during this inspection.
+	if p.Done == 0 && p.Total == 0 {
+		return c.db.Exec("UPDATE inspections SET phase=? WHERE id=?", p.Phase, id)
+	}
 	return c.db.Exec("UPDATE inspections SET phase=?,done=? WHERE id=?", p.Phase, stamp(p.Done), id)
 }
 

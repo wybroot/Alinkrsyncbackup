@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func archiveTarget(t *testing.T, s *Store) Target {
@@ -36,7 +37,19 @@ func TestIndependentArchive(t *testing.T) {
 	save(t, s, src)
 	must(t, os.RemoveAll(src))
 	var stages []string
-	_, err := s.Replicate(t.Context(), target, v.ID, func(p CopyProgress) { stages = append(stages, p.Phase) })
+	var meter StageProgress
+	_, err := s.Replicate(t.Context(), target, v.ID, func(p CopyProgress) {
+		stages = append(stages, p.Phase)
+		line := meter.Update(p, time.Now())
+		if p.Phase == "发布" {
+			if _, e := os.Stat(filepath.Join(target.Root, v.ID+".commit")); !os.IsNotExist(e) {
+				t.Fatal("expected publication to start before the receipt is written", e)
+			}
+			if line != "发布" {
+				t.Errorf("publication has no byte count before commit, got %q", line)
+			}
+		}
+	})
 	must(t, err)
 	if stages[0] != "读取源版本" || stages[len(stages)-1] != "发布" {
 		t.Fatal(stages)

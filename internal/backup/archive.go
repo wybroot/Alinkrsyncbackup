@@ -518,7 +518,9 @@ func (s *Store) publishArchive(ctx context.Context, t Target, o objects, report 
 	if err = ctx.Err(); err != nil {
 		return empty, err
 	}
-	p.emit("发布", v.Bytes, v.Entries, v)
+	// Readback is complete, but the receipt has yet to be committed and
+	// confirmed. Publication has no measurable byte progress.
+	p.emit("发布", 0, 0, Version{})
 	putErr := o.put(r.key(), data)
 	got, err := readReceipt(o, t, s.Config, v.ID)
 	if err != nil {

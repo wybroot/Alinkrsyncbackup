@@ -104,6 +104,27 @@ func TestInspectionCenter(t *testing.T) {
 	}
 }
 
+func TestInspectionKeepsReadBytesDuringLockCheck(t *testing.T) {
+	f, a, job, _ := replicaSetup(t)
+	rid := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	id := token()
+	must(t, f.c.startInspection(id, job, token(), rid, "vault", "digest", "4096", "定期"))
+	must(t, f.c.inspectionProgress(id, backup.CopyProgress{Phase: "目标读回校验", Done: 4096, Total: 4096}))
+	until := time.Now().Add(time.Hour).Unix()
+	lock := backup.CopyProgress{Phase: "Object Lock 已核验至 " + time.Unix(until, 0).UTC().Format(time.RFC3339), ProtectedUntil: until, LockedThrough: until}
+	must(t, f.c.inspectionProgress(id, lock))
+	check := func(state, phase string) {
+		t.Helper()
+		rows := inspectionsFor(t, a).Inspections
+		if len(rows) != 1 || rows[0]["state"] != state || rows[0]["phase"] != phase || rows[0]["done"] != "4096" {
+			t.Errorf("lost inspection progress in %s: %v", state, rows)
+		}
+	}
+	check("running", lock.Phase)
+	must(t, f.c.finishInspection(id, "failed", "目标标识不一致"))
+	check("failed", "目标标识不一致")
+}
+
 func TestInterruptedInspection(t *testing.T) {
 	f := setup(t)
 	a := f.login(t, "owner", "admin", "")
