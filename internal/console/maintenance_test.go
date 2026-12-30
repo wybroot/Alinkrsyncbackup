@@ -5,7 +5,9 @@ import (
 	"alinkbackup/internal/catalog"
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -505,4 +507,74 @@ func TestRecoveryDeletedSuspect(t *testing.T) {
 	check(false)
 	must(t, os.Rename(filepath.Join(pool, "snapshots", keep), filepath.Join(root, "offline")))
 	check(true)
+}
+
+func TestRetentionZoneAfterScheduleEdit(t *testing.T) {
+	f := setup(t)
+	admin := f.login(t, "boss", "admin", "")
+	operator := f.login(t, "ops", "operator", "web")
+	job := admin.job(t)
+	path := "jobs/" + job + "/retention"
+	// Two signed exports fall on different UTC days but the same Shanghai day.
+	midnight := time.Now().UTC().Add(-time.Minute).Truncate(24 * time.Hour)
+	save := func(batch string, at time.Time) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(f.src, "报告"))
+		must(t, err)
+		ready, err := json.Marshal(map[string]any{"ID": batch, "Database": "test", "Tool": "fixture", "Exported": at,
+			"Files": []any{map[string]any{"Name": "报告", "Bytes": len(data), "SHA256": fmt.Sprintf("%x", sha256.Sum256(data))}}})
+		must(t, err)
+		must(t, os.WriteFile(filepath.Join(f.src, "ready.json"), ready, 0600))
+		v, err := f.c.store.Backup(t.Context(), job, backup.Source{Local: f.src, Export: true})
+		must(t, err)
+		return v.ID
+	}
+	old := save("early", midnight.Add(-30*time.Second))
+	latest := save("late", midnight.Add(30*time.Second))
+	preview := func(body string) backup.Preview {
+		t.Helper()
+		var p backup.Preview
+		must(t, json.Unmarshal([]byte(operator.call(t, "POST", path, body, 200)), &p))
+		if len(p.Versions) != 2 || p.Versions[1].ID != old || p.Versions[0].ID != latest {
+			t.Fatal(p.Versions)
+		}
+		return p
+	}
+	apply := func(p backup.Preview, status int) {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"Policy": p.Policy, "Token": p.Token})
+		must(t, err)
+		admin.call(t, "POST", path, string(body), status)
+	}
+	const rule = `{"Policy":{"Days":4,"Enabled":true}}`
+	apply(preview(rule), 200)
+	saved := preview("{}")
+	if !saved.Versions[1].Candidate || saved.Versions[1].Expires == 0 {
+		t.Fatal(saved)
+	}
+	operator.call(t, "PUT", "jobs/"+job, strings.Replace(planBody, "Asia/Shanghai", "UTC", 1), 200)
+	var zones struct{ ScheduleZone string }
+	must(t, json.Unmarshal([]byte(operator.call(t, "POST", path, "{}", 200)), &zones))
+	if zones.ScheduleZone != "UTC" {
+		t.Fatal("missing schedule zone", zones)
+	}
+	current := preview("{}")
+	if current.Policy != saved.Policy || current.Versions[1] != saved.Versions[1] {
+		t.Errorf("schedule changed the visible cleanup decision: saved %s %+v, current %s %+v", saved.Policy.Zone, saved.Versions[1], current.Policy.Zone, current.Versions[1])
+	}
+	apply(saved, 409)
+	proposed := preview(`{"Policy":{"Days":4,"Enabled":true,"Zone":"Asia/Shanghai"}}`)
+	if proposed.Policy.Zone != "UTC" || proposed.Versions[1].Candidate {
+		t.Fatal(proposed)
+	}
+	apply(proposed, 200)
+	current = preview("{}")
+	if current.Policy != proposed.Policy || current.Versions[1].Expires != 0 {
+		t.Fatal(current)
+	}
+	must(t, f.c.store.Maintain(t.Context(), time.Now().Add(25*time.Hour)))
+	for _, id := range []string{old, latest} {
+		_, _, err := f.c.store.Verify(t.Context(), id)
+		must(t, err)
+	}
 }

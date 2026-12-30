@@ -173,6 +173,7 @@ func (c *Console) retention(s session, id string, in action) (any, func(), error
 		return nil, nil, problem("无权访问该任务")
 	}
 	zone := rows[0][1]
+	proposed := in.Policy != nil
 	if in.Policy == nil {
 		p, err := backup.Current(c.db, id, zone)
 		if err != nil {
@@ -180,7 +181,11 @@ func (c *Console) retention(s session, id string, in action) (any, func(), error
 		}
 		in.Policy = &p
 	}
-	in.Policy.Zone = zone
+	// A schedule edit does not change the administrator's saved policy.
+	// Only a proposed change or save uses the current schedule zone.
+	if proposed || in.Token != "" {
+		in.Policy.Zone = zone
+	}
 	if in.Token != "" {
 		if s.Role != "admin" {
 			return nil, nil, problem("仅管理员可保存保留策略")
@@ -194,7 +199,10 @@ func (c *Console) retention(s session, id string, in action) (any, func(), error
 		return record{"id": id}, c.notify, audit(c.db, s.Name, "更新保留策略", id)
 	}
 	view, err := backup.Plan(c.db, id, *in.Policy, time.Now())
-	return view, nil, err
+	return struct {
+		backup.Preview
+		ScheduleZone string
+	}{view, zone}, nil, err
 }
 
 func (c *Console) protect(s session, id, op string, in action) (any, func(), error) {

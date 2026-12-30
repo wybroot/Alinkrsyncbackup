@@ -1068,6 +1068,20 @@ function delayedPrimaryRetention(){
   const save=()=>$("#apply").onclick({target:$("#apply")});`);
  return run;
 }
+test("primary retention distinguishes the saved zone from a changed schedule",async()=>{
+ const run=delayedPrimaryRetention();
+ await run('const opened=retention("first");calls[0].resolve({...view,ScheduleZone:"Asia/Shanghai"});opened');
+ assert.match(run('$("#detail").innerHTML'),/任务时区已改为 Asia\/Shanghai/);
+ assert.match(run("preview.innerHTML"),/当前策略 · UTC/);
+ assert.doesNotMatch(run("preview.innerHTML"),/id="apply"/);
+ await run('const changed=submit();calls[1].resolve({...view,ScheduleZone:"Asia/Shanghai",Policy:{...view.Policy,Zone:"Asia/Shanghai"},Token:"updated"});changed');
+ assert.match(run("preview.innerHTML"),/变更预览 · Asia\/Shanghai/);
+ assert.match(run("preview.innerHTML"),/id="apply"/);
+ await run('const saving=save();calls[2].resolve({id:"first"});saving');
+ assert.equal(run("calls[2].body.Policy.Zone"),"Asia/Shanghai");
+ assert.equal(run("calls[2].body.Token"),"updated");
+});
+
 test("primary retention opens only the latest task in the original page and session",async()=>{
  const run=delayedPrimaryRetention();
  await run('const old=retention("first"),latest=retention("other");calls[1].resolve(view);latest');
