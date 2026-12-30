@@ -167,9 +167,8 @@ func (c *Console) readyRun(at time.Time) ([]string, error) {
 	}
 	for _, r := range rows {
 		message := ""
-		if active[diagnosticKind("source", r[2])].Backups {
-			message = "等待来源维护结束"
-		} else if r[5] != "" && r[6] != "succeeded" {
+		// Settle failed dependencies even when maintenance prevents starting.
+		if r[5] != "" && r[6] != "succeeded" {
 			switch r[6] {
 			case "running", "queued", "canceling":
 				message = "等待前置备份 · " + r[5]
@@ -181,7 +180,10 @@ func (c *Console) readyRun(at time.Time) ([]string, error) {
 				c.notify()
 				continue
 			}
-		} else if r[7] != "" {
+		}
+		if active[diagnosticKind("source", r[2])].Backups {
+			message = "等待来源维护结束"
+		} else if message == "" && r[7] != "" {
 			zone, e := time.LoadLocation(r[9])
 			if e != nil {
 				return nil, e

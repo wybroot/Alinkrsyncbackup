@@ -262,3 +262,58 @@ func TestDueBehindCanceledDependency(t *testing.T) {
 		t.Fatal(rows)
 	}
 }
+
+func TestDependencyFailureDuringMaintenance(t *testing.T) {
+	f := setup(t)
+	c := f.c
+	a := f.login(t, "owner", "admin", "")
+	first := a.job(t)
+	middle := a.post(t, "jobs", strings.Replace(planBody, "文档备份", "中间", 1))
+	last := a.post(t, "jobs", strings.Replace(planBody, "文档备份", "后置", 1))
+	writeFlow(t, a, middle, flowRule{Before: first}, 200)
+	writeFlow(t, a, last, flowRule{Before: middle}, 200)
+	at := time.Now()
+	groupRequest(t, a, "save", diagnosticGroup{
+		Name: "来源维护", Minutes: -1, Start: at.Unix() - 60, End: at.Unix() + 3600,
+		Window: maintenanceWindow{Backups: true}, Members: []string{diagnosticKind("source", "web")},
+	}, 200)
+	path := "jobs/" + last + "/runs"
+	old := a.post(t, path, "{}")
+	parent := a.post(t, "jobs/"+first+"/runs", "{}")
+	a.post(t, "runs/"+parent+"/cancel", "{}")
+	checkPaused := func() {
+		t.Helper()
+		ready, err := c.readyRun(at)
+		must(t, err)
+		if ready != nil {
+			t.Fatal("maintenance allowed a backup", ready)
+		}
+	}
+	// The first scan retires the middle run, the second its child.
+	for range 3 {
+		checkPaused()
+	}
+	rows, err := c.db.Query(`SELECT state,started,phase,
+ (SELECT count(*) FROM activity WHERE actor='@worker' AND target=q.id AND outcome='failed')
+ FROM queue q WHERE job IN (?,?)`, middle, last)
+	must(t, err)
+	if len(rows) != 2 {
+		t.Fatal(rows)
+	}
+	for _, r := range rows {
+		if r[0] != "failed" || r[1] != "" || !strings.Contains(r[2], "前置备份未成功") || r[3] != "1" {
+			t.Fatal("dependency not settled during maintenance", r)
+		}
+	}
+	a.key = token()
+	next := a.post(t, path, "{}")
+	if next == old {
+		t.Fatal("new request merged into failed chain")
+	}
+	checkPaused()
+	rows, err = c.db.Query("SELECT state,phase FROM queue WHERE id=?", next)
+	must(t, err)
+	if len(rows) != 1 || rows[0][0] != "queued" || rows[0][1] != "等待来源维护结束" {
+		t.Fatal("lost maintenance priority", rows)
+	}
+}
