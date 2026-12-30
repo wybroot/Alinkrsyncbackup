@@ -2,6 +2,7 @@ package console
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -60,6 +61,12 @@ func TestDownloadRevocation(t *testing.T) {
 			defer f.c.mu.Unlock()
 			delete(f.c.sessions, a.cookie.Value)
 		}
+		if stage == "cancel" {
+			ctx, cancel := context.WithCancel(req.Context())
+			defer cancel()
+			req = req.WithContext(ctx)
+			w.before = cancel
+		}
 		if stage == "before" {
 			w.before = revoke
 		}
@@ -77,6 +84,11 @@ func TestDownloadRevocation(t *testing.T) {
 		w := perform(op, "before", "secret")
 		if w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "secret") || w.Header().Get("Content-Disposition") != "" {
 			t.Fatal(op, w.Code, w.Body.Len())
+		}
+	}
+	for _, op := range []string{"explore", "browse"} {
+		if w := perform(op, "cancel", "secret"); strings.Contains(w.Body.String(), "secret") {
+			t.Errorf("%s returned file names after request cancellation", op)
 		}
 	}
 	interrupted := perform("download", "after", "secret")

@@ -36,11 +36,11 @@ func TestSignedIndexFacts(t *testing.T) {
 			_, _, err = s.Verify(t.Context(), v.ID)
 			must(t, err)
 			q := Delivery{Version: v.ID, Job: v.Job, Digest: v.Digest, Path: "keep"}
-			_, err = s.Lookup(q)
+			_, err = s.Lookup(t.Context(), q)
 			must(t, err)
 			must(t, s.db.Exec("UPDATE protection SET expires=1234"))
 			must(t, s.db.Exec(tc.change))
-			if _, err := s.Lookup(q); err == nil {
+			if _, err := s.Lookup(t.Context(), q); err == nil {
 				t.Error("cached entry accepted after index change")
 			}
 			if file, err := s.Download(t.Context(), q); err == nil {
@@ -92,18 +92,18 @@ func TestDeliveryIndexVisibility(t *testing.T) {
 			return err
 		}
 		// A concurrent reader must still see the committed ready snapshot.
-		_, err := s.Lookup(q)
+		_, err := s.Lookup(t.Context(), q)
 		return err
 	}))
-	if _, err := s.Lookup(q); err == nil {
+	if _, err := s.Lookup(t.Context(), q); err == nil {
 		t.Fatal("suspect version visible")
 	}
 	_, _, err := s.Verify(t.Context(), v.ID)
 	must(t, err)
-	_, err = s.Lookup(q)
+	_, err = s.Lookup(t.Context(), q)
 	must(t, err)
 	must(t, s.db.Exec("INSERT INTO removals VALUES(?,0)", v.ID))
-	if _, err := s.Lookup(q); err == nil {
+	if _, err := s.Lookup(t.Context(), q); err == nil {
 		t.Fatal("pending removal still visible")
 	}
 }

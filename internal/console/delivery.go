@@ -471,9 +471,9 @@ func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 		var page backup.FilePage
 		var e error
 		if in.Exact {
-			page, e = c.store.Lookup(q)
+			page, e = c.store.Lookup(r.Context(), q)
 		} else {
-			page, e = c.store.ExploreFiltered(q, base, in.Dir, in.Filter, in.Offset)
+			page, e = c.store.ExploreFiltered(r.Context(), q, base, in.Dir, in.Filter, in.Offset)
 		}
 		if e != nil {
 			fail(w, 409, "无法读取签名清单，请检查目录与版本状态")
@@ -490,7 +490,7 @@ func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.PathValue("op") == "browse" {
-		names, e := c.store.Browse(q, in.Offset)
+		names, e := c.store.Browse(r.Context(), q, in.Offset)
 		if e != nil {
 			fail(w, 409, "读取签名清单失败")
 			return

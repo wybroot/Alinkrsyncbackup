@@ -121,25 +121,25 @@ func TestPrimaryReadIsolation(t *testing.T) {
 	must(t, e)
 	req := func(v Version) Delivery { return Delivery{Job: v.Job, Version: v.ID, Digest: v.Digest, Path: "a"} }
 	must(t, s.db.Exec("UPDATE primary_locations SET pool='other' WHERE id=?", b.ID))
-	if _, err := s.Lookup(req(b)); err == nil {
+	if _, err := s.Lookup(t.Context(), req(b)); err == nil {
 		t.Fatal("changed pool identity accepted")
 	}
-	_, e = s.Lookup(req(a))
+	_, e = s.Lookup(t.Context(), req(a))
 	must(t, e)
 	must(t, s.db.Exec("UPDATE primary_locations SET pool=? WHERE id=?", s.Primaries["cold"].ID, b.ID))
 	must(t, s.db.Exec("INSERT INTO primary_locations VALUES(?,'cold',?)", a.ID, s.Primaries["cold"].ID))
-	if _, err := s.Lookup(req(a)); err == nil {
+	if _, err := s.Lookup(t.Context(), req(a)); err == nil {
 		t.Fatal("unexpected location accepted for default pool")
 	}
 	must(t, s.db.Exec("DELETE FROM primary_locations WHERE id=?", a.ID))
 	target := archiveTarget(t, s)
 	for _, pair := range [][2]Version{{a, b}, {b, a}} {
 		good, bad := pair[0], pair[1]
-		_, e = s.Browse(req(bad), 0)
+		_, e = s.Browse(t.Context(), req(bad), 0)
 		must(t, e)
 		off := s.root(bad.Primary)
 		must(t, os.Rename(off, off+".offline"))
-		_, e = s.Browse(req(good), 0)
+		_, e = s.Browse(t.Context(), req(good), 0)
 		must(t, e)
 		f, err := s.Download(ctx, req(good))
 		must(t, err)
@@ -153,7 +153,7 @@ func TestPrimaryReadIsolation(t *testing.T) {
 		must(t, e)
 		_, e = s.CopyPinned(ctx, target, good.Job, good.copyPoint(), nil)
 		must(t, e)
-		if _, err = s.Browse(req(bad), 0); err == nil {
+		if _, err = s.Browse(t.Context(), req(bad), 0); err == nil {
 			t.Fatal("offline cache hit")
 		}
 		if _, _, err = s.Verify(ctx, bad.ID); err == nil {

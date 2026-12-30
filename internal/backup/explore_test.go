@@ -1,6 +1,8 @@
 package backup
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,35 +36,35 @@ func TestExplorePagesAndSignedBase(t *testing.T) {
 		return Delivery{Version: v.ID, Job: v.Job, Digest: v.Digest}
 	}
 	base, current := version("a"), version("b")
-	first, err := s.Explore(current, nil, "folder", 0)
+	first, err := s.Explore(t.Context(), current, nil, "folder", 0)
 	must(t, err)
-	last, err := s.Explore(current, nil, "folder", first.Next)
+	last, err := s.Explore(t.Context(), current, nil, "folder", first.Next)
 	must(t, err)
 	if len(first.Items) != 100 || len(last.Items) != 5 || last.Next != 0 || last.Items[0].Path != "folder/b-100" {
 		t.Fatal(first.Next, last)
 	}
 	lookup := current
 	lookup.Path = "folder/b-104"
-	exact, err := s.Lookup(lookup)
+	exact, err := s.Lookup(t.Context(), lookup)
 	must(t, err)
 	if len(exact.Items) != 1 || exact.Items[0].Path != lookup.Path {
 		t.Fatal(exact)
 	}
 	for _, bad := range []string{"folder/b-10", "../folder", "folder/b-105", ""} {
 		lookup.Path = bad
-		if _, err = s.Lookup(lookup); err == nil {
+		if _, err = s.Lookup(t.Context(), lookup); err == nil {
 			t.Fatal(bad)
 		}
 	}
 	for n, offset := range []int{0, 100, 200} {
-		page, err := s.Explore(current, &base, "", offset)
+		page, err := s.Explore(t.Context(), current, &base, "", offset)
 		must(t, err)
 		if n == 0 && page.Items[0].Change != "deleted" || n == 1 && page.Items[5].Change != "added" || n == 2 && (len(page.Items) != 10 || page.Next != 0) {
 			t.Fatal(page)
 		}
 	}
 	for _, offset := range []int{0, 100, 105} {
-		page, err := s.ExploreFiltered(current, &base, "", "added", offset)
+		page, err := s.ExploreFiltered(t.Context(), current, &base, "", "added", offset)
 		must(t, err)
 		if len(page.Items) != min(100, 105-offset) || page.Counts["deleted"] != 105 || page.Counts["added"] != 105 || (offset == 0) != (page.Next == 100) {
 			t.Fatal(offset, page.Counts, len(page.Items), page.Next)
@@ -74,7 +76,7 @@ func TestExplorePagesAndSignedBase(t *testing.T) {
 		}
 	}
 	must(t, os.WriteFile(filepath.Join(s.version(base.Version), "manifest.jsonl"), []byte("bad"), 0600))
-	if _, err = s.Explore(current, &base, "", 0); err == nil {
+	if _, err = s.Explore(t.Context(), current, &base, "", 0); err == nil {
 		t.Fatal("stale cached comparison accepted")
 	}
 }
@@ -122,7 +124,7 @@ func TestCachedManifestRejectsNonRegularFiles(t *testing.T) {
 	s, src := setup(t)
 	v := save(t, s, src)
 	q := Delivery{Job: v.Job, Version: v.ID, Digest: v.Digest, Path: "keep"}
-	_, err := s.Lookup(q)
+	_, err := s.Lookup(t.Context(), q)
 	must(t, err)
 	path := filepath.Join(s.version(v.ID), "manifest.jsonl")
 	saved := path + ".saved"
@@ -134,13 +136,13 @@ func TestCachedManifestRejectsNonRegularFiles(t *testing.T) {
 		func() error { return os.WriteFile(path, nil, 0600) },
 	} {
 		must(t, replace())
-		if _, err = s.Lookup(q); err == nil {
+		if _, err = s.Lookup(t.Context(), q); err == nil {
 			t.Fatal("cache bypassed metadata checks")
 		}
 		must(t, os.Remove(path))
 	}
 	must(t, os.Rename(saved, path))
-	_, err = s.Lookup(q)
+	_, err = s.Lookup(t.Context(), q)
 	must(t, err)
 }
 
@@ -199,5 +201,61 @@ func TestManifestCacheLimits(t *testing.T) {
 		if unused.digest != "" || unused.entries != nil {
 			t.Fatal("evicted entry still referenced")
 		}
+	}
+}
+
+func TestBrowseCancellation(t *testing.T) {
+	s, _ := setup(t)
+	v := Version{ID: newID(), Job: "docs", Repo: s.Repo}
+	dir := s.version(v.ID)
+	must(t, os.Mkdir(dir, 0700))
+	entries := make([]Entry, 500)
+	for i := range entries {
+		entries[i] = Entry{Path: []byte(fmt.Sprintf("file-%03d", i)), Mode: unix.S_IFREG | 0600, SHA256: digest(nil)}
+	}
+	v = sealBrowseVersion(t, s, dir, v, entries)
+	path := filepath.Join(dir, "manifest.jsonl")
+	st, err := os.Stat(path)
+	must(t, err)
+	duringRead := func() context.Context {
+		ctx, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		return cancelDuringHash{ctx, cancel, path, st.Size()}
+	}
+	q := Delivery{Version: v.ID, Job: v.Job, Digest: v.Digest, Path: "file-499"}
+	if _, err := s.browse.load(duringRead(), path, v.Digest); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cold decode not canceled: %v", err)
+	}
+	if _, err := s.browse.load(t.Context(), path, digest(nil)); err == nil {
+		t.Fatal("decoded data accepted under a different digest")
+	}
+	if s.browse.loading != nil || len(s.browse.recent) != 0 {
+		t.Fatal("interrupted or invalid decode retained")
+	}
+	page, err := s.Lookup(t.Context(), q)
+	must(t, err)
+	if len(page.Items) != 1 || page.Items[0].Path != q.Path {
+		t.Fatal(page)
+	}
+	if got, err := s.Lookup(duringRead(), q); !errors.Is(err, context.Canceled) || len(got.Items) != 0 {
+		t.Fatal("warm lookup ignored cancellation during manifest verification", err)
+	}
+	got, err := s.Browse(t.Context(), q, 0)
+	must(t, err)
+	if len(got.Names) != 1 || got.Names[0] != q.Path {
+		t.Fatal(got)
+	}
+}
+
+func TestManifestCacheBusy(t *testing.T) {
+	cache := manifestIndex{loading: make(chan struct{})}
+	cache.remember(indexedManifest{digest: "ready"})
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if got, err := cache.load(ctx, "", "ready"); err != nil || got.digest != "ready" {
+		t.Fatal("cache hit blocked by unrelated decode", err)
+	}
+	if _, err := cache.load(ctx, "", "waiting"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("wait for cold decode ignored request deadline", err)
 	}
 }

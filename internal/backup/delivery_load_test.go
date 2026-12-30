@@ -57,12 +57,12 @@ func TestBrowseSignedPages(t *testing.T) {
 	}
 	v = sealBrowseVersion(t, s, dir, v, entries)
 	q := Delivery{Version: v.ID, Digest: v.Digest, Job: v.Job, Path: "合同"}
-	page, err := s.Browse(q, 0)
+	page, err := s.Browse(t.Context(), q, 0)
 	must(t, err)
 	if page.Next != 100 || len(page.Names) != 100 {
 		t.Fatal(page.Next, len(page.Names))
 	}
-	page, err = s.Browse(q, page.Next)
+	page, err = s.Browse(t.Context(), q, page.Next)
 	must(t, err)
 	if page.Next != 200 || page.Names[0] != "合同/000100.txt" {
 		t.Fatal(page)
@@ -72,7 +72,7 @@ func TestBrowseSignedPages(t *testing.T) {
 		for n := range latencies {
 			start := time.Now()
 			offset := n * 1000
-			page, err = s.Browse(q, offset)
+			page, err = s.Browse(t.Context(), q, offset)
 			must(t, err)
 			if len(page.Names) != 100 || page.Names[0] != string(entries[offset].Path) {
 				t.Fatal("incorrect page", n)
@@ -83,7 +83,7 @@ func TestBrowseSignedPages(t *testing.T) {
 		t.Logf("100000 entries, 100 queries, 100 per page, p95=%s max=%s", latencies[94], latencies[99])
 	}
 	must(t, os.WriteFile(filepath.Join(dir, "manifest.jsonl"), []byte("corrupt"), 0600))
-	if _, err = s.Browse(q, 0); err == nil {
+	if _, err = s.Browse(t.Context(), q, 0); err == nil {
 		t.Fatal("cached names hid corrupted manifest")
 	}
 }
@@ -118,7 +118,7 @@ func TestCompareSignedPages(t *testing.T) {
 	check := func(offset int) time.Duration {
 		t.Helper()
 		start := time.Now()
-		page, err := s.ExploreFiltered(current, &base, "", "content", offset)
+		page, err := s.ExploreFiltered(t.Context(), current, &base, "", "content", offset)
 		must(t, err)
 		if len(page.Items) != 100 || page.Items[0].Path != fmt.Sprintf("合同/%06d.txt", 2*offset) || page.Counts["content"] != count/2 || page.Counts["metadata"] != count/2 {
 			t.Fatal(offset, page.Counts)
@@ -166,7 +166,7 @@ func TestConcurrentComparisonEviction(t *testing.T) {
 				prev := (i + 1 + j%(clients-1)) % clients
 				offset := (count - 100) * j / (rounds - 1)
 				begin := time.Now()
-				page, err := s.ExploreFiltered(versions[i], &versions[prev], "", "metadata", offset)
+				page, err := s.ExploreFiltered(t.Context(), versions[i], &versions[prev], "", "metadata", offset)
 				if err == nil && (len(page.Items) != 100 || page.Counts["metadata"] != count || page.Items[0].Previous == nil || page.Items[0].Previous.UID != uint32(prev+1) || page.Items[0].Attributes.UID != uint32(i+1) || page.Items[0].Path != fmt.Sprintf("dir/%06d", offset)) {
 					err = fmt.Errorf("wrong page for %d vs %d at %d", i, prev, offset)
 				}

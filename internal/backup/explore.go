@@ -3,9 +3,12 @@ package backup
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -75,8 +78,9 @@ func selectEntries(entries []Entry, path string, paths []string) ([]Entry, error
 }
 
 type manifestIndex struct {
-	mu     sync.Mutex
-	recent []indexedManifest
+	mu      sync.Mutex
+	recent  []indexedManifest
+	loading chan struct{}
 }
 type indexedManifest struct {
 	digest  string
@@ -106,41 +110,89 @@ func (cache *manifestIndex) remember(index indexedManifest) {
 
 // Recheck the signed snapshot and on-disk digest on every page, including
 // cache hits. Parsed entries are immutable and shared by concurrent readers.
-func (s *Store) indexed(q Delivery) (indexedManifest, error) {
+func (s *Store) indexed(ctx context.Context, q Delivery) (indexedManifest, error) {
 	var index indexedManifest
+	if err := ctx.Err(); err != nil {
+		return index, err
+	}
 	if !idPattern.MatchString(q.Version) {
 		return index, errors.New("无效版本")
 	}
 	if err := s.checkPrimary(s.location(q.Version)); err != nil {
 		return index, err
 	}
-	v, err := s.record(s.version(q.Version), q.Version)
+	v, err := s.recordContext(ctx, s.version(q.Version), q.Version)
+	if ctx.Err() != nil {
+		return index, ctx.Err()
+	}
 	if err != nil || v.Job != q.Job || v.Digest != q.Digest {
 		return index, errors.New("版本签名无效")
 	}
-	if err := s.checkDeliveryIndex(context.Background(), v); err != nil {
+	if err := s.checkDeliveryIndex(ctx, v); err != nil {
 		return index, err
 	}
-	cache := &s.browse
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	for i, item := range cache.recent {
-		if item.digest == v.Digest {
-			copy(cache.recent[1:i+1], cache.recent[:i])
-			cache.recent[0] = item
-			return item, nil
+	return s.browse.load(ctx, filepath.Join(s.version(q.Version), "manifest.jsonl"), v.Digest)
+}
+
+// Limit cold decodes to one per store without blocking cache hits. A waiter
+// can leave immediately when its HTTP request goes away.
+func (cache *manifestIndex) load(ctx context.Context, path, digest string) (indexedManifest, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return indexedManifest{}, err
 		}
+		cache.mu.Lock()
+		for i, item := range cache.recent {
+			if item.digest == digest {
+				copy(cache.recent[1:i+1], cache.recent[:i])
+				cache.recent[0] = item
+				cache.mu.Unlock()
+				return item, nil
+			}
+		}
+		if done := cache.loading; done != nil {
+			cache.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return indexedManifest{}, ctx.Err()
+			case <-done:
+				continue
+			}
+		}
+		cache.loading = make(chan struct{})
+		cache.mu.Unlock()
+
+		index, err := decodeIndex(ctx, path, digest)
+		cache.mu.Lock()
+		if err == nil {
+			cache.remember(index)
+		}
+		close(cache.loading)
+		cache.loading = nil
+		cache.mu.Unlock()
+		return index, err
 	}
-	raw, err := readRegular(filepath.Join(s.version(q.Version), "manifest.jsonl"))
-	if err != nil || digest(raw) != v.Digest {
-		return index, errors.New("清单摘要不符")
+}
+
+// Hash the bytes actually decoded as well as checking the signed record
+// above. Never cache a partial manifest or one replaced between reads.
+func decodeIndex(ctx context.Context, path, digest string) (indexedManifest, error) {
+	f, err := openRegular(path)
+	if err != nil {
+		return indexedManifest{}, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	index.digest = v.Digest
-	for dec.More() {
+	defer f.Close()
+	sum := sha256.New()
+	dec := json.NewDecoder(io.TeeReader(readbackReader{ctx, f}, sum))
+	index := indexedManifest{digest: digest}
+	for {
 		var e Entry
-		if err := dec.Decode(&e); err != nil {
-			return index, err
+		err := dec.Decode(&e)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return indexedManifest{}, err
 		}
 		if !utf8.Valid(e.Path) {
 			index.hidden++
@@ -148,7 +200,12 @@ func (s *Store) indexed(q Delivery) (indexedManifest, error) {
 		}
 		index.entries = append(index.entries, e)
 	}
-	cache.remember(index)
+	if err := ctx.Err(); err != nil {
+		return indexedManifest{}, err
+	}
+	if hex.EncodeToString(sum.Sum(nil)) != digest {
+		return indexedManifest{}, errors.New("清单摘要不符")
+	}
 	return index, nil
 }
 
@@ -157,16 +214,19 @@ type Matches struct {
 	Next  int
 }
 
-func (s *Store) Browse(q Delivery, offset int) (Matches, error) {
+func (s *Store) Browse(ctx context.Context, q Delivery, offset int) (Matches, error) {
 	page := Matches{Names: []string{}}
 	if offset < 0 {
 		return page, errors.New("无效页码")
 	}
-	index, err := s.indexed(q)
+	index, err := s.indexed(ctx, q)
 	if err != nil {
 		return page, err
 	}
 	for n := offset; n < len(index.entries); n++ {
+		if n%1024 == 0 && ctx.Err() != nil {
+			return Matches{}, ctx.Err()
+		}
 		name := string(index.entries[n].Path)
 		if !strings.Contains(name, q.Path) {
 			continue
@@ -177,7 +237,7 @@ func (s *Store) Browse(q Delivery, offset int) (Matches, error) {
 		}
 		page.Names = append(page.Names, name)
 	}
-	return page, nil
+	return page, ctx.Err()
 }
 
 type FileItem struct {
@@ -217,12 +277,12 @@ func entryDifference(current, base Entry) string {
 }
 
 // Lookup resolves a single path, even when many similar names precede it.
-func (s *Store) Lookup(q Delivery) (FilePage, error) {
+func (s *Store) Lookup(ctx context.Context, q Delivery) (FilePage, error) {
 	var page FilePage
 	if !validRelative(q.Path) {
 		return page, errors.New("无效路径")
 	}
-	index, err := s.indexed(q)
+	index, err := s.indexed(ctx, q)
 	if err != nil {
 		return page, err
 	}
@@ -236,16 +296,16 @@ func (s *Store) Lookup(q Delivery) (FilePage, error) {
 
 // Explore lists one directory, searches all paths, or merges two sorted
 // manifests to show changes from base to q. Deleted paths are display-only.
-func (s *Store) Explore(q Delivery, base *Delivery, dir string, offset int) (FilePage, error) {
-	return s.ExploreFiltered(q, base, dir, "", offset)
+func (s *Store) Explore(ctx context.Context, q Delivery, base *Delivery, dir string, offset int) (FilePage, error) {
+	return s.ExploreFiltered(ctx, q, base, dir, "", offset)
 }
 
-func (s *Store) ExploreFiltered(q Delivery, base *Delivery, dir, filter string, offset int) (FilePage, error) {
+func (s *Store) ExploreFiltered(ctx context.Context, q Delivery, base *Delivery, dir, filter string, offset int) (FilePage, error) {
 	page := FilePage{Items: []FileItem{}}
 	if offset < 0 || filter != "" && (base == nil || !ValidChangeFilter(filter)) || dir != "" && (!validRelative(dir) || q.Path != "" || base != nil) {
 		return page, errors.New("无效目录或页码")
 	}
-	current, err := s.indexed(q)
+	current, err := s.indexed(ctx, q)
 	if err != nil {
 		return page, err
 	}
@@ -254,12 +314,13 @@ func (s *Store) ExploreFiltered(q Delivery, base *Delivery, dir, filter string, 
 		if base.Job != q.Job || base.Version == q.Version {
 			return page, errors.New("请选择同一任务的不同版本")
 		}
-		old, err = s.indexed(*base)
+		old, err = s.indexed(ctx, *base)
 		if err != nil {
 			return page, err
 		}
 	}
-	return filePage(current, old, base != nil, q.Path, dir, filter, offset), nil
+	page = filePage(current, old, base != nil, q.Path, dir, filter, offset)
+	return page, ctx.Err()
 }
 
 func filePage(current, old indexedManifest, compare bool, query, dir, filter string, offset int) FilePage {
