@@ -385,3 +385,55 @@ func TestRecoveredScheduledCopy(t *testing.T) {
 		t.Fatal("manual retry did not queue the original version", rows)
 	}
 }
+
+func TestRecoveryIntegrityIncidents(t *testing.T) {
+	f := setup(t)
+	a := f.login(t, "boss", "admin", "")
+	job := a.job(t)
+	save := func() string {
+		t.Helper()
+		a.key = token()
+		id := a.post(t, "jobs/"+job+"/runs", "{}")
+		_, err := f.c.runOne(t.Context())
+		must(t, err)
+		return id
+	}
+	first, second := save(), save()
+	root := t.TempDir()
+	healthy, flagged, key := filepath.Join(root, "healthy"), filepath.Join(root, "flagged"), filepath.Join(root, "key")
+	seed := make([]byte, 32)
+	_, err := rand.Read(seed)
+	must(t, err)
+	must(t, os.WriteFile(key, seed, 0600))
+	must(t, f.c.store.SaveControl(healthy, key, f.path))
+	must(t, f.c.db.Exec("UPDATE snapshots SET status='suspect' WHERE id=?", first))
+	must(t, f.c.store.SaveControl(flagged, key, f.path))
+	pool := f.c.store.Pool
+	f.c.store.Close()
+	check := func(archive, total, active, suspect string) {
+		t.Helper()
+		dest := filepath.Join(t.TempDir(), "node")
+		report, err := backup.Recover(t.Context(), dest, "", archive, key)
+		must(t, err)
+		if report.Verified+len(report.Quarantined) != 2 || strings.Join(report.Quarantined, ",") != suspect {
+			t.Fatal(report)
+		}
+		db, err := catalog.Open(filepath.Join(dest, "catalog.db"), false)
+		must(t, err)
+		defer db.Close()
+		rows, err := db.Query(`SELECT count(*),count(*) FILTER (WHERE closed IS NULL),
+			(SELECT group_concat(id) FROM snapshots WHERE status='suspect')
+			FROM incidents WHERE job=? AND kind='integrity'`, job)
+		must(t, err)
+		if len(rows) != 1 || rows[0][0] != total || rows[0][1] != active || rows[0][2] != suspect {
+			t.Errorf("unexpected integrity history %v, want total=%s open=%s suspect=%s", rows, total, active, suspect)
+		}
+	}
+	check(healthy, "0", "0", "")
+	check(flagged, "1", "0", "")
+	// A newly missing snapshot must keep an existing job incident open,
+	// even if the originally suspect snapshot now verifies.
+	must(t, os.Rename(filepath.Join(pool, "snapshots", second), filepath.Join(root, "offline")))
+	check(healthy, "1", "1", second)
+	check(flagged, "1", "1", second)
+}

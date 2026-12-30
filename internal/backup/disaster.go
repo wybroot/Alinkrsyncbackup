@@ -564,7 +564,6 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 			"DELETE FROM removals", "DELETE FROM retention", "DELETE FROM alarms",
 			"UPDATE runs SET state='failed',error='控制库重建' WHERE state='running'",
 			"UPDATE protection SET expires=0,locked=1,requested=0",
-			"UPDATE snapshots SET status='suspect'",
 		} {
 			if err := s.db.Exec(q); err != nil {
 				return err
@@ -632,20 +631,21 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 				return err
 			}
 		}
+		var recovered []string
 		for _, v := range versions {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			if existing[v.ID] {
-				match, err := s.matchesIndex(v)
+				status, err := s.indexStatus(s.db, v)
 				if err != nil {
 					return err
 				}
-				if !match {
+				if status == "" {
 					return fmt.Errorf("控制库与签名冲突 %s", v.ID)
 				}
-				if err := s.db.Exec("UPDATE snapshots SET status='ready' WHERE id=?", v.ID); err != nil {
-					return err
+				if status != "ready" {
+					recovered = append(recovered, v.ID)
 				}
 				delete(existing, v.ID)
 			} else {
@@ -672,9 +672,19 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 			report.Verified++
 			report.Pools[recoveryPoolName(s.location(v.ID))].Verified++
 		}
+		// Status changes trigger job-wide integrity incidents. Quarantine only
+		// unmatched snapshots, before clearing any prior suspect status.
 		for id := range existing {
+			if err := s.db.Exec("UPDATE snapshots SET status='suspect' WHERE id=?", id); err != nil {
+				return err
+			}
 			if reasons[id] == "" {
 				reasons[id] = "missing"
+			}
+		}
+		for _, id := range recovered {
+			if err := s.db.Exec("UPDATE snapshots SET status='ready' WHERE id=?", id); err != nil {
+				return err
 			}
 		}
 		for id := range reasons {
