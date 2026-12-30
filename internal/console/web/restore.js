@@ -31,7 +31,8 @@ function reportHTML(r,operation){
  else if(r.State!=="failed"||r.Items||r.Written){
   const writes=operation==="preview"||r.State==="preview"?"":" · 已写 "+esc(r.Written)+" 项";
   summary=`<p>共 ${esc(r.Items)} 项 · ${size(r.Bytes)} · 可用 ${size(r.Free)}</p>
-   <p>重名 ${esc(r.Conflicts)} 项${writes} · 跳过或属性差异 ${esc(r.Skipped)} 项</p>`;
+   <p>重名 ${esc(r.Conflicts)} 项${writes} · 跳过或属性差异 ${esc(r.Skipped)} 项</p>
+   ${r.Replacements==null?"":"<p>计划覆盖 "+esc(r.Replacements)+" 个普通文件</p>"}`;
  }
  return `${summary}
  ${r.Rollback?"<small>回退记录 "+esc(r.Rollback)+"</small>":""}

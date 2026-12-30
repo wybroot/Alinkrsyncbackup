@@ -2320,6 +2320,21 @@ test("download records and unconfirmed deliveries do not imply a confirmed zero 
  assert.doesNotMatch(preview,/已写 0 项/);
 });
 
+test("restore preview distinguishes planned regular file replacements from skipped links",()=>{
+ const {run}=consoleUI();
+ const report={State:"preview",Items:101,Conflicts:101,Skipped:100,Written:0,Bytes:8,Free:4096,
+  Details:Array(100).fill("重名 · 在线恢复跳过链接")};
+ const render=()=>run('reportHTML('+JSON.stringify(report)+')');
+ assert.doesNotMatch(render(),/计划覆盖/);
+ report.Replacements=1;
+ assert.match(render(),/计划覆盖 1 个普通文件/);
+ assert.match(render(),/重名 101 项/);
+ Object.assign(report,{Items:100,Conflicts:100,Replacements:0,Bytes:0});
+ assert.match(render(),/计划覆盖 0 个普通文件/);
+ report.State="failed";
+ assert.doesNotMatch(render(),/已覆盖/);
+});
+
 test("restore details keep attribute warnings visible and escape names at the display limit",()=>{
  const {run}=consoleUI();
  const report={Items:106,Conflicts:105,Written:1,Skipped:106,Bytes:10,Free:2048,
