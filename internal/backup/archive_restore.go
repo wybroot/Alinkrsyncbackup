@@ -72,7 +72,9 @@ func (s *Store) RestoreReplica(ctx context.Context, point ReplicaPoint, d Destin
 	dest := filepath.Join(d.Root, "archive-"+run)
 	out.RestoreResult, err = restoreTreeFrom(ctx, v.ID, entries, "", dest, dirs, d.Owners, func(path string, e Entry) error {
 		reader.progress = nil
-		if offsets != nil {
+		// An empty file has no volume dependency. Still create it and
+		// verify its digest against the authenticated entry below.
+		if offsets != nil && e.Size > 0 {
 			if err := reader.advanceTo(offsets[string(e.Path)]); err != nil {
 				return err
 			}

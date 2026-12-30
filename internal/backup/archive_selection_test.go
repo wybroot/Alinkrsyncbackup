@@ -71,6 +71,41 @@ func TestArchiveSelectedCrossPart(t *testing.T) {
 	if string(b) != "across" {
 		t.Fatal(string(b))
 	}
+
+	// az follows three bytes of ab in the last volume, but has no bytes
+	// of its own. Only ab depends on that volume.
+	parts, err := filepath.Glob(filepath.Join(target.Root, "*-00000002.bin"))
+	must(t, err)
+	if len(parts) != 1 {
+		t.Fatal("expected a third volume")
+	}
+	must(t, os.Rename(parts[0], parts[0]+".offline"))
+	blocked := newID()
+	_, err = s.RestoreReplica(t.Context(), point, d, blocked, []string{"ab"}, nil, func() error {
+		t.Fatal("incomplete file reached publication")
+		return nil
+	})
+	if err == nil {
+		t.Fatal("missing volume accepted for nonempty file")
+	}
+	if _, err = os.Stat(filepath.Join(d.Root, "archive-"+blocked)); !os.IsNotExist(err) {
+		t.Fatal("incomplete file published")
+	}
+	empty := newID()
+	var last CopyProgress
+	result, err = s.RestoreReplica(t.Context(), point, d, empty, []string{"az"}, func(p CopyProgress) {
+		last = p
+	}, func() error { return nil })
+	must(t, err)
+	if result.State != "succeeded" || result.VerifiedFiles != 1 || result.VerifiedBytes != 0 ||
+		last.Entries != 1 || last.Count != 1 || last.Done != 0 || last.Total != 0 {
+		t.Fatal(result, last)
+	}
+	info, err := os.Stat(filepath.Join(d.Root, "archive-"+empty, "az"))
+	must(t, err)
+	if !info.Mode().IsRegular() || info.Size() != 0 || info.Mode().Perm() != 0600 {
+		t.Fatal(info)
+	}
 }
 
 func TestCanceledReplicaBrowse(t *testing.T) {
