@@ -79,6 +79,35 @@ func TestInstallationPublishDirectoryChange(t *testing.T) {
 	}
 }
 
+func TestInstallationRenameTakenDuringTransfer(t *testing.T) {
+	p := AgentPolicy{Root: t.TempDir(), Work: privateWork(t)}
+	i := testInstallation(t, p, Delivery{ID: newID(), Policy: "rename", Operation: "apply"})
+	must(t, os.WriteFile(filepath.Join(p.Root, "report"), []byte("live"), 0600))
+	entry := func(name string) Entry {
+		return Entry{Path: []byte(name), Mode: unix.S_IFREG | 0600, Size: 3, SHA256: digest([]byte("new"))}
+	}
+	must(t, i.plan(t.Context(), []Entry{entry("first"), entry("report")}))
+	i.Before = i.result.Before
+	// Another writer takes the proposed name after the receiver has
+	// accepted the plan. The original report itself is unchanged.
+	alternate := "report.restored-" + i.ID
+	must(t, os.WriteFile(filepath.Join(p.Root, alternate), []byte("other"), 0600))
+	err := i.apply(t.Context(), strings.NewReader("newnew"))
+	if !errors.Is(err, changed) || i.result.Written != 0 {
+		t.Errorf("wanted refusal before first write, got written=%d err=%v", i.result.Written, err)
+	}
+	if _, err = os.Stat(filepath.Join(p.Root, "first")); !os.IsNotExist(err) {
+		t.Error("an earlier file was published despite a known collision")
+	}
+	for name, want := range map[string]string{"report": "live", alternate: "other"} {
+		got, err := os.ReadFile(filepath.Join(p.Root, name))
+		must(t, err)
+		if string(got) != want {
+			t.Errorf("unexpected contents of %s", name)
+		}
+	}
+}
+
 func TestInstallationStagingMovedDuringTransfer(t *testing.T) {
 	i := syncTestPlan(t, false)
 	other := t.TempDir()

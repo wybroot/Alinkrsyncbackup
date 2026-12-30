@@ -50,6 +50,21 @@ func beneath(root int, path string, flags int) (int, error) {
 func directory(root int, path string) (int, error) {
 	return beneath(root, path, unix.O_RDONLY|unix.O_DIRECTORY)
 }
+
+// An alternate name must be absent. Never read a file that another writer
+// may have put there since preview.
+func checkAlternateName(root int, name string) error {
+	fd, err := beneath(root, name, unix.O_PATH|unix.O_NOFOLLOW)
+	if errors.Is(err, unix.ENOENT) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	unix.Close(fd)
+	return unix.EEXIST
+}
+
 func stateAt(ctx context.Context, root int, name string) (fileState, error) {
 	var s fileState
 	fd, err := beneath(root, name, unix.O_RDONLY|unix.O_NONBLOCK)
@@ -180,14 +195,11 @@ func (i *installation) plan(ctx context.Context, entries []Entry) error {
 				}
 				if m.Action == "rename" {
 					m.Name = name + ".restored-" + i.ID
-					s, err := stateAt(ctx, i.root, m.Name)
-					if ctx.Err() != nil {
-						return ctx.Err()
-					}
+					err := checkAlternateName(i.root, m.Name)
 					if errors.Is(err, unix.ENAMETOOLONG) {
 						return fmt.Errorf("%q 添加另存后缀后文件名或路径过长，请选择隔离目录恢复", name)
 					}
-					if err != nil || s.Inode != 0 || names[m.Name] {
+					if err != nil || names[m.Name] {
 						return errors.New("另存文件名冲突")
 					}
 					names[m.Name] = true
@@ -344,6 +356,9 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 			return ctx.Err()
 		}
 		if e != nil || st != m.Old {
+			return changed
+		}
+		if m.Action == "rename" && checkAlternateName(i.root, m.Name) != nil {
 			return changed
 		}
 	}
