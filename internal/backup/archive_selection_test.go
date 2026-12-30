@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestArchiveSelectedCrossPart(t *testing.T) {
@@ -133,5 +135,63 @@ func TestCanceledReplicaBrowse(t *testing.T) {
 	must(t, err)
 	if len(page.Items) != 1 || page.Items[0].Path != "after" {
 		t.Fatal("fresh comparison after cancellation", page)
+	}
+}
+
+func TestRestoreDirectoryWithHiddenName(t *testing.T) {
+	s, src := setup(t)
+	const dir = "报告"
+	const hidden = "原始-\xff"
+	const visible = "原始-\ufffd"
+	must(t, os.Mkdir(filepath.Join(src, dir), 0750))
+	want := map[string]string{hidden: "raw", visible: "visible"}
+	for name, data := range want {
+		must(t, os.WriteFile(filepath.Join(src, dir, name), []byte(data), 0640))
+	}
+	ctx := t.Context()
+	v := save(t, s, src)
+	point := ReplicaPoint{Target: archiveTarget(t, s), Job: v.Job, CopyPoint: v.copyPoint()}
+	_, err := s.Replicate(ctx, point.Target, v.ID, nil)
+	must(t, err)
+	must(t, os.Rename(src, src+".offline"))
+	q := Delivery{ID: newID(), Version: v.ID, Job: v.Job, Digest: v.Digest, Policy: "skip", Target: "docs", Operation: "preview", Expires: time.Now().Unix() + 600}
+	main, err := s.Explore(ctx, q, nil, dir, 0)
+	must(t, err)
+	replica, err := s.ExploreReplica(ctx, point, dir, "", 0)
+	must(t, err)
+	for _, page := range []FilePage{main, replica} {
+		if page.Hidden != 1 || len(page.Items) != 1 || page.Items[0].Path != dir+"/"+visible {
+			t.Fatal(page)
+		}
+	}
+	d := Destination{Root: t.TempDir(), Work: privateWork(t), Isolated: true}
+	q.Paths = []string{dir}
+	if _, err = s.Deliver(ctx, d, q, nil); err == nil || !strings.Contains(err.Error(), "非 UTF-8") {
+		t.Errorf("expected online preview to explain the hidden path, got %v", err)
+	}
+	q.Paths = []string{dir + "/" + visible}
+	_, err = s.Deliver(ctx, d, q, nil)
+	must(t, err)
+	files, err := os.ReadDir(d.Root)
+	must(t, err)
+	if len(files) != 0 {
+		t.Fatal("preview wrote files")
+	}
+
+	// Neither isolated restore may merge raw bytes with a literal U+FFFD.
+	dest := filepath.Join(t.TempDir(), "primary")
+	_, err = s.Restore(ctx, v.ID, dir, dest, false)
+	must(t, err)
+	run := newID()
+	_, err = s.RestoreReplica(ctx, point, d, run, []string{dir}, nil, func() error { return nil })
+	must(t, err)
+	for _, root := range []string{dest, filepath.Join(d.Root, "archive-"+run)} {
+		for name, data := range want {
+			got, err := os.ReadFile(filepath.Join(root, dir, name))
+			must(t, err)
+			if string(got) != data {
+				t.Errorf("incorrect content for %q", name)
+			}
+		}
 	}
 }

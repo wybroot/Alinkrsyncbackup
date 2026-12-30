@@ -148,7 +148,7 @@ function restoreEditor(id,initial=null){
    const parts=query.Dir?query.Dir.split("/"):[];
    location.innerHTML=flat?'<p class="hint">'+(query.Compare?"仅显示差异。打开基准版本可查看已删除的文件或目录，切换时清空勾选。":query.Exact?"基准版本中的原路径":"搜索结果")+(query.Path?" · "+esc(query.Path):"")+'</p>':
     '<div class="file-crumbs">'+["根目录",...parts].map((p,n)=>'<button type="button" data-level="'+n+'">'+esc(p)+'</button>').join(" / ")+"</div>";
-   if(result.Hidden)location.innerHTML+='<p class="alert">清单中有 '+result.Hidden+' 个非 UTF-8 路径无法在网页显示。</p>';
+   if(result.Hidden)location.innerHTML+='<p class="alert">清单中有 '+result.Hidden+' 个非 UTF-8 路径无法在网页显示。主池在线恢复不能包含这些路径，请单选可见文件，或联系管理员用命令行隔离恢复。</p>';
    results.innerHTML=fileRows(items,chosen,flat);
    if(!scope)results.querySelectorAll("[data-pick]").forEach(box=>box.remove());
    results.scrollTop=0;

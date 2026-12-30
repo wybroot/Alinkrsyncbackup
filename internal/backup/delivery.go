@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
@@ -223,6 +224,13 @@ func (s *Store) DeliverAuthorized(ctx context.Context, d Destination, q Delivery
 		env.Entries, err = s.selected(ctx, q)
 		if err != nil {
 			return report, err
+		}
+		// The receiver's journal stores names as JSON strings. A directory
+		// selection may include byte paths hidden by the web browser.
+		for _, entry := range env.Entries {
+			if !utf8.Valid(entry.Path) {
+				return report, errors.New("所选范围包含非 UTF-8 路径，主池在线恢复不支持。请单选可见文件，或联系管理员用命令行隔离恢复")
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {

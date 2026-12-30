@@ -416,6 +416,12 @@ async function openDeletedPath({removeDestination,changed}={}){
  run('$("#fileResults").onchange({target:{dataset:{pick:"0"},checked:true}})');
  return run;
 }
+test("primary restore explains hidden names without blocking visible choices",async()=>{
+ const run=await openDeletedPath();
+ await run('api=async()=>({Items:[file],Hidden:1});$("#fileHome").onclick()');
+ assert.match(run('$("#fileLocation").innerHTML'),/1 个非 UTF-8 路径.*单选可见文件.*命令行隔离恢复/);
+ assert.match(run('$("#fileResults").innerHTML'),/data-pick/);
+});
 test("opening a deleted path previews the base version in the chosen primary restore destination",async()=>{
  const run=await openDeletedPath();
  assert.equal(run("target.value"),"beta");
