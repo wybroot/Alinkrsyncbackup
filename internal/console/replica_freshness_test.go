@@ -229,6 +229,37 @@ func TestReplicaAvailabilityAcrossViews(t *testing.T) {
 		}
 	}
 	check("healthy", latest, 2, "")
+	checked, err := c.db.Query("SELECT checked,data_time FROM copies ORDER BY id")
+	must(t, err)
+	must(t, c.db.Exec("UPDATE copies SET checked=unixepoch()+3600 WHERE id=2"))
+	check("future check", old, 1, "时间")
+	var coverage coverageReport
+	must(t, json.Unmarshal([]byte(a.call(t, "GET", "replicas/"+rep+"/coverage", "", 200)), &coverage))
+	if coverage.Counts["unverified"] != 1 || coverage.Counts["succeeded"] != 1 {
+		t.Error("future check counted in coverage", coverage.Counts)
+	}
+	at, err := time.Parse(time.RFC3339Nano, checked[1][1])
+	must(t, err)
+	must(t, c.db.Exec("UPDATE copies SET checked=? WHERE id=2", stamp(at.Unix()-1)))
+	check("check before data", old, 1, "时间")
+	preview, err := c.replicaRetention(session{Role: "admin", Name: "boss", Scope: "*"}, rep, action{ReplicaPolicy: &replicaPolicy{Enabled: true, Recent: 1}})
+	must(t, err)
+	if preview.(replicaPreview).Candidates != 0 {
+		t.Error("a copy checked before its data time authorized cleanup")
+	}
+	run := a.post(t, "replicas/"+rep+"/drills/run", "{}")
+	ran, err := c.runDrillLane(t.Context(), copyLane)
+	must(t, err)
+	result, err := c.db.Query("SELECT version,state FROM replica_drills WHERE id=?", run)
+	must(t, err)
+	if !ran || len(result) != 1 || result[0][0] != old || result[0][1] != "succeeded" {
+		t.Error("did not drill independent older copy", result)
+	}
+	must(t, c.db.Exec("UPDATE copies SET checked=unixepoch()+3600"))
+	check("all checks in future", "", 0, "时间")
+	must(t, c.db.Exec("UPDATE copies SET checked=CASE id WHEN 1 THEN ? ELSE ? END", checked[0][0], checked[1][0]))
+	check("restored check times", latest, 2, "")
+
 	must(t, c.db.Exec("UPDATE copies SET state='queued' WHERE id=2"))
 	rows, err := c.replicaOverview("*", rep, now())
 	must(t, err)
@@ -256,4 +287,12 @@ func TestReplicaAvailabilityAcrossViews(t *testing.T) {
 	check("expired primaries", latest, 2, "")
 	must(t, c.db.Exec("UPDATE copies SET data_time='invalid'"))
 	check("invalid times", "", 0, "时间")
+	// Last nanosecond of the recorded second is valid, also across offsets.
+	for i, r := range checked {
+		at, err := time.Parse(time.RFC3339Nano, r[1])
+		must(t, err)
+		edge := at.Truncate(time.Second).Add(time.Second - time.Nanosecond).In(time.FixedZone("east", 8*3600))
+		must(t, c.db.Exec("UPDATE copies SET data_time=?,checked=? WHERE id=?", edge.Format(time.RFC3339Nano), stamp(edge.Unix()), stamp(int64(i+1))))
+	}
+	check("same whole second", latest, 2, "")
 }

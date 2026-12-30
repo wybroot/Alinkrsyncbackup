@@ -177,12 +177,15 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 		}
 		d.ReadbackWarning = v[15] == "1"
 		valid := d.Bytes >= 0 && validCopyHex(d.Origin, 32) && validCopyHex(v[17], sha256.Size*2)
-		verified := valid && d.State == "succeeded" && d.Checked > 0 && d.Checked <= at && d.Published > 0 && d.Published <= at
+		checkTimeInvalid := d.Checked > at || d.Checked > 0 && d.Checked < times[pos].Unix()
+		verified := valid && d.State == "succeeded" && d.Checked > 0 && !checkTimeInvalid && d.Published > 0 && d.Published <= at
 		if !valid {
 			reasons = append(reasons, "副本版本、摘要或字节数异常")
 		}
 		if d.ReadbackWarning {
 			reasons = append(reasons, "文件读回失败，待整版复核")
+		} else if checkTimeInvalid {
+			reasons = append(reasons, "读回校验时间异常，请核对时钟并复核")
 		} else if !verified {
 			reasons = append(reasons, "未完成或待核对")
 		} else {

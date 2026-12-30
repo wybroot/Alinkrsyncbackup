@@ -136,6 +136,23 @@ func TestReplicaCleanup(t *testing.T) {
 		}
 		change(d.DataTime)
 	}
+	// A successful copy cannot have been checked before its data existed.
+	// An already waiting application must stop even when both receipts exist.
+	request()
+	keeper := preview(action{}).Versions[0]
+	when, err := time.Parse(time.RFC3339Nano, keeper.DataTime)
+	must(t, err)
+	must(t, f.c.db.Exec("UPDATE copies SET checked=? WHERE origin=?", stamp(when.Unix()-1), newest))
+	due()
+	blockedClock := preview(action{})
+	if blockedClock.Versions[1].Cleanup != "blocked" || !strings.Contains(blockedClock.Versions[0].Reason, "校验时间") {
+		t.Fatal("invalid keeper check time allowed removal", blockedClock.Versions)
+	}
+	for _, id := range []string{old, newest} {
+		_, err = os.Stat(filepath.Join(target.Root, id+".commit"))
+		must(t, err)
+	}
+	must(t, f.c.db.Exec("UPDATE copies SET checked=? WHERE origin=?", stamp(keeper.Checked), newest))
 	request()
 	keep := filepath.Join(target.Root, newest+".commit")
 	must(t, os.Rename(keep, keep+".offline"))

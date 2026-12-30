@@ -49,6 +49,13 @@ func targetBindings(targets map[string]backup.Target) (string, error) {
 const configuredReplicas = `SELECT r.id FROM json_each(?) t JOIN replicas r ON r.target=t.key
  WHERE r.pool=json_extract(t.value,'$.Pool') AND r.config=json_extract(t.value,'$.Config')`
 
+// c.checked stores whole seconds. Strip fractional data time before UTC
+// conversion so SQLite cannot round .999999999 into the next second.
+const invalidCopyCheck = `(typeof(c.checked)<>'integer' OR c.checked>unixepoch()
+ OR unixepoch(c.data_time) IS NULL
+ OR coalesce(unixepoch(substr(c.data_time,1,19)||
+ CASE WHEN substr(c.data_time,-1)='Z' THEN 'Z' ELSE substr(c.data_time,-6) END)>c.checked,1))`
+
 // Alias the copies row as c. A completed transfer keeps its historical
 // result even if the copy can no longer be selected for a drill.
 const copyIssue = `CASE
@@ -56,7 +63,7 @@ const copyIssue = `CASE
  WHEN EXISTS(SELECT 1 FROM replica_cleanup WHERE copy=c.id AND state IN ('waiting','deleting')) THEN '副本已申请清理'
  WHEN EXISTS(SELECT 1 FROM readback_warnings WHERE copy=c.id) THEN '文件读回失败，待整版复核'
  WHEN EXISTS(SELECT 1 FROM replica_differences WHERE id=c.id) THEN '主副本记录不一致'
- WHEN unixepoch(c.data_time) IS NULL THEN '副本数据时间无效'
+ WHEN ` + invalidCopyCheck + ` THEN '副本数据时间或读回校验时间异常，请核对时钟并复核'
  ELSE '' END`
 
 const eligibleDrillCopy = `c.state='succeeded' AND c.checked>0 AND (` + copyIssue + `)=''`
