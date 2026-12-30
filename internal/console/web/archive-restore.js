@@ -272,9 +272,10 @@ async function archiveCommand(op,id=""){
   html=checkPreviewHTML(v.check,v.retryRun,Number(id));
  }else if(op==="archive-check-preview"||op==="archive-check-retry"){
   const retry=op==="archive-check-retry",run=retry?v.checked.Run:null;
-  let plan;
+  let plan,expected;
   if(retry){
    const filter=["failed","pending"].includes(v.checkFilter)?v.checkFilter:"";
+   expected=checkRetryItems(v.checked.Items,filter);
    plan=await api("archive-checks/"+encodeURIComponent(run.id)+"/retry-preview","POST",{Filter:filter});
   }else{
    if(!v.files.chosen.size)throw Error("请先选择文件或目录");
@@ -282,6 +283,9 @@ async function archiveCommand(op,id=""){
   }
   if(!valid())return;
   if(retry&&(plan.Origin!==run.origin||plan.Copy!==run.copy||plan.RetryOf!==run.id))throw Error("原版本已变化，请重新选择");
+  if(retry&&(plan.Destination!==run.destination||!expected.length||plan.Items?.length!==expected.length||
+   expected.some(({Path,Digest,Bytes},i)=>plan.Items[i]?.Path!==Path||plan.Items[i].Digest!==Digest||plan.Items[i].Bytes!==Bytes)))
+   throw Error("重试范围与原读回明细不符，请刷新报告");
   v.check=plan;v.retryRun=run;
   html=checkPreviewHTML(plan,run);
  }else if(op==="archive-check-review"){
@@ -775,9 +779,11 @@ function checkReviewHTML(r){
  else if(data?.me.Role==="admin"&&["succeeded","failed"].includes(r.copyState))action=button("archive-check-review",r.copyState==="failed"?"重试整版复核":"安排整版复核");
  return '<div class="alert">副本 #'+esc(r.copy)+readbackWarning(r.warningSince)+"<p>此处显示副本当前风险。所选文件通过后仍需整版复核。</p>"+action+button("archive-alt-report","查找同版本副本",r.copy)+"</div>";
 }
+function checkRetryItems(items,filter){
+ return items.filter(x=>filter==="failed"||filter==="pending"?x.State===filter:x.State==="failed"||x.State==="pending");
+}
 function checkReportHTML({Run:r,Items:items},before,filter="all",index=0){
- const unresolved=items.filter(x=>x.State!=="passed");
- const scope=filter==="failed"||filter==="pending"?unresolved.filter(x=>x.State===filter):unresolved;
+ const scope=checkRetryItems(items,filter);
  const page=checkPage(filter==="all"?items:scope,index,"archive-check-page");
  const filters=Object.entries({all:"全部",unresolved:"失败和未完成",failed:"仅失败",pending:"仅未完成"}).map(([key,label])=>
   button("archive-check-filter",label,key,filter===key?"primary":"")).join("");
@@ -790,6 +796,6 @@ function checkReportHTML({Run:r,Items:items},before,filter="all",index=0){
   '<div class="pager">'+button("archive-check-history","返回读回记录",before)+button("archive-check-report","刷新明细",r.id)+checkCancel(r)+
   (r.retryOf?button("archive-check-report","查看原报告",r.retryOf):"")+
   (!active(r)?button("archive-check-export","导出 JSON")+(scope.length?button("archive-check-retry","预览重试 "+scope.length+" 项"):""):"")+"</div>"+
-  (!active(r)&&unresolved.length?'<div class="pager">'+filters+"</div><small>重试覆盖当前筛选下所有页面的失败或未完成项。</small>":"")+
+  (!active(r)&&items.some(x=>x.State!=="passed")?'<div class="pager">'+filters+"</div><small>重试覆盖当前筛选下所有页面的失败或未完成项。</small>":"")+
   page.pager+table("逐文件读回",["路径","大小","预期 SHA-256","结果"],rows,"当前筛选没有匹配文件")+"</section>";
 }

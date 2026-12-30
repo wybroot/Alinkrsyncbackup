@@ -76,7 +76,7 @@ func openDB(state string) (*catalog.DB, error) {
 		for _, q := range []string{
 			"CREATE TABLE IF NOT EXISTS accounts(name TEXT PRIMARY KEY,role TEXT,scope TEXT,salt TEXT,hash TEXT,revision TEXT)",
 			"CREATE TABLE IF NOT EXISTS account_grants(name TEXT NOT NULL REFERENCES accounts(name) ON DELETE CASCADE,role TEXT NOT NULL,scope TEXT NOT NULL,PRIMARY KEY(name,role))",
-			`CREATE TABLE IF NOT EXISTS archive_checks(id TEXT PRIMARY KEY,copy INTEGER NOT NULL REFERENCES copies(id),actor TEXT NOT NULL,revision TEXT NOT NULL,destination TEXT NOT NULL,binding TEXT NOT NULL,created INTEGER NOT NULL,state TEXT NOT NULL,phase TEXT NOT NULL,ended INTEGER,items TEXT NOT NULL,total INTEGER NOT NULL,passed INTEGER DEFAULT 0,failed INTEGER DEFAULT 0)`,
+			`CREATE TABLE IF NOT EXISTS archive_checks(id TEXT PRIMARY KEY,copy INTEGER NOT NULL REFERENCES copies(id),actor TEXT NOT NULL,revision TEXT NOT NULL,destination TEXT NOT NULL,binding TEXT NOT NULL,created INTEGER NOT NULL,state TEXT NOT NULL,phase TEXT NOT NULL,ended INTEGER,items TEXT NOT NULL,total INTEGER NOT NULL,passed INTEGER DEFAULT 0,failed INTEGER DEFAULT 0,receipt TEXT NOT NULL DEFAULT '')`,
 			"CREATE UNIQUE INDEX IF NOT EXISTS archive_check_active ON archive_checks(copy) WHERE state IN ('queued','running','canceling')",
 			"CREATE INDEX IF NOT EXISTS archive_check_actor ON archive_checks(actor,created)",
 			`CREATE TABLE IF NOT EXISTS archive_check_retries(run TEXT PRIMARY KEY REFERENCES archive_checks(id) ON DELETE CASCADE,parent TEXT NOT NULL REFERENCES archive_checks(id))`,
@@ -201,6 +201,15 @@ func openDB(state string) (*catalog.DB, error) {
 		}
 		if len(cols) == 0 {
 			if err := db.Exec("ALTER TABLE restore_locations ADD COLUMN selection TEXT NOT NULL DEFAULT ''"); err != nil {
+				return err
+			}
+		}
+		cols, err = db.Query("SELECT 1 FROM pragma_table_info('archive_checks') WHERE name='receipt'")
+		if err != nil {
+			return err
+		}
+		if len(cols) == 0 {
+			if err := db.Exec("ALTER TABLE archive_checks ADD COLUMN receipt TEXT NOT NULL DEFAULT ''"); err != nil {
 				return err
 			}
 		}

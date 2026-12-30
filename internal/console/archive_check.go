@@ -13,9 +13,9 @@ type checkPreview struct {
 	Copy, Origin, Name, Pool, Destination, Token string
 	Expires                                      int64
 	backup.ArchiveCheckPlan
-	BatchSize, Batches int
-	RetryOf            string `json:",omitempty"`
-	binding            string
+	BatchSize, Batches  int
+	RetryOf             string `json:",omitempty"`
+	binding, retryStamp string
 }
 
 func (c *Console) previewCheck(r *http.Request, s session, id string, in action) (any, error) {
@@ -23,7 +23,7 @@ func (c *Console) previewCheck(r *http.Request, s session, id string, in action)
 	if json.Unmarshal(in.Paths, &paths) != nil || len(paths) == 0 || !(backup.Delivery{Paths: paths}).ValidSelection() {
 		return nil, problem("请选择 1 至 100 个有效路径")
 	}
-	return c.prepareCheck(r, s, id, in.Target, paths, in.Recursive, "")
+	return c.prepareCheck(r, s, id, in.Target, paths, in.Recursive, nil)
 }
 
 // Rebuild a retry from the complete report, independent of the visible page.
@@ -50,13 +50,21 @@ func (c *Console) retryCheckPreview(r *http.Request, s session, id string, in ac
 	if len(paths) == 0 {
 		return nil, problem("没有符合条件的重试文件")
 	}
-	return c.prepareCheck(r, s, report.Run["copy"], report.Run["destination"], paths, false, id)
+	return c.prepareCheck(r, s, report.Run["copy"], report.Run["destination"], paths, false, &report)
 }
 
-func (c *Console) prepareCheck(r *http.Request, s session, id, target string, paths []string, recursive bool, retryOf string) (any, error) {
+func (c *Console) prepareCheck(r *http.Request, s session, id, target string, paths []string, recursive bool, parent *archiveCheckReport) (any, error) {
 	p, err := c.archivePlan(s, id, target)
 	if err != nil {
 		return nil, err
+	}
+	var retryOf, retryStamp string
+	if parent != nil {
+		retryOf = parent.Run["id"]
+		retryStamp = parent.retryStamp(p)
+		if retryStamp == "" {
+			return nil, problem("原读回明细无法核对，请重新选择文件")
+		}
 	}
 	t := c.targets[p.Pool]
 	ctx, cancel := context.WithTimeout(backup.WithBandwidth(r.Context(), c.settings.Values.CopyKiB), archiveReadTimeout)
@@ -87,7 +95,7 @@ func (c *Console) prepareCheck(r *http.Request, s session, id, target string, pa
 			delete(c.checkPreviews, k)
 		}
 	}
-	preview := checkPreview{Copy: id, Name: p.Name, Pool: p.Pool, Origin: p.Origin, Destination: p.Destination, Token: token(), Expires: now() + 300, ArchiveCheckPlan: plan, binding: p.binding, RetryOf: retryOf,
+	preview := checkPreview{Copy: id, Name: p.Name, Pool: p.Pool, Origin: p.Origin, Destination: p.Destination, Token: token(), Expires: now() + 300, ArchiveCheckPlan: plan, binding: p.binding, RetryOf: retryOf, retryStamp: retryStamp,
 		BatchSize: backup.ArchiveCheckBatchSize, Batches: (len(plan.Items) + backup.ArchiveCheckBatchSize - 1) / backup.ArchiveCheckBatchSize}
 	c.checkPreviews[s.CSRF] = preview
 	return preview, nil
@@ -102,6 +110,12 @@ func (c *Console) enqueueCheck(s session, copyID, key string) (record, error) {
 	if err != nil || live.binding != p.binding {
 		return nil, problem("副本或权限已变化，请重新预览")
 	}
+	if p.RetryOf != "" {
+		parent, e := c.checkReport(s, p.RetryOf)
+		if e != nil || p.retryStamp == "" || parent.retryStamp(live) != p.retryStamp {
+			return nil, problem("原读回记录已变化，请重新预览")
+		}
+	}
 	busy, err := c.db.Query("SELECT 1 FROM archive_checks WHERE copy=? AND state IN ('queued','running','canceling')", copyID)
 	if err != nil {
 		return nil, err
@@ -114,8 +128,8 @@ func (c *Console) enqueueCheck(s session, copyID, key string) (record, error) {
 		return nil, err
 	}
 	id := token()
-	if err = c.db.Exec(`INSERT INTO archive_checks(id,copy,actor,revision,destination,binding,created,state,phase,items,total)
- VALUES(?,?,?,?,?,?,unixepoch(),'queued','等待副本队列及维护窗口',?,?)`, id, copyID, s.Name, s.archiveRevision(), p.Destination, scopeBinding(p.binding, string(raw)), string(raw), strconv.Itoa(len(p.Items))); err != nil {
+	if err = c.db.Exec(`INSERT INTO archive_checks(id,copy,actor,revision,destination,binding,created,state,phase,items,total,receipt)
+ VALUES(?,?,?,?,?,?,unixepoch(),'queued','等待副本队列及维护窗口',?,?,?)`, id, copyID, s.Name, s.archiveRevision(), p.Destination, scopeBinding(p.binding, string(raw)), string(raw), strconv.Itoa(len(p.Items)), live.checkReceipt(id, string(raw))); err != nil {
 		return nil, err
 	}
 	if err = c.db.Exec("INSERT INTO archive_check_stats(run,logical,parts,planned,dirs,links) VALUES(?,?,?,?,?,?)", id, stamp(p.Bytes), stamp(p.Parts), stamp(p.ReadBytes), strconv.Itoa(p.Directories), strconv.Itoa(p.SkippedLinks)); err != nil {
@@ -154,8 +168,56 @@ func (c *Console) checkHistory(s session, before string) (any, error) {
 }
 
 type archiveCheckReport struct {
-	Run   record
-	Items []backup.ArchiveCheckItem
+	Run                   record
+	Items                 []backup.ArchiveCheckItem
+	raw, binding, receipt string
+}
+
+// Keep the checkpoint tied to the same copy and run even when a successful
+// full verification advances the copy's checked time.
+func (p archivePreview) checkReceipt(id, raw string) string {
+	p.ID = id
+	return scopeBinding(p.selectionBinding(p.Destination), raw)
+}
+
+func (r archiveCheckReport) retryStamp(p archivePreview) string {
+	if r.Run["copy"] != p.Copy || r.Run["destination"] != p.Destination || len(r.Items) == 0 || r.Run["total"] != strconv.Itoa(len(r.Items)) {
+		return ""
+	}
+	passed, failed := 0, 0
+	for i, item := range r.Items {
+		switch item.State {
+		case "passed":
+			passed++
+		case "failed":
+			failed++
+		case "pending":
+			continue
+		default:
+			return ""
+		}
+		if passed+failed != i+1 {
+			return "" // Workers persist a completed prefix.
+		}
+	}
+	if r.Run["passed"] != strconv.Itoa(passed) || r.Run["failed"] != strconv.Itoa(failed) {
+		return ""
+	}
+	receipt := p.checkReceipt(r.Run["id"], r.raw)
+	if r.receipt == "" {
+		// Legacy workers only bound the original, all-pending selection.
+		initial := append([]backup.ArchiveCheckItem(nil), r.Items...)
+		for i := range initial {
+			initial[i].State, initial[i].Detail = "pending", ""
+		}
+		raw, err := json.Marshal(initial)
+		if err != nil || scopeBinding(p.binding, string(raw)) != r.binding {
+			return ""
+		}
+	} else if r.receipt != receipt {
+		return ""
+	}
+	return scopeBinding(receipt, r.Run["state"])
 }
 
 func (c *Console) checkReport(s session, id string) (archiveCheckReport, error) {
@@ -163,7 +225,7 @@ func (c *Console) checkReport(s session, id string) (archiveCheckReport, error) 
 	if s.Role != "admin" && s.Role != "restorer" {
 		return report, problem("无读回权限")
 	}
-	rows, err := c.records(checkFields+" items", checkColumns+",z.items"+checkFrom+" AND z.id=?1", id, s.Name, s.Scope, c.archiveAccess(s))
+	rows, err := c.records(checkFields+" items binding receipt", checkColumns+",z.items,z.binding,z.receipt"+checkFrom+" AND z.id=?1", id, s.Name, s.Scope, c.archiveAccess(s))
 	if err != nil {
 		return report, err
 	}
@@ -171,7 +233,10 @@ func (c *Console) checkReport(s session, id string) (archiveCheckReport, error) 
 		return report, problem("读回记录不可用")
 	}
 	report.Run = rows[0]
-	err = json.Unmarshal([]byte(report.Run["items"]), &report.Items)
+	report.raw, report.binding, report.receipt = report.Run["items"], report.Run["binding"], report.Run["receipt"]
+	err = json.Unmarshal([]byte(report.raw), &report.Items)
+	delete(report.Run, "binding")
+	delete(report.Run, "receipt")
 	delete(report.Run, "items")
 	return report, err
 }

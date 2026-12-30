@@ -1508,6 +1508,28 @@ test("batch report filters unresolved items and exports the complete report",asy
  assert.equal(JSON.parse(await run("file.text()")).Items.length,3);
 });
 
+test("readback retry must match every filtered file in the displayed report",async()=>{
+ const {run}=consoleUI();
+ run(`page="versions";dialog.open=true;
+  const Run={id:"c",copy:"1",origin:"v",destination:"safe",state:"interrupted"};
+  const failed=Array.from({length:101},(_,i)=>({Path:"file"+i,State:"failed",Digest:"h"+i,Bytes:i}));
+  const pending={Path:"waiting",Digest:"other",Bytes:0,State:"pending"};
+  const checked={Run,Items:[{Path:"done",State:"passed"},...failed,pending]};
+  archiveView={checked,seq:0,checkFilter:"failed",checkPage:0};
+  const plan={Copy:"1",Origin:"v",RetryOf:"c",Destination:"safe",Items:failed.map(x=>({...x,State:"pending"}))};
+  let result;api=async()=>result`);
+ for(const change of ['{Destination:"other"}','{Items:plan.Items.slice(0,100)}',
+  '{Items:[...plan.Items.slice(0,100),pending]}','{Items:[{...plan.Items[0],Bytes:9},...plan.Items.slice(1)]}',
+  '{Items:[{...plan.Items[0],Digest:"other"},...plan.Items.slice(1)]}']){
+  await assert.rejects(run(`result={...plan,...${change}};archiveCommand("archive-check-retry")`),/重试范围/);
+  assert.equal(run("archiveView.check"),undefined);
+ }
+ await run('result=plan;archiveCommand("archive-check-retry")');
+ assert.equal(run("archiveView.check.Items.length"),101);
+ await run('archiveView.checkFilter="all";result={...plan,Items:[...plan.Items,pending]};archiveCommand("archive-check-retry")');
+ assert.equal(run("archiveView.check.Items.length"),102);
+});
+
 test("archive exports preserve scheduled and in-flight report refreshes",async()=>{
  for(const batch of [true,false]){
   const {run}=consoleUI();

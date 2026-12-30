@@ -86,7 +86,7 @@ func (c *Console) checkArchiveOne(parent context.Context) (bool, error) {
 			return e
 		}
 		phase := fmt.Sprintf("已读回 %d/%d 个文件", done, len(items))
-		if e = c.db.Exec("UPDATE archive_checks SET items=?,passed=?,failed=?,phase=CASE WHEN state='canceling' THEN phase ELSE ? END WHERE id=?", string(raw), strconv.Itoa(passed), strconv.Itoa(failed), phase, row[0]); e != nil {
+		if e = c.db.Exec("UPDATE archive_checks SET items=?,receipt=?,passed=?,failed=?,phase=CASE WHEN state='canceling' THEN phase ELSE ? END WHERE id=?", string(raw), p.checkReceipt(row[0], string(raw)), strconv.Itoa(passed), strconv.Itoa(failed), phase, row[0]); e != nil {
 			return e
 		}
 		saved = done

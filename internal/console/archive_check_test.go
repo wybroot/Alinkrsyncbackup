@@ -142,6 +142,18 @@ func TestArchiveCheckBatch(t *testing.T) {
 		t.Fatal(r)
 	}
 	must(t, os.WriteFile(parts[0], data, 0600))
+	// Swapping file results preserves all counts but changes the retry range.
+	original, err := json.Marshal(r.Items)
+	must(t, err)
+	r.Items[0].State, r.Items[1].State = r.Items[1].State, r.Items[0].State
+	r.Items[0].Detail, r.Items[1].Detail = r.Items[1].Detail, r.Items[0].Detail
+	swapped, err := json.Marshal(r.Items)
+	must(t, err)
+	must(t, c.db.Exec("UPDATE archive_checks SET items=? WHERE id=?", string(swapped), id))
+	a.call(t, "POST", "archive-checks/"+id+"/retry-preview", "{}", 403)
+	// The original selection is recoverable for legacy completed checkpoints.
+	must(t, c.db.Exec("UPDATE archive_checks SET items=?,receipt='' WHERE id=?", string(original), id))
+	a.call(t, "POST", "archive-checks/"+id+"/retry-preview", "{}", 200)
 	retry := a.post(t, base+"apply", preview(a, `{"Target":"safe","Paths":["报告","data"]}`))
 	run()
 	if report(retry).Run["passed"] != "2" || report(id).Run["failed"] != "2" {
@@ -257,4 +269,84 @@ func TestArchiveCheckLargeRetry(t *testing.T) {
 	if rows[0][0] != "failed" || rows[0][1] != "100" || rows[0][2] != "0" {
 		t.Fatal(rows)
 	}
+}
+
+func TestArchiveCheckRetryDetails(t *testing.T) {
+	f, a, job, _ := replicaSetup(t)
+	c := f.c
+	work := t.TempDir()
+	must(t, os.Chmod(work, 0700))
+	c.destinations = map[string]backup.Destination{"safe": {Root: t.TempDir(), Work: work, Isolated: true, Allow: []string{"boss"}}}
+	a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	must(t, os.WriteFile(filepath.Join(f.src, "other"), []byte("secret file"), 0600))
+	a.post(t, "jobs/"+job+"/runs", "{}")
+	_, err := c.runOne(t.Context())
+	must(t, err)
+	ok, err := c.copyOne(t.Context())
+	must(t, err)
+	if !ok {
+		t.Fatal("no copy")
+	}
+	base := "archive-points/1/check-"
+	var plan checkPreview
+	must(t, json.Unmarshal([]byte(a.call(t, "POST", base+"preview", `{"Target":"safe","Paths":["报告"]}`, 200)), &plan))
+	id := a.post(t, base+"apply", `{"Token":"`+plan.Token+`"}`)
+	report := "archive-checks/" + id
+	a.call(t, "POST", report+"/cancel", "{}", 200)
+	retry := report + "/retry-preview"
+	saved, err := c.db.Query("SELECT items FROM archive_checks WHERE id=?", id)
+	must(t, err)
+	change := func(items string) {
+		t.Helper()
+		must(t, c.db.Exec("UPDATE archive_checks SET items=? WHERE id=?", items, id))
+	}
+	raw := saved[0][0]
+	change(strings.Replace(raw, "报告", "other", 1))
+	a.call(t, "POST", retry, "{}", 403)
+	change(raw)
+	var pending checkPreview
+	must(t, json.Unmarshal([]byte(a.call(t, "POST", retry, "{}", 200)), &pending))
+	if len(pending.Items) != 1 || pending.Items[0].Path != "报告" {
+		t.Fatal("wrong selection")
+	}
+	change(strings.Replace(raw, "pending", "failed", 1))
+	a.call(t, "POST", retry, `{"Filter":"failed"}`, 403)
+	a.call(t, "POST", base+"apply", `{"Token":"`+pending.Token+`"}`, 403)
+	change(raw)
+	must(t, c.db.Exec("UPDATE archive_checks SET total=2 WHERE id=?", id))
+	a.call(t, "POST", retry, "{}", 403)
+	must(t, c.db.Exec("UPDATE archive_checks SET total=1 WHERE id=?", id))
+	if data := a.call(t, "GET", report, "", 200); strings.Contains(data, "binding") || strings.Contains(data, "receipt") {
+		t.Fatal("internal fields exposed")
+	}
+
+	// A later whole-copy verification updates checked, not the approved selection.
+	old, err := c.db.Query("SELECT checked FROM copies WHERE id=1")
+	must(t, err)
+	for stamp(now()) == old[0][0] {
+		time.Sleep(20 * time.Millisecond)
+	}
+	a.call(t, "POST", "copies/1/verify", "{}", 200)
+	ok, err = c.copyOne(t.Context())
+	must(t, err)
+	updated, err := c.db.Query("SELECT checked FROM copies WHERE id=1")
+	must(t, err)
+	if !ok || updated[0][0] == old[0][0] {
+		t.Fatal("verification did not advance")
+	}
+	a.call(t, "POST", retry, "{}", 200)
+
+	// Reopen a legacy database twice. Its original queue binding can verify
+	// the selection, but an upgrade must not bless a changed path.
+	must(t, c.db.Exec("UPDATE copies SET checked=? WHERE id=1", old[0][0]))
+	must(t, c.db.Exec("ALTER TABLE archive_checks DROP COLUMN receipt"))
+	change(strings.Replace(raw, "报告", "other", 1))
+	for range 2 {
+		db, e := openDB(f.state)
+		must(t, e)
+		db.Close()
+		a.call(t, "POST", retry, "{}", 403)
+	}
+	change(raw)
+	a.call(t, "POST", retry, "{}", 200)
 }
