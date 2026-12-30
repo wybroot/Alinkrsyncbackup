@@ -689,7 +689,7 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 		if e := c.monitorReplicas(now(), row[9]); e != nil {
 			return e
 		}
-		return auditResult(c.db, "@replica", target+" "+msg, origin, state)
+		return auditResult(c.db, "@replica", target+" "+msg, origin, attemptState)
 	})
 }
 func copyError(err error) string {

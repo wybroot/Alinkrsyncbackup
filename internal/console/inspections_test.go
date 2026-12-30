@@ -108,11 +108,15 @@ func TestInterruptedInspection(t *testing.T) {
 	f := setup(t)
 	a := f.login(t, "owner", "admin", "")
 	job := a.job(t)
-	must(t, f.c.startInspection(token(), job, token(), "", "", "digest", "2", "定期"))
-	f.c.Close()
-	var err error
-	f.c, err = Open(t.Context(), f.state, f.path, f.c.store)
-	must(t, err)
+	id, origin := token(), token()
+	must(t, f.c.startInspection(id, job, origin, "", "", "digest", "2", "定期"))
+	for range 2 {
+		f.c.Close()
+		var err error
+		f.c, err = Open(t.Context(), f.state, f.path, f.c.store)
+		must(t, err)
+	}
+	checkAuditCount(t, f.c, "@worker", id, origin, "failed", 1)
 	f.handler = f.c.Handler()
 	a = f.login(t, "owner", "admin", "")
 	v := inspectionsFor(t, a)

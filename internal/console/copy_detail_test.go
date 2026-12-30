@@ -26,7 +26,7 @@ func readCopyDetail(t *testing.T, a *client, id string) copyDetailResponse {
 
 func TestCopyAttempts(t *testing.T) {
 	f, a, job, target := replicaSetup(t)
-	a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	rep := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
 	origin := a.post(t, "jobs/"+job+"/runs", "{}")
 	_, e := f.c.runOne(t.Context())
 	must(t, e)
@@ -69,6 +69,7 @@ func TestCopyAttempts(t *testing.T) {
 		}
 	}
 	// Simulate interruption between committing the start and recording a result.
+	must(t, f.c.startInspection(token(), job, origin, rep, "vault", "digest", "2", "定期"))
 	must(t, f.c.db.Exec("UPDATE copies SET state='running',attempts=4,phase='读回 50%' WHERE id=?", id))
 	must(t, f.c.db.Exec(`INSERT INTO copy_attempts(copy,attempt,kind,started,rate,hours,state,phase) VALUES(?,4,'verify',unixepoch(),128,5,'running','预检')`, id))
 	f.c.Close()
@@ -80,6 +81,17 @@ func TestCopyAttempts(t *testing.T) {
 	if r["state"] != "interrupted" || r["ended"] != "" || r["phase"] != "读回 50%" || d.Copy["state"] != "queued" {
 		t.Fatal(d)
 	}
+	checkAuditCount(t, f.c, "@replica", "中断", origin, "failed", 1)
+	checkAuditCount(t, f.c, "@replica", "复核", origin, "failed", 1)
+	f.c.targets = map[string]backup.Target{"vault": target}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	more, err := f.c.copyOne(ctx)
+	must(t, err)
+	if !more {
+		t.Fatal("missing requeued verification")
+	}
+	checkAuditCount(t, f.c, "@replica", "服务停止", origin, "failed", 1)
 }
 
 func TestParallelBackupCancelKeepsCopy(t *testing.T) {
@@ -195,6 +207,7 @@ func TestCopyRestartAfterTargetPublication(t *testing.T) {
 	}
 	f.c.targets = map[string]backup.Target{"vault": target}
 	f.handler = f.c.Handler()
+	checkAuditCount(t, f.c, "@replica", "复制中断", origin, "failed", 1)
 	root := store.Pool
 	offline := filepath.Join(t.TempDir(), "offline")
 	must(t, os.Rename(root, offline))

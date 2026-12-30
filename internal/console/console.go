@@ -365,7 +365,7 @@ func Open(ctx context.Context, state, path string, store *backup.Store) (*Consol
 		if c.settings, e = c.loadSettings(); e != nil {
 			return e
 		}
-		if e = c.db.Exec("UPDATE inspections SET state='interrupted',phase='服务中断，未确认结果',ended=unixepoch() WHERE state='running'"); e != nil {
+		if e = c.recoverInspectionsAndCopies(); e != nil {
 			return e
 		}
 		if e = c.recoverArchiveWork(); e != nil {
@@ -375,13 +375,6 @@ func Open(ctx context.Context, state, path string, store *backup.Store) (*Consol
 			return e
 		}
 		if err := c.recoverDeliveries(); err != nil {
-			return err
-		}
-		// Close orphan attempts before requeueing. A restored control
-		// database may already have marked the copy itself failed.
-		if err := db.Exec(`UPDATE copy_attempts SET state='interrupted',result='服务中断，未确认结果',
- phase=coalesce((SELECT phase FROM copies WHERE id=copy_attempts.copy AND state='running'), phase)
- WHERE state='running'`); err != nil {
 			return err
 		}
 		// Outstanding references may predate installation of the triggers.

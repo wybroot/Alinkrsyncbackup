@@ -7,6 +7,49 @@ import (
 	"time"
 )
 
+// A replica recheck has both an inspection and a copy attempt. As in the
+// live worker, record a single outcome for that operation before requeueing.
+func (c *Console) recoverInspectionsAndCopies() error {
+	const msg = "服务中断，未确认结果"
+	rows, err := c.db.Query(`SELECT id,origin,replica,target FROM inspections i
+ WHERE state='running' AND (replica='' OR NOT EXISTS (
+ SELECT 1 FROM copies c JOIN copy_attempts a ON a.copy=c.id
+ WHERE c.replica=i.replica AND c.origin=i.origin AND a.kind='verify' AND a.state='running'))`)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		actor, action := "@worker", "主池巡检 "
+		if row[2] != "" {
+			actor, action = "@replica", row[3]+" 副本复核 "
+		}
+		if err := auditResult(c.db, actor, action+row[0]+" · "+msg, row[1], "interrupted"); err != nil {
+			return err
+		}
+	}
+	rows, err = c.db.Query(`SELECT r.target,c.origin,a.kind,a.copy,a.attempt
+ FROM copy_attempts a JOIN copies c ON c.id=a.copy JOIN replicas r ON r.id=c.replica WHERE a.state='running'`)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		kind := "复制"
+		if row[2] == "verify" {
+			kind = "复核"
+		}
+		action := fmt.Sprintf("%s 副本%s中断 · %s 第 %s 次，未确认结果", row[0], kind, row[3], row[4])
+		if err := auditResult(c.db, "@replica", action, row[1], "interrupted"); err != nil {
+			return err
+		}
+	}
+	if err := c.db.Exec("UPDATE inspections SET state='interrupted',phase=?,ended=unixepoch() WHERE state='running'", msg); err != nil {
+		return err
+	}
+	return c.db.Exec(`UPDATE copy_attempts SET state='interrupted',result=?,
+ phase=coalesce((SELECT phase FROM copies WHERE id=copy_attempts.copy AND state='running'), phase)
+ WHERE state='running'`, msg)
+}
+
 // The primary and replica workers keep ownership of reads and verification.
 // These records describe full inspection attempts, separate from publication.
 func (c *Console) startInspection(id, job, origin, replica, target, digest, size, reason string) error {
