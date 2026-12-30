@@ -133,6 +133,9 @@ func (s *Store) checkDeliveryIndex(ctx context.Context, versions ...Version) err
 }
 
 func (s *Store) selected(ctx context.Context, q Delivery) ([]Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !idPattern.MatchString(q.Version) || !q.ValidSelection() {
 		return nil, errors.New("无效版本或相对路径")
 	}
@@ -140,6 +143,9 @@ func (s *Store) selected(ctx context.Context, q Delivery) ([]Entry, error) {
 		return nil, err
 	}
 	v, entries, err := s.verifyTree(ctx, s.version(q.Version), q.Version)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil || v.Digest != q.Digest || v.Job != q.Job {
 		return nil, errors.New("源版本校验失败")
 	}

@@ -2,6 +2,7 @@ package console
 
 import (
 	"alinkbackup/internal/backup"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -414,6 +415,21 @@ func (c *Console) streamDownload(w http.ResponseWriter, r *http.Request, s sessi
 	}
 }
 
+func (c *Console) sendBrowseResult(w http.ResponseWriter, r *http.Request, s session, result any, err error, failure string) {
+	if err == nil && !c.stillAuthorized(r, s) {
+		fail(w, http.StatusForbidden, errReadRevoked.Error())
+		return
+	}
+	switch {
+	case r.Context().Err() != nil:
+		fail(w, http.StatusConflict, "读取超时或已取消，请重试")
+	case err != nil:
+		fail(w, http.StatusConflict, failure)
+	default:
+		send(w, result)
+	}
+}
+
 func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 	var in deliveryInput
 	limit := int64(8192)
@@ -459,47 +475,25 @@ func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(6 * time.Hour))
-	if r.PathValue("op") == "bases" {
-		if !c.stillAuthorized(r, s) {
-			fail(w, 403, errReadRevoked.Error())
-			return
-		}
-		send(w, choices)
+	switch r.PathValue("op") {
+	case "bases":
+		c.sendBrowseResult(w, r, s, choices, nil, "")
 		return
-	}
-	if r.PathValue("op") == "explore" {
+	case "explore":
 		var page backup.FilePage
-		var e error
 		if in.Exact {
-			page, e = c.store.Lookup(r.Context(), q)
+			page, err = c.store.Lookup(r.Context(), q)
 		} else {
-			page, e = c.store.ExploreFiltered(r.Context(), q, base, in.Dir, in.Filter, in.Offset)
+			page, err = c.store.ExploreFiltered(r.Context(), q, base, in.Dir, in.Filter, in.Offset)
 		}
-		if e != nil {
-			fail(w, 409, "无法读取签名清单，请检查目录与版本状态")
-			return
-		}
-		if !c.stillAuthorized(r, s) {
-			fail(w, 403, errReadRevoked.Error())
-			return
-		}
-		send(w, struct {
+		c.sendBrowseResult(w, r, s, struct {
 			backup.FilePage
 			comparisonBases
-		}{page, choices})
+		}{page, choices}, err, "无法读取签名清单，请检查目录与版本状态")
 		return
-	}
-	if r.PathValue("op") == "browse" {
+	case "browse":
 		names, e := c.store.Browse(r.Context(), q, in.Offset)
-		if e != nil {
-			fail(w, 409, "读取签名清单失败")
-			return
-		}
-		if !c.stillAuthorized(r, s) {
-			fail(w, 403, errReadRevoked.Error())
-			return
-		}
-		send(w, names)
+		c.sendBrowseResult(w, r, s, names, e, "读取签名清单失败")
 		return
 	}
 	report := backup.DeliveryReport{}
@@ -528,9 +522,24 @@ func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 			return nil
 		})
 	}
-	if q.Operation == "preview" && !c.stillAuthorized(r, s) {
-		report = backup.DeliveryReport{}
-		err = errReadRevoked
+	if q.Operation == "preview" {
+		if !c.stillAuthorized(r, s) {
+			report = backup.DeliveryReport{}
+			err = errReadRevoked
+		} else if err == nil && r.Context().Err() != nil {
+			report = backup.DeliveryReport{}
+			err = r.Context().Err()
+		}
+	}
+	// A canceled read says nothing about snapshot integrity. Keep receiver
+	// errors for apply/rollback because publication might already have occurred.
+	if downloading || q.Operation == "preview" {
+		switch {
+		case errors.Is(err, context.Canceled):
+			err = errors.New("读取已取消")
+		case errors.Is(err, context.DeadlineExceeded):
+			err = errors.New("读取超时，请重试")
+		}
 	}
 	if err != nil {
 		report.State = "failed"

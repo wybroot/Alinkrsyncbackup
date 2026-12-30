@@ -1,6 +1,7 @@
 package console
 
 import (
+	"alinkbackup/internal/backup"
 	"bytes"
 	"context"
 	"errors"
@@ -86,9 +87,10 @@ func TestDownloadRevocation(t *testing.T) {
 			t.Fatal(op, w.Code, w.Body.Len())
 		}
 	}
-	for _, op := range []string{"explore", "browse"} {
-		if w := perform(op, "cancel", "secret"); strings.Contains(w.Body.String(), "secret") {
-			t.Errorf("%s returned file names after request cancellation", op)
+	for _, op := range []string{"explore", "browse", "bases"} {
+		w := perform(op, "cancel", "secret")
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "已取消") || strings.Contains(w.Body.String(), "secret") {
+			t.Errorf("%s did not report cancellation (status %d)", op, w.Code)
 		}
 	}
 	interrupted := perform("download", "after", "secret")
@@ -99,6 +101,15 @@ func TestDownloadRevocation(t *testing.T) {
 	must(t, err)
 	if len(rows) != 2 {
 		t.Fatal(rows)
+	}
+	canceled := perform("download", "cancel", "secret")
+	if canceled.Code != http.StatusConflict || !strings.Contains(canceled.Body.String(), "已取消") || canceled.Header().Get("Content-Disposition") != "" {
+		t.Error("canceled download reported a verification failure or started sending data")
+	}
+	last, err := f.c.db.Query("SELECT state,phase FROM deliveries WHERE actor='reader' ORDER BY rowid DESC LIMIT 1")
+	must(t, err)
+	if len(last) != 1 || last[0][0] != "failed" || !strings.Contains(last[0][1], "已取消") {
+		t.Error("missing download cancellation in history", last)
 	}
 	complete := perform("download", "", "secret")
 	if complete.Code != 200 || !bytes.Equal(complete.Body.Bytes(), content) {
@@ -187,4 +198,40 @@ func TestDownloadChangedDuringTransfer(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPrimaryPreviewReadCancellation(t *testing.T) {
+	f := setup(t)
+	a := f.login(t, "owner", "admin", "")
+	job := a.job(t)
+	work, root := t.TempDir(), t.TempDir()
+	must(t, os.Chmod(work, 0700))
+	f.c.destinations = map[string]backup.Destination{"sandbox": {Root: root, Work: work, Isolated: true, Allow: []string{"owner"}}}
+	id := a.post(t, "jobs/"+job+"/runs", "{}")
+	_, err := f.c.runOne(t.Context())
+	must(t, err)
+	body := `{"Version":"` + id + `","Target":"sandbox"}`
+	for _, tc := range []struct {
+		msg     string
+		timeout bool
+	}{{"已取消", false}, {"超时", true}} {
+		ctx, cancel := context.WithCancel(t.Context())
+		if tc.timeout {
+			cancel()
+			ctx, cancel = context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		}
+		req := httptest.NewRequestWithContext(ctx, "POST", "https://localhost/api/v1/restores/preview", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", a.csrf)
+		req.AddCookie(a.cookie)
+		out := httptest.NewRecorder()
+		f.handler.ServeHTTP(&revokingRecorder{ResponseWriter: out, before: cancel}, req)
+		cancel()
+		rows, e := f.c.db.Query("SELECT state,phase FROM deliveries WHERE origin=? ORDER BY rowid DESC LIMIT 1", id)
+		must(t, e)
+		if out.Code != http.StatusConflict || !strings.Contains(out.Body.String(), tc.msg) || len(rows) != 1 || rows[0][0] != "failed" || !strings.Contains(rows[0][1], tc.msg) {
+			t.Error("preview read did not record", tc.msg, out.Code, rows)
+		}
+	}
+	a.call(t, "POST", "restores/preview", body, 200)
 }
