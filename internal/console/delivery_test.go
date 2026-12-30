@@ -105,10 +105,11 @@ func TestWebRestoreAuthorizationAndRollback(t *testing.T) {
 		}
 	}
 	check("secret file")
+	history := "dashboard"
 	checkRollback := func(t *testing.T, want string) {
 		t.Helper()
 		var dashboard struct{ Deliveries []record }
-		must(t, json.Unmarshal([]byte(ops.call(t, "GET", "dashboard", "", 200)), &dashboard))
+		must(t, json.Unmarshal([]byte(ops.call(t, "GET", history, "", 200)), &dashboard))
 		if want == "" {
 			if len(dashboard.Deliveries) != 0 {
 				t.Error("history still visible without access")
@@ -160,6 +161,54 @@ func TestWebRestoreAuthorizationAndRollback(t *testing.T) {
 	checkRollback(t, "true")
 	check("newer")
 	must(t, os.Rename(file+".saved", file))
+	// A valid rollback must remain reachable beyond the latest 100 previews.
+	page := func(path string) ([]record, string) {
+		t.Helper()
+		var response struct {
+			Deliveries   []record
+			NextDelivery string
+		}
+		must(t, json.Unmarshal([]byte(ops.call(t, "GET", path, "", 200)), &response))
+		for _, row := range response.Deliveries {
+			for _, field := range []string{"cursor", "config", "before", "request"} {
+				if _, ok := row[field]; ok {
+					t.Fatal("private delivery field", field)
+				}
+			}
+		}
+		return response.Deliveries, response.NextDelivery
+	}
+	must(t, f.c.db.Exec(`WITH RECURSIVE i(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM i WHERE n<99)
+ INSERT INTO deliveries(id,origin,actor,host,target,config,request,state)
+ SELECT 'preview-'||n,?,'writer','web','original','','{"Operation":"preview"}','preview' FROM i`, version))
+	first, next := page("dashboard")
+	if len(first) != 100 || first[99]["id"] != id || next != "" {
+		t.Fatal("incorrect page boundary", len(first), next)
+	}
+	must(t, f.c.db.Exec(`INSERT INTO deliveries(id,origin,actor,host,target,config,request,state) VALUES
+ ('preview-100',?,'writer','web','original','','{}','preview'),
+ ('other-user',?,'boss','web','original','','{}','preview'),
+ ('other-scope','other','writer','db','original','','{}','preview'),
+ ('other-role',?,'writer','web','original','','{"Role":"admin"}','preview')`, version, version, version))
+	first, next = page("dashboard")
+	if len(first) != 100 || first[0]["id"] != "preview-100" || first[99]["id"] != "preview-1" || next == "" {
+		t.Fatal("older rollback unreachable", len(first), next)
+	}
+	history = "dashboard?deliveryBefore=" + next
+	must(t, f.c.db.Exec(`INSERT INTO deliveries(id,origin,actor,host,target,config,request,state)
+ VALUES('newest',?,'writer','web','original','','{}','preview')`, version))
+	if older, next := page(history); len(older) != 1 || older[0]["id"] != id || next != "" {
+		t.Fatal("insert shifted the second page", len(older), next)
+	}
+	for _, invalid := range []string{"-1", "0", "01", "9223372036854775808", "bad"} {
+		ops.call(t, "GET", "dashboard?deliveryBefore="+invalid, "", 400)
+	}
+	revoked := d
+	revoked.Allow = nil
+	f.c.destinations["original"] = revoked
+	checkRollback(t, "")
+	f.c.destinations["original"] = d
+	checkRollback(t, "true")
 	var reverted struct{ Report backup.DeliveryReport }
 	must(t, json.Unmarshal([]byte(ops.call(t, "POST", "restores/rollback", confirm, 200)), &reverted))
 	if reverted.Report.Written != 1 || reverted.Report.State != "reverted" {
@@ -172,7 +221,7 @@ func TestWebRestoreAuthorizationAndRollback(t *testing.T) {
 	}
 	check("live")
 	checkRollback(t, "false")
-	got := ops.call(t, "GET", "dashboard", "", 200)
+	got := ops.call(t, "GET", history, "", 200)
 	if !strings.Contains(got, `"operation":"rollback"`) || !strings.Contains(got, "reverted") || !strings.Contains(got, "rollback reverted") {
 		t.Fatal(got)
 	}

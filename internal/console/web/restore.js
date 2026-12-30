@@ -1,6 +1,7 @@
 "use strict";
 function deliveryTable(){
- return table("我的恢复记录",["创建时间 / 恢复 ID","目标 / 源版本","状态","进度或结果","操作"],(data.deliveries||[]).map(r=>{
+ const records=data.deliveries||[];
+ const history=table("我的恢复记录",["创建时间 / 恢复 ID","目标 / 源版本","状态","进度或结果","操作"],records.map(r=>{
   const report=JSON.parse(r.result||"{}");
   const rollback=r.canRollback==="true";
   const counts=rollbackCounts(report,r.operation)||deliveryCounts(r,report);
@@ -8,6 +9,8 @@ function deliveryTable(){
    r.phase?progress(r)+(counts?"<small>"+counts+"</small>":""):counts||"—",
    button("details","详情",r.id)+(rollback?button("rollback","回退覆盖",r.id):"")];
  }));
+ return '<section id="deliveryHistory">'+history+'<div class="pager">'+(deliveryCursors.length>1?button("prevDeliveries","上一页"):"")+
+  " 第 "+deliveryCursors.length+" 页 · 本页 "+records.length+" 条 "+(data.nextDelivery?button("nextDeliveries","下一页"):"")+"</div></section>";
 }
 function deliveryCounts(r,report){
  if(r.operation==="download")return "文件下载";
@@ -228,6 +231,7 @@ function restoreEditor(id,initial=null){
    const sameScope=paths?scope.value==="selected"&&paths.length===chosen.size&&paths.every(p=>chosen.has(p)):scope.value==="all";
    if(!sameScope||request.Target!==target.value||request.Policy!==policy.value)
     throw Error("恢复范围、目标或重名处理已变化，请重新预览");
+   if(deliveryCursors.length>1){deliveryCursors=[""];refreshHistory()}
    confirmDelivery(result.id,dest.id,request.Policy==="replace",false,`<section class="review"><strong>${esc(version.name)} · ${when(version.dataTime)}</strong><small>版本 ${esc(version.id)}</small>
    ${selectionSummary(request.Paths)}
    <p>→ ${esc(dest.type)} · ${esc(dest.id)} · ${({skip:"跳过重名",rename:"重名另存",replace:"覆盖重名"})[request.Policy]}</p></section>

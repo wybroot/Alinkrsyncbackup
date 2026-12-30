@@ -62,7 +62,7 @@ const table=(title,heads,rows,empty="暂无记录")=>`<article class="panel"><di
  <tbody>${rows.map(row=>`<tr>${row.map(v=>`<td>${v}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`:
  `<div class="empty">${empty}</div>`}</article>`;
 let data,page="home",timer,notice,logWatch=null,generation=0,runWatch=null;
-let historyQuery="",historyCursors=[""],focusList="";
+let historyQuery="",historyCursors=[""],deliveryCursors=[""],focusList="";
 let copyState="",copyCursors=[""];
 const copyRanges={"":"优先关注",all:"全部历史",failed:"复制或复核失败",warning:"读回告警",pending:"待完成",verified:"当前可供演练"};
 function resetCopyHistory(state=""){
@@ -203,6 +203,7 @@ function historyPath(){
  if(page!=="versions")return "dashboard";
  const params=new URLSearchParams(historyQuery);
  params.set("history","1");params.set("before",historyCursors.at(-1));
+ if(deliveryCursors.at(-1))params.set("deliveryBefore",deliveryCursors.at(-1));
  return "dashboard?"+params;
 }
 function versionFilters(){
@@ -256,7 +257,7 @@ function signedOut(){
  runQuery="";runCursors=[""];
  eventQuery="";eventCursors=[""];
  hostGroupFilter="";auditQuery="";auditCursors=[""];
- historyQuery="";historyCursors=[""];focusList="";$("#filters").replaceChildren();
+ historyQuery="";historyCursors=[""];deliveryCursors=[""];focusList="";$("#filters").replaceChildren();
  generation++;clearTimeout(timer);inspectionJob="";reportQuery="";data=null;page="home";dialog.close();
  $("#body").replaceChildren();$("#detail").replaceChildren();$("#app").hidden=true;$("#signin").hidden=false;
 }
@@ -786,6 +787,14 @@ document.addEventListener("click",async e=>{
    if(op==="prevEvents"&&eventCursors.length>1)eventCursors.pop();
    if(op==="nextEvents"&&data.nextEvent)eventCursors.push(data.nextEvent);
    await refreshHistory();return;
+  }
+  if(page==="versions"&&(op==="prevDeliveries"||op==="nextDeliveries")){
+   if(op==="prevDeliveries"&&deliveryCursors.length>1)deliveryCursors.pop();
+   if(op==="nextDeliveries"&&data.nextDelivery)deliveryCursors.push(data.nextDelivery);
+   const pending=refreshHistory(),current=generation;
+   await pending;
+   if(current===generation)$("#deliveryHistory")?.scrollIntoView?.();
+   return;
   }
   if(page==="versions"&&(op==="clearFilters"||op==="prevVersions"||op==="nextVersions")){
    if(op==="clearFilters"){historyQuery="";historyCursors=[""];$("#filters").replaceChildren();versionFilters()}

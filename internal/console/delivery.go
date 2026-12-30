@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -158,7 +159,9 @@ func rollbackCandidate(operation, policy, state, before string) bool {
 		slices.Contains([]string{"succeeded", "partial", "interrupted", "failed"}, state)
 }
 
-func (c *Console) deliveryView(s session, out map[string]any) error {
+var errDeliveryCursor = errors.New("恢复记录游标无效")
+
+func (c *Console) deliveryView(s session, out map[string]any, before string) error {
 	if s.Role != "restorer" && s.Role != "admin" {
 		return nil
 	}
@@ -188,9 +191,26 @@ func (c *Console) deliveryView(s session, out map[string]any) error {
 	}
 	out["destinations"] = ds
 	rawDenied, _ := json.Marshal(denied)
-	rows, err := c.records("id origin target state phase result created policy operation config before", `SELECT id,origin,target,state,phase,result,created,
+	args := []string{s.Name, s.Scope, s.Scope, s.Scope, string(rawDenied), s.Role, s.Role}
+	query := `SELECT rowid,id,origin,target,state,phase,result,created,
  json_extract(request,'$.Policy'),json_extract(request,'$.Operation'),config,json_extract(request,'$.Before')
- FROM deliveries WHERE actor=? AND `+deliveryScopeSQL+` AND target<>'' AND target NOT IN (SELECT value FROM json_each(?) WHERE value IS NOT NULL) AND coalesce(json_extract(request,'$.Role'),?)=? ORDER BY rowid DESC LIMIT 100`, s.Name, s.Scope, s.Scope, s.Scope, string(rawDenied), s.Role, s.Role)
+ FROM deliveries WHERE actor=? AND ` + deliveryScopeSQL + ` AND target<>'' AND target NOT IN (SELECT value FROM json_each(?) WHERE value IS NOT NULL) AND coalesce(json_extract(request,'$.Role'),?)=?`
+	if before != "" {
+		n, err := strconv.ParseInt(before, 10, 64)
+		if err != nil || n <= 0 || stamp(n) != before {
+			return errDeliveryCursor
+		}
+		query += " AND rowid<?"
+		args = append(args, before)
+	}
+	rows, err := c.records("cursor id origin target state phase result created policy operation config before", query+" ORDER BY rowid DESC LIMIT 101", args...)
+	if err != nil {
+		return err
+	}
+	if len(rows) > 100 {
+		rows = rows[:100]
+		out["nextDelivery"] = rows[99]["cursor"]
+	}
 	// A read-only recovery node has no signing key. Check metadata at most
 	// once, leaving key validation and receiver checks to the actual request.
 	var checked, canSign bool
@@ -203,11 +223,12 @@ func (c *Console) deliveryView(s session, out map[string]any) error {
 			checked = true
 		}
 		row["canRollback"] = fmt.Sprint(candidate && canSign)
+		delete(row, "cursor")
 		delete(row, "config")
 		delete(row, "before")
 	}
 	out["deliveries"] = rows
-	return err
+	return nil
 }
 
 type deliveryInput struct {

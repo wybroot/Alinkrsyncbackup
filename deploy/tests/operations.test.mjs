@@ -2181,6 +2181,64 @@ test("capacity trend labels stay on the same side of each threshold as the bar",
  }
 });
 
+test("older restore records stay reachable through independent paging, refresh and rollback",async()=>{
+ const {run,html}=consoleUI();
+ run(`page="versions";historyQuery="job=first";historyCursors.push("v2");
+  dialog.close=()=>dialog.open=false;dialog.showModal=()=>dialog.open=true;
+  function setTimeout(){}
+  const click=(op,id)=>document.click({target:{closest:()=>({dataset:{do:op,id}})}});
+  const latest={...data,destinations:[{id:"safe"}],deliveries:[{id:"preview"}],nextDelivery:"9007199254740993",nextVersion:"v3"};
+  const older={...latest,nextDelivery:"",deliveries:[{id:"older",target:"safe",canRollback:"true",state:"succeeded"}]};
+  let stale,rollback;
+  const paths=[];
+  api=async(path,method,body)=>{
+   paths.push(path);
+   if(path==="restores/rollback"){
+    rollback=body;
+    older.deliveries=[{...older.deliveries[0],canRollback:"false",state:"reverted"}];
+    return {report:{State:"reverted"}};
+   }
+   return path.includes("deliveryBefore=")?older:latest;
+  };
+  data=latest;render()`);
+ assert.match(html(),/data-do="nextDeliveries"/);
+ assert.doesNotMatch(html(),/prevDeliveries|回退覆盖/);
+ const delayed=run('const get=api;api=()=>new Promise(resolve=>stale=resolve);refresh()');
+ await run('api=get;click("nextDeliveries")');
+ run("stale(latest)");await delayed;
+ const page2="dashboard?job=first&history=1&before=v2&deliveryBefore=9007199254740993";
+ assert.equal(run("paths.at(-1)"),page2);
+ assert.match(html(),/data-do="prevDeliveries"/);
+ assert.doesNotMatch(html(),/nextDeliveries/);
+ assert.match(html(),/data-do="rollback" data-id="older"/);
+ await run('click("rollback","older")');
+ await run(`const form=$("#applyRestore");form.querySelector=()=>({});form.elements.Confirm={value:"safe"};
+  form.onsubmit({target:form,preventDefault(){}})`);
+ assert.equal(run("rollback.ID"),"older");
+ assert.equal(run("paths.at(-1)"),page2);
+ assert.match(html(),/已回退/);
+ assert.doesNotMatch(html(),/回退覆盖/);
+ await run('click("nextVersions")');
+ assert.equal(run("paths.at(-1)"),page2.replace("v2","v3"));
+ await run('click("prevDeliveries")');
+ assert.equal(run("paths.at(-1)"),"dashboard?job=first&history=1&before=v3");
+ await run('click("nextDeliveries")');
+ const pending=run('api=()=>new Promise(resolve=>stale=resolve);refresh()');
+ run('signedOut();stale(older)');await pending;
+ assert.equal(run('page="versions";historyPath()'),"dashboard?history=1&before=");
+ assert.doesNotMatch(html(),/older/);
+});
+
+test("a successful preview returns only restore history to its first page",async()=>{
+ const run=await openDeletedPath();
+ run(`page="versions";historyCursors.push("v2");deliveryCursors.push("older");
+  let refreshed;refresh=async()=>{refreshed=historyPath()};
+  form.onsubmit({preventDefault(){}})`);
+ await new Promise(setImmediate);
+ assert.match(run('$("#detail").innerHTML'),/id="applyRestore"/);
+ assert.equal(run("refreshed"),"dashboard?history=1&before=v2");
+});
+
 test("interrupted previews cannot roll back and replay reports only actual changes",()=>{
  const {run}=consoleUI();
  run('data.deliveries=[{id:"r",operation:"preview",policy:"replace",state:"interrupted",phase:"服务中断"}]');
