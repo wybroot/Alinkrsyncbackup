@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const testVMFeatures = `<features><acpi/><hyperv mode="passthrough"/></features>`
@@ -51,6 +53,41 @@ func vmFixture(t *testing.T, change func(int) string) (string, vmRunner) {
 		return nil, ErrVM
 	}
 	return root, run
+}
+
+func TestVMExportTimestamp(t *testing.T) {
+	s, _ := setup(t)
+	root, run := vmFixture(t, nil)
+	batch := filepath.Join(t.TempDir(), "batch")
+	_, err := run.export(t.Context(), testVM, root, batch)
+	must(t, err)
+	path := filepath.Join(batch, "ready.json")
+	data, err := os.ReadFile(path)
+	must(t, err)
+	var m vmBatch
+	must(t, json.Unmarshal(data, &m))
+	at := time.Now().UTC().Add(-time.Minute)
+	src := Source{Local: batch, VM: testVM}
+	for _, tc := range []struct {
+		stamp string
+		want  error
+	}{
+		{at.Add(time.Hour).Format("2006-01-02T15:04:05") + "+00:60", ErrIncomplete},
+		{at.Add(-27 * time.Hour).Format(time.RFC3339Nano), ErrExpired},
+		{at.Add(time.Hour).Format(time.RFC3339Nano), ErrExpired},
+	} {
+		m.Exported = tc.stamp
+		raw, err := json.Marshal(m)
+		must(t, err)
+		must(t, os.WriteFile(path, raw, 0600))
+		if _, err := s.Backup(t.Context(), "office", src); !errors.Is(err, tc.want) {
+			t.Errorf("exported %q: got %v, want %v", tc.stamp, err, tc.want)
+		}
+	}
+	// Invalid attempts must not consume the original batch ID.
+	must(t, os.WriteFile(path, data, 0600))
+	_, err = s.Backup(t.Context(), "office", src)
+	must(t, err)
 }
 
 func TestVMOfflineArchive(t *testing.T) {

@@ -283,7 +283,10 @@ func (s *Store) checkVM(tree, job, uuid string, entries []Entry, now time.Time) 
 		return nil, err
 	}
 	t, err := ParseTimestamp(m.Exported)
-	if err != nil || t.After(now) || now.Sub(t) > 26*time.Hour {
+	if err != nil {
+		return nil, ErrIncomplete
+	}
+	if t.After(now) || now.Sub(t) > 26*time.Hour {
 		return nil, ErrExpired
 	}
 	return s.freshBatch(job, Batch{ID: m.ID, VM: m.VM, Tool: m.Format, ManifestSHA256: hash}, t)
