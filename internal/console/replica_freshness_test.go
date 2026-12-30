@@ -287,6 +287,28 @@ func TestReplicaAvailabilityAcrossViews(t *testing.T) {
 	check("expired primaries", latest, 2, "")
 	must(t, c.db.Exec("UPDATE copies SET data_time='invalid'"))
 	check("invalid times", "", 0, "时间")
+	// Once the primary expires there is no live primary timestamp to compare.
+	// Do not offer a point whose recorded time the signed reader cannot parse.
+	checkPoints := func(value, want string) {
+		t.Helper()
+		must(t, c.db.Exec("UPDATE copies SET data_time=?", value))
+		points, e := c.db.Query("SELECT count(*)"+archiveEligible, "*")
+		must(t, e)
+		if points[0][0] != want {
+			t.Errorf("%s: selectable=%s, want %s", value, points[0][0], want)
+		}
+	}
+	for _, value := range []string{
+		"2024-02-31T00:00:00Z", "2023-02-29T08:00:00+08:00", "2024-01-01T24:00:00Z",
+		"2024-01-01 00:00:00Z", "2024-01-01T00:00:00.1 Z", "2024-01-01T00:00:00",
+	} {
+		checkPoints(value, "0")
+		check(value, "", 0, "时间")
+	}
+	for _, value := range []string{"2024-02-29T00:00:00Z", "2024-02-29T23:59:59.999999999-04:30", "2024-03-01T00:00:00.1+08:00"} {
+		checkPoints(value, "2")
+		check(value, latest, 2, "")
+	}
 	// Last nanosecond of the recorded second is valid, also across offsets.
 	for i, r := range checked {
 		at, err := time.Parse(time.RFC3339Nano, r[1])

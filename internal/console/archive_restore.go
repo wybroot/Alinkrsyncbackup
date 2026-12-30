@@ -54,7 +54,7 @@ func (c *Console) archiveDestinations(s session) []string {
 // selective recovery and is bound to the user's subsequent approval.
 const archiveEligible = ` FROM copies c JOIN replicas r ON c.replica=r.id JOIN plans p ON p.id=r.job
  WHERE c.state='succeeded' AND c.checked>0 AND ? ` + replicaScopeSQL + `
- AND unixepoch(c.data_time) IS NOT NULL AND c.bytes>=0
+ AND ` + validCopyTime + ` AND c.bytes>=0
  AND NOT EXISTS(SELECT 1 FROM replica_differences d WHERE d.id=c.id)
  AND NOT EXISTS(SELECT 1 FROM replica_cleanup x WHERE x.copy=c.id AND x.state IN ('waiting','deleting'))`
 

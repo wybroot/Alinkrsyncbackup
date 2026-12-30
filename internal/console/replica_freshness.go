@@ -49,10 +49,18 @@ func targetBindings(targets map[string]backup.Target) (string, error) {
 const configuredReplicas = `SELECT r.id FROM json_each(?) t JOIN replicas r ON r.target=t.key
  WHERE r.pool=json_extract(t.value,'$.Pool') AND r.config=json_extract(t.value,'$.Config')`
 
+// SQLite accepts impossible dates, hour 24 and whitespace in timestamps
+// that the signed copy reader rejects. Normalize only the local whole second
+// to validate the calendar without rounding a fraction or applying the zone.
+const validCopyTime = `(unixepoch(c.data_time) IS NOT NULL
+ AND strftime('%Y-%m-%dT%H:%M:%S',substr(c.data_time,1,19),'+0 seconds') IS substr(c.data_time,1,19)
+ AND (substr(c.data_time,-1)='Z' OR substr(c.data_time,-6) GLOB '[-+]??:??')
+ AND substr(c.data_time,20) NOT GLOB '*[^.0-9Z:+-]*')`
+
 // c.checked stores whole seconds. Strip fractional data time before UTC
 // conversion so SQLite cannot round .999999999 into the next second.
 const invalidCopyCheck = `(typeof(c.checked)<>'integer' OR c.checked>unixepoch()
- OR unixepoch(c.data_time) IS NULL
+ OR NOT ` + validCopyTime + `
  OR coalesce(unixepoch(substr(c.data_time,1,19)||
  CASE WHEN substr(c.data_time,-1)='Z' THEN 'Z' ELSE substr(c.data_time,-6) END)>c.checked,1))`
 
