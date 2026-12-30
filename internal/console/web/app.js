@@ -438,7 +438,7 @@ async function refresh(){
  }catch(e){
   if(current!==generation)return;
   logError(log,e);
-  if(runWatch&&dialog.open)$("#dialogError").textContent="连接中断，正在重连。显示的是上次获取的运行信息。";
+  if(runWatch&&dialog.open&&!runWatch.submitting)$("#dialogError").textContent="连接中断，正在重连。显示的是上次获取的运行信息。";
   $("#sync").className="bad";
   $("#sync").textContent=(page==="audit"||page==="events"||page==="reports"?"查询失败，请重新查询。":"刷新失败，正在重连。")+e.message;
   $("#error").textContent=e.message;
