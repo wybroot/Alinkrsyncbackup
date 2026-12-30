@@ -103,8 +103,10 @@ function repairFileHTML({Review,Path,Items,Next,Published},pages){
  const rows=Items.map(r=>{
   const check={matched:"该文件一致",different:"该文件有差异",unchecked:"未复查",unknown:"结果未确认"}[r.check]||"结果未确认";
   const kinds=(r.kinds||"").split(",").map(k=>esc(reviewKinds[k]||k)).join("、");
+  const location=r.relative?esc(r.relative):["queued","canceled","stopped"].includes(r.state)?"未发布":
+   r.state==="running"?"等待发布结果":"发布结果待核对";
   return [when(r.created)+"<small>"+esc(r.id)+(r.retryOf?" · 重试自 "+esc(r.retryOf):"")+"</small>",
-   esc(r.pool)+" → "+esc(r.destination)+"<small>"+(r.relative?esc(r.relative):"未发布")+"</small>",
+   esc(r.pool)+" → "+esc(r.destination)+"<small>"+location+"</small>",
    badge(r.state)+" "+progress(r),
    check+(kinds?" · "+kinds:"")+(r.review?"<small>整批 "+badge(r.reviewState)+" "+when(r.reviewed)+"</small>":""),
    button("archive-report","查看恢复结果",r.id)+(r.review?button("archive-review-show","查看复查报告",r.review):"")];

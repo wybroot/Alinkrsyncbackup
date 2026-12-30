@@ -1916,13 +1916,24 @@ test("file locations separate publication, review status and retry history",()=>
  const html=run(`repairFileHTML({Path:"<dir>/a",Review:"r",Next:"77",Items:[
  {id:"run",state:"partial",retryOf:"<x>",relative:"archive-run/<dir>/a",pool:"<pool>",review:"v",reviewState:"partial",check:"matched"},
  {id:"run2",review:"v2",reviewState:"partial",check:"different",kinds:"content,mtime"},
- {id:"run3",review:"v3",reviewState:"canceled",check:"unknown"}
+ {id:"run3",review:"v3",reviewState:"canceled",check:"unknown"},
+ {id:"run4",state:"stopped",check:"unchecked"}
  ]},["","91"])`);
  for(const s of ["该文件一致","该文件有差异","内容变化、修改时间变化","未发布","结果未确认","重试自 &lt;x&gt;","archive-run/&lt;dir&gt;/a","上一页","下一页","导出本页 JSON"])assert.ok(html.includes(s),s);
  assert.doesNotMatch(html,/<dir>|<x>|<pool>/);
  const empty=run(`repairFileHTML({Published:true,Items:[]},[""])`);
  assert.match(empty,/尚无已发布位置/);
  assert.doesNotMatch(empty,/导出本页 JSON/);
+});
+test("file locations leave publication unconfirmed after sync failure or interruption",()=>{
+ const {run}=consoleUI();
+ for(const state of ["failed","interrupted","running"]){
+  const phase=state==="failed"?"隔离目录已生成，但同步失败，请核对目标目录和存储状态":"等待核对隔离目录";
+  const html=run(`repairFileHTML({Review:"r",Path:"a",Items:[{id:"run",state:"${state}",phase:"${phase}"}]},[""])`);
+  assert.ok(html.includes(phase));
+  assert.match(html,state==="running"?/等待发布结果/:/发布结果待核对/);
+  assert.doesNotMatch(html,/未发布|archive-run\/a/);
+ }
 });
 test("review status uses original issue numbers across filters",()=>{
  const {run}=consoleUI();
