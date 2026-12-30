@@ -81,6 +81,7 @@ func TestReplicaCleanup(t *testing.T) {
 		t.Errorf("waiting application survived lock: %s %s", d.Cleanup, d.Detail)
 	}
 	guardAction(t, a, old, "unlock", 0, 200)
+	checkAuditCount(t, f.c, "@replica", "清理已停止", old, "recorded", 1)
 	must(t, f.c.db.Exec("UPDATE replica_cleanup SET due=unixepoch()-1"))
 	if more, err := f.c.cleanupOne(t.Context()); more || err != nil {
 		t.Fatalf("old application ran after unlock: ran=%t err=%v", more, err)
@@ -104,6 +105,7 @@ func TestReplicaCleanup(t *testing.T) {
 	original := preview(action{}).Versions[0].DataTime
 	updateTime("invalid")
 	due()
+	checkAuditCount(t, f.c, "@replica", "清理已停止", old, "failed", 1)
 	for _, d := range preview(action{}).Versions {
 		if d.Candidate || d.Origin == old && (d.Cleanup != "blocked" || !strings.Contains(d.Detail, "时间异常")) {
 			t.Fatal(d)
@@ -221,6 +223,8 @@ func TestReplicaCleanup(t *testing.T) {
 	if len(rows) != 1 || rows[0][0] != "expired" || rows[0][1] != "done" || rows[0][2] != "" {
 		t.Fatal(rows)
 	}
+	checkAuditCount(t, f.c, "boss", "撤销副本清理", old, "canceled", 2)
+	checkAuditCount(t, f.c, "@replica", "副本清理完成", old, "succeeded", 1)
 	_, e = target.ReadArchive(t.Context(), filepath.Join(f.state, "config.json"), newest, filepath.Join(t.TempDir(), "restored"), false)
 	must(t, e)
 	_, _, e = f.c.store.Verify(t.Context(), old)
@@ -314,6 +318,8 @@ func TestReplicaCleanupRetryBeforeUnlink(t *testing.T) {
 	must(t, os.Rename(commit, commit+".offline"))
 	protected()
 	checkRetry(true)
+	checkAuditCount(t, f.c, "@replica", "清理未完成", old.ID, "recorded", 1)
+	checkAuditCount(t, f.c, "@replica", "副本清理完成", old.ID, "succeeded", 0)
 	// The original RC2 release used a different retry message.
 	must(t, f.c.db.Exec("UPDATE replica_cleanup SET detail='清理未完成，请核对目标和对象，5 分钟后重试' WHERE copy=1"))
 	checkRetry(true)

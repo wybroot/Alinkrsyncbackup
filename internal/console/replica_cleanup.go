@@ -37,11 +37,13 @@ func (c *Console) cleanupAction(s session, id, op string, in action) error {
 	}
 	r := rows[0]
 	label := "撤销副本清理 · " + r[1]
+	outcome := "recorded"
 	if op == "cancel-cleanup" {
 		if (r[2] != "waiting" && r[2] != "blocked") || r[3] != in.Token {
 			return problem("申请已变化或已进入执行阶段")
 		}
 		e = c.db.Exec("UPDATE replica_cleanup SET state='canceled',detail='管理员已撤销' WHERE copy=?", r[0])
+		outcome = "canceled"
 	} else {
 		raw, err := c.replicaRetention(s, id, action{})
 		if err != nil {
@@ -65,7 +67,7 @@ func (c *Console) cleanupAction(s session, id, op string, in action) error {
 	if e != nil {
 		return e
 	}
-	return audit(c.db, s.Name, label, in.Origin)
+	return auditResult(c.db, s.Name, label, in.Origin, outcome)
 }
 
 // Require a newer successful copy in this same pool that is not queued for removal.
@@ -254,7 +256,7 @@ func (c *Console) cleanupOne(parent context.Context) (bool, error) {
 			if e = c.db.Exec("UPDATE replica_cleanup SET state='blocked',detail=? WHERE copy=?", msg, w.copy); e != nil {
 				return e
 			}
-			return audit(c.db, "@replica", "清理已停止 "+r[7]+" · "+msg, w.origin)
+			return auditResult(c.db, "@replica", "清理已停止 "+r[7]+" · "+msg, w.origin, "failed")
 		}
 		if err != nil {
 			msg := "清理未完成，请核对目标、保留副本和待清理对象，5 分钟后重试"
@@ -281,6 +283,6 @@ func (c *Console) cleanupOne(parent context.Context) (bool, error) {
 		if e := c.replicaBudget(w.replica); e != nil {
 			return e
 		}
-		return audit(c.db, "@replica", "副本清理完成 "+r[7], w.origin)
+		return auditResult(c.db, "@replica", "副本清理完成 "+r[7], w.origin, "succeeded")
 	})
 }
