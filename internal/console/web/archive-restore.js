@@ -169,9 +169,22 @@ async function archiveCommand(op,id=""){
  clearTimeout(v.timer);
  const seq=++v.seq;
  const current=()=>archiveView===v&&seq===v.seq&&v.csrf===data?.me.CSRF&&(page==="versions"||page===v.entryPage);
- const valid=()=>current()&&Boolean(dialog.open)!==opening;
+ // A select can change without issuing another command. Searches and report
+ // refreshes use its latest value, but a preview must keep its original target.
+ const target=op==="archive-retry"||op==="archive-alt-restore"?retrySelect:
+  ["archive-preview","archive-files","archive-bases","archive-alternatives","archive-alt-files","archive-alt-preview","archive-alt-check"].includes(op)?destSelect:null;
+ const requested=target?.value;
+ const valid=()=>{
+  if(!current()||Boolean(dialog.open)===opening)return false;
+  if(target?.value!==requested){
+   $("#dialogError").textContent="隔离恢复目标已变化，请重新操作";
+   return false;
+  }
+  return true;
+ };
  $("#dialogError").textContent="";
  let html,watch=false,reportStart=false;
+ try{
  if(op==="archive-retry"){
   if(v.report.Run.id!==id)throw Error("请刷新恢复详情");
   const plan=await archiveRetryPreview(v.report,v.report.Run.copy,$("#archiveRetryDest").value);
@@ -220,7 +233,9 @@ async function archiveCommand(op,id=""){
    if(alt.paths.length)body.Paths=alt.paths;
    const plan=await api("archive-points/"+encodeURIComponent(id)+"/alternative-preview","POST",body);
    if(!valid())return;
-   if(plan.Copy!==id||plan.Reference!==body.Base||plan.Origin!==body.Origin||Boolean(plan.Scope)!==Boolean(alt.paths.length))throw Error("副本或范围已变化，请重新核对");
+   if(plan.Copy!==id||plan.Reference!==body.Base||plan.Origin!==body.Origin||plan.Destination!==body.Target||
+      (alt.paths.length?JSON.stringify(plan.Scope?.Paths)!==JSON.stringify(alt.paths):Boolean(plan.Scope)))
+     throw Error("副本、目标或恢复范围已变化，请重新核对");
    v.plan=plan;html=archivePreviewHTML(plan);
   }
  }else if(op==="archive-check-history"){
@@ -449,6 +464,7 @@ async function archiveCommand(op,id=""){
   const before=op==="archive-morebases"?id:"";
   const bases=await api("archive-points/"+encodeURIComponent(copy)+"/bases?target="+encodeURIComponent(dest)+(before?"&before="+encodeURIComponent(before):""));
   if(!valid())return;
+  if(bases.Current.Copy!==copy||bases.Current.Destination!==dest)throw Error("对比版本或目标已变化，请重新选择");
   v.bases=bases;
   html=archiveBasesHTML(bases,before);
  }else if(["archive-compare","archive-diffpage","archive-difffind","archive-difffilter"].includes(op)){
@@ -501,6 +517,10 @@ async function archiveCommand(op,id=""){
   if(f.reference){body.Base=f.reference.Copy;body.Origin=f.reference.Origin}
   const p=await api("archive-points/"+encodeURIComponent(f.copy)+(f.base?"/previous":f.reference?"/alternative-preview":"/selection"),"POST",body);
   if(!valid())return;
+  if(p.Destination!==f.dest||p.Copy!==(f.base?.id??f.copy)||JSON.stringify(p.Scope?.Paths)!==JSON.stringify(body.Paths)||
+    f.base&&(p.Origin!==f.base.origin||p.Scope.ComparedWith!==f.current.Origin)||
+    f.reference&&(p.Origin!==f.reference.Origin||p.Reference!==f.reference.Copy))
+   throw Error("副本、目标或恢复范围已变化，请重新核对");
   v.plan=p;html=archivePreviewHTML(p);
  }else if(op==="archive-edit"||op==="archive-clear"||op==="archive-remove"||op==="archive-pick"){
   const f=v.files;
@@ -527,8 +547,10 @@ async function archiveCommand(op,id=""){
   f.page=result;v.files=f;
   html=archiveFilesHTML(f);
  }else if(op==="archive-preview"){
-  const p=await api("archive-points/"+encodeURIComponent(id)+"/preview","POST",{Target:selectedArchiveDest()});
+  const dest=selectedArchiveDest();
+  const p=await api("archive-points/"+encodeURIComponent(id)+"/preview","POST",{Target:dest});
   if(!valid())return;
+  if(p.Copy!==id||p.Destination!==dest||p.Scope)throw Error("副本、目标或恢复范围已变化，请重新核对");
   v.plan=p;html=archivePreviewHTML(p);
  }else if(op==="archive-stop"){
   v.writing=true;
@@ -568,6 +590,10 @@ async function archiveCommand(op,id=""){
   if(!valid())return;
   v.q=search;
   html=archiveListHTML(points,search,cursor,destSelect?.value??v.dest);
+ }
+ }catch(err){
+  if(valid())throw err;
+  return;
  }
  if(opening)show(op==="archive-check-history"?"我的批量读回":"异地副本恢复与读回",html);
  else {

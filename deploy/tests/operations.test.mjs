@@ -1329,6 +1329,65 @@ test("pending archive searches keep the displayed cursor's filter and the latest
  assert.match(run('$("#detail").innerHTML'),/value="beta" selected/);
 });
 
+for(const op of ["archive-preview","archive-files","archive-bases","archive-alternatives","archive-alt-preview","archive-alt-files","archive-alt-check","archive-retry","archive-alt-restore"]){
+ test(op+" discards a response for the previous isolation destination",async()=>{
+  const {run}=consoleUI();
+  const pending=run(`page="versions";dialog.open=true;
+   $("#detail").innerHTML="original";$("#archiveDest").value=$("#archiveRetryDest").value="alpha";
+   const old={Copy:"7",Origin:"v7",Destination:"alpha"};
+   archiveView={seq:0,alternatives:{list:{Copy:"6",Origin:"v7",Destinations:["alpha","beta"],Items:[]},paths:[]},
+    report:{Run:{id:"7",copy:"7",origin:"v7",state:"failed"},RetryAvailable:true,Scope:null}};
+   api=async path=>path.endsWith("/retry-preview")?{...old,RetryOf:"7"}:
+    {...old,Current:old,Items:[],Reference:"6",Destinations:["alpha","beta"]};
+   archiveCommand("${op}","7")`);
+  run('$("#archiveDest").value=$("#archiveRetryDest").value="beta"');
+  await pending;
+  assert.equal(run('$("#detail").innerHTML'),"original");
+  assert.match(run('$("#dialogError").textContent'),/目标已变化/);
+  assert.equal(run("archiveView.plan||archiveView.files||archiveView.bases"),undefined);
+ });
+}
+test("a late archive preview failure cannot overwrite a newer dialog",async()=>{
+ const {run}=consoleUI();
+ const first=run(`page="versions";dialog.open=true;archiveView={seq:0};
+  $("#archiveDest").value="alpha";
+  let fail;
+  api=()=>new Promise((_,reject)=>fail=reject);
+  document.click({target:{closest:()=>({dataset:{do:"archive-preview",id:"7"}})}})`);
+ await run('api=async()=>({Copy:"8",Destination:"alpha"});archiveCommand("archive-preview","8")');
+ run('$("#dialogError").textContent="new preview";fail(Error("old failure"))');
+ await first;
+ assert.equal(run('$("#dialogError").textContent'),"new preview");
+ assert.equal(run("archiveView.plan.Copy"),"8");
+});
+test("recovering a deleted archive path requires the chosen base and comparison pair",async()=>{
+ const {run}=consoleUI();
+ run(`page="versions";dialog.open=true;archiveView={seq:0,files:{copy:"9",dest:"safe",current:{Origin:"v9"},
+  base:{id:"7",origin:"v7"},chosen:new Set(["old"]) }};
+ const scope={Paths:["old"],ComparedWith:"v9",Changes:["deleted"]};
+ const plan={Copy:"7",Origin:"v7",Destination:"safe",Scope:scope};`);
+ for(const mismatch of ['Copy:"9"','Origin:"v8"','Destination:"other"','Scope:null',
+  'Scope:{...scope,ComparedWith:"v8"}','Scope:{...scope,Paths:["other"]}']){
+  await assert.rejects(run(`api=async()=>({...plan,${mismatch}});archiveCommand("archive-selection")`),/已变化/);
+  assert.equal(run("archiveView.plan"),undefined);
+ }
+ await run('api=async()=>plan;archiveCommand("archive-selection")');
+ assert.equal(run("archiveView.plan.Copy"),"7");
+ assert.match(run('$("#detail").innerHTML'),/对比版本 v9 · 从基准版本找回/);
+});
+
+test("whole and alternate archive previews check destination, copy and scope",async()=>{
+ const {run}=consoleUI();
+ run(`page="versions";dialog.open=true;$("#archiveDest").value="safe";
+ archiveView={seq:0,alternatives:{list:{Copy:"7",Origin:"v7"},paths:["old"]}};
+ const plan={Copy:"8",Origin:"v7",Destination:"safe"};`);
+ for(const mismatch of ['Copy:"9"','Destination:"other"','Scope:{Paths:["wrong"]}']){
+  await assert.rejects(run(`api=async()=>({...plan,${mismatch}});archiveCommand("archive-preview","8")`),/已变化/);
+  await assert.rejects(run(`api=async()=>({...plan,Reference:"7",Scope:{Paths:["old"]},${mismatch}});archiveCommand("archive-alt-preview","8")`),/已变化/);
+  assert.equal(run("archiveView.plan"),undefined);
+ }
+});
+
 test("replica restore history shows progress but only queued items offer cancel",()=>{
  const {run}=consoleUI();
  const html=run(`archiveHistoryHTML({Items:[{id:"x",state:"running",phase:"恢复并读回文件 35% · 35/100 B"},
