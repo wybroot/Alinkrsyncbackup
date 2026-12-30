@@ -15,6 +15,9 @@ func noticeSchema(db *catalog.DB) error {
 		`CREATE TABLE IF NOT EXISTS notice_routes(id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS incidents(id INTEGER PRIMARY KEY,job TEXT NOT NULL,kind TEXT NOT NULL,opened INTEGER NOT NULL,closed INTEGER,ack TEXT DEFAULT '')`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS one_incident ON incidents(job,kind) WHERE closed IS NULL`,
+		// Recovery notices also need closed incidents. The implicit rowid
+		// orders successive alerts within the same job and kind.
+		`CREATE INDEX IF NOT EXISTS incident_by_kind ON incidents(job,kind)`,
 		`CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY,incident INTEGER,route TEXT NOT NULL,fingerprint TEXT NOT NULL,event TEXT NOT NULL,created INTEGER NOT NULL,state TEXT DEFAULT 'queued',due INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,detail TEXT DEFAULT '',UNIQUE(incident,route,fingerprint,event))`,
 		`CREATE INDEX IF NOT EXISTS outbox_incident ON outbox(incident)`,
 		`CREATE TABLE IF NOT EXISTS notice_attempts(notice TEXT NOT NULL REFERENCES outbox(id) ON DELETE CASCADE,attempt INTEGER NOT NULL,started INTEGER NOT NULL,ended INTEGER,state TEXT NOT NULL,detail TEXT DEFAULT '',due INTEGER DEFAULT 0,PRIMARY KEY(notice,attempt))`,
