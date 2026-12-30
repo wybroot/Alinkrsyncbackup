@@ -18,7 +18,9 @@ import (
 type RestoreResult struct {
 	ID, Destination, State string
 	Restored               int
-	Warnings               []string
+	// Also visible in archive reports. Use only quoted logical paths and
+	// attribute diagnostics stripped of any private filesystem paths.
+	Warnings []string
 }
 
 func copyFile(ctx context.Context, source *os.Root, target string, e Entry) error {

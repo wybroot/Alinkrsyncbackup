@@ -24,8 +24,8 @@ type archiveReceipt struct {
 	Notes         []string
 }
 
-// A metadata error can include private staging paths. Keep only the
-// manifest-relative quoted name and the class of warning in the report.
+// RestoreResult warnings use manifest-relative names and sanitized
+// attribute diagnostics. Never include the destination or a raw run error.
 func (c *Console) saveArchiveResult(id string, result backup.ArchiveResult, runErr error) error {
 	if runErr != nil {
 		return nil
@@ -36,8 +36,11 @@ func (c *Console) saveArchiveResult(id string, result backup.ArchiveResult, runE
 		if err != nil {
 			continue
 		}
-		note := "属性未完全还原"
-		if strings.HasSuffix(warning, " 跳过不安全链接") {
+		note, ok := strings.CutPrefix(warning, name+" ")
+		if !ok || note == "" {
+			continue
+		}
+		if note == "跳过不安全链接" {
 			note = "已跳过不安全链接"
 		}
 		report.Notes = append(report.Notes, name+" · "+note)

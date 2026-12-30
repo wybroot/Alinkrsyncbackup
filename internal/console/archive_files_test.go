@@ -3,10 +3,13 @@ package console
 import (
 	"alinkbackup/internal/backup"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestArchiveFilesSelectionAndReport(t *testing.T) {
@@ -22,6 +25,12 @@ func TestArchiveFilesSelectionAndReport(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(dir, "甲"), []byte("alpha"), 0640))
 	must(t, os.WriteFile(filepath.Join(dir, "乙"), []byte("beta"), 0640))
 	must(t, os.Symlink("../outside", filepath.Join(dir, "外链")))
+	attrs := filepath.Join(f.src, "属性")
+	must(t, os.Mkdir(attrs, 0750))
+	must(t, os.WriteFile(filepath.Join(attrs, "样本"), []byte("sample"), 0600))
+	must(t, os.Chmod(attrs, 0750|os.ModeSticky))
+	stamp := time.Unix(1701234567, 123456777)
+	must(t, os.Chtimes(attrs, stamp, stamp))
 	a.post(t, "jobs/"+job+"/runs", "{}")
 	_, err := c.runOne(t.Context())
 	must(t, err)
@@ -122,5 +131,29 @@ func TestArchiveFilesSelectionAndReport(t *testing.T) {
 	}
 	if _, err = os.Stat(filepath.Join(root, "archive-"+id)); !os.IsNotExist(err) {
 		t.Fatal("unexpected whole restore")
+	}
+	id = queue(`["属性"]`, 6)
+	report = run(id)
+	var details archiveReportData
+	must(t, json.Unmarshal([]byte(report), &details))
+	if details.Run["state"] != "partial" || details.Result == nil || len(details.Result.Notes) != 1 {
+		t.Fatal("missing directory attribute warning", details.Run["state"])
+	}
+	info, err := os.Stat(filepath.Join(root, "archive-"+id, "属性"))
+	must(t, err)
+	if info.Mode() != os.ModeDir|0750 || !info.ModTime().Equal(stamp) {
+		t.Fatal(info)
+	}
+	st := info.Sys().(*syscall.Stat_t)
+	want := fmt.Sprintf("仅设置普通权限位，预期 1750 %d:%d mtime=%d，实际 0750 %d:%d mtime=%d",
+		st.Uid, st.Gid, stamp.UnixNano(), st.Uid, st.Gid, stamp.UnixNano())
+	note := details.Result.Notes[0]
+	if !strings.Contains(note, `"属性"`) || !strings.Contains(note, want) {
+		t.Errorf("missing expected and actual directory attributes in %q", note)
+	}
+	for _, private := range []string{root, work, target.Root, "/proc/self/fd/"} {
+		if strings.Contains(report, private) {
+			t.Error("private restore path in report")
+		}
 	}
 }
