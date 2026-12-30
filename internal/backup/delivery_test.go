@@ -65,6 +65,41 @@ func TestDelivery(t *testing.T) {
 		})
 	}
 }
+func TestDeliveryRenameLength(t *testing.T) {
+	s, src := setup(t)
+	// The 42-byte suffix fits after 71 three-byte characters on ext4.
+	fit := strings.Repeat("档", 71)
+	long := fit + "a"
+	d := Destination{Root: t.TempDir(), Work: privateWork(t)}
+	for _, name := range []string{fit, long} {
+		must(t, os.WriteFile(filepath.Join(src, name), []byte("backup"), 0600))
+		must(t, os.WriteFile(filepath.Join(d.Root, name), []byte("live"), 0600))
+	}
+	v := save(t, s, src)
+	q := Delivery{ID: newID(), Target: "docs", Version: v.ID, Job: v.Job, Digest: v.Digest,
+		Policy: "rename", Path: long, Expires: time.Now().Unix() + 600, Operation: "preview"}
+	if _, err := s.Deliver(t.Context(), d, q, nil); err == nil || !strings.Contains(err.Error(), "过长") || !strings.Contains(err.Error(), long) {
+		t.Errorf("expected a length diagnostic with the relative path, got %v", err)
+	}
+	q.Path = fit
+	view, err := s.Deliver(t.Context(), d, q, nil)
+	must(t, err)
+	q.Operation, q.Before = "apply", view.Before
+	_, err = s.Deliver(t.Context(), d, q, nil)
+	must(t, err)
+	q.Operation, q.Before = "preview", ""
+	if _, err := s.Deliver(t.Context(), d, q, nil); err == nil || !strings.Contains(err.Error(), "另存文件名冲突") {
+		t.Errorf("missing actual collision: %v", err)
+	}
+	for name, want := range map[string]string{fit: "live", long: "live", fit + ".restored-" + q.ID: "backup"} {
+		got, err := os.ReadFile(filepath.Join(d.Root, name))
+		must(t, err)
+		if string(got) != want {
+			t.Error("wrong contents for", name)
+		}
+	}
+}
+
 func TestDeliveryRefusesChanges(t *testing.T) {
 	s, src := setup(t)
 	v := save(t, s, src)

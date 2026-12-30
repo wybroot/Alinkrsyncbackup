@@ -180,7 +180,14 @@ func (i *installation) plan(ctx context.Context, entries []Entry) error {
 				}
 				if m.Action == "rename" {
 					m.Name = name + ".restored-" + i.ID
-					if s, err := stateAt(ctx, i.root, m.Name); err != nil || s.Inode != 0 || names[m.Name] {
+					s, err := stateAt(ctx, i.root, m.Name)
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					if errors.Is(err, unix.ENAMETOOLONG) {
+						return fmt.Errorf("%q 添加另存后缀后文件名或路径过长，请选择隔离目录恢复", name)
+					}
+					if err != nil || s.Inode != 0 || names[m.Name] {
 						return errors.New("另存文件名冲突")
 					}
 					names[m.Name] = true
