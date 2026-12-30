@@ -82,6 +82,20 @@ func TestReplicaRetention(t *testing.T) {
 	}
 	apply(v, 200)
 	budget(0)
+	// A stale publication timestamp must not consume the retention days
+	// of a newly verified copy, even if its latest check time is correct.
+	original := v.Versions[1].Published
+	setPublished := func(value int64) {
+		t.Helper()
+		must(t, c.db.Exec("UPDATE replica_copy_facts SET published=? WHERE copy=(SELECT id FROM copies WHERE origin=?)", stamp(value), first))
+	}
+	for _, value := range []int64{original - 2*86400, 0, v.Versions[1].Checked + 1} {
+		setPublished(value)
+		if got := query(nil); got.Candidates != 0 || !strings.Contains(got.Versions[1].Reason, "发布时间异常") {
+			t.Fatal("invalid publication consumed retention", got.Versions[1])
+		}
+	}
+	setPublished(original)
 	p.Days = 0
 	a.post(t, "versions/"+first+"/lock", "{}")
 	if v = query(&p); v.Candidates != 0 || !strings.Contains(v.Versions[1].Reason, "主池保护") {

@@ -155,6 +155,23 @@ func TestReplicaCleanup(t *testing.T) {
 		must(t, err)
 	}
 	must(t, f.c.db.Exec("UPDATE copies SET checked=? WHERE origin=?", stamp(keeper.Checked), newest))
+	// A later successful verification cannot make an impossible publication
+	// time valid. Do not use the affected copy as a keeper at the deadline.
+	request()
+	setPublication := func(at int64) {
+		t.Helper()
+		must(t, f.c.db.Exec("UPDATE replica_copy_facts SET published=? WHERE copy=(SELECT id FROM copies WHERE origin=?)", stamp(at), newest))
+	}
+	setPublication(when.Unix() - 1)
+	due()
+	if got := preview(action{}); got.Versions[1].Cleanup != "blocked" || !strings.Contains(got.Versions[0].Reason, "发布时间异常") {
+		t.Fatal("invalid publication allowed removal", got.Versions)
+	}
+	for _, id := range []string{old, newest} {
+		_, err = os.Stat(filepath.Join(target.Root, id+".commit"))
+		must(t, err)
+	}
+	setPublication(keeper.Published)
 	request()
 	keep := filepath.Join(target.Root, newest+".commit")
 	must(t, os.Rename(keep, keep+".offline"))
