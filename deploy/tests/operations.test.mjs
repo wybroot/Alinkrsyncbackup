@@ -1508,6 +1508,33 @@ test("batch report filters unresolved items and exports the complete report",asy
  assert.equal(JSON.parse(await run("file.text()")).Items.length,3);
 });
 
+test("archive exports preserve scheduled and in-flight report refreshes",async()=>{
+ for(const batch of [true,false]){
+  const {run}=consoleUI();
+  const op=batch?"archive-check-export":"archive-export";
+  await run(`page="versions";dialog.open=true;archiveView={seq:0};
+   let poll,finish,downloads=0;
+   globalThis.setTimeout=(fn,ms)=>{if(ms===3000)return poll=fn};
+   globalThis.clearTimeout=id=>{if(id===poll)poll=null};
+   globalThis.URL={createObjectURL:()=>"blob:report"};
+   document.createElement=()=>({click(){downloads++}});
+   const report=${batch}
+    ? {Run:{id:"c",state:"failed",copyState:"running",warningSince:"12345",passed:"0",failed:"1",total:"1"},Items:[{Path:"a",State:"failed"}]}
+    : {Run:{id:"c",state:"running"}};
+   api=async()=>report;
+   archiveCommand("${batch?"archive-check-report":"archive-report"}","c")`);
+  if(batch)await run('archiveCommand("archive-check-filter","failed")');
+  assert.match(run('$("#detail").innerHTML'),/每 3 秒刷新/);
+  await run(`archiveCommand("${op}")`);
+  assert.equal(run("typeof poll"),"function");
+  run("api=()=>new Promise(resolve=>finish=resolve);poll()");
+  await run(`archiveCommand("${op}")`);
+  assert.equal(run("downloads"),2);
+  await run(`finish({...report,Run:{...report.Run,${batch?'copyState:"succeeded",warningSince:""':'state:"succeeded"'}}})`);
+  assert.doesNotMatch(run('$("#detail").innerHTML'),/每 3 秒刷新|待整版复核/);
+ }
+});
+
 test("directory preview shows skipped links, logical size and distinct part bytes",()=>{
  const {run}=consoleUI();
  const html=run(`checkPreviewHTML({Name:"<name>",Directories:2,SkippedLinks:1,Bytes:2,ReadBytes:16777216,Parts:1,Items:[{Path:"<a>",Bytes:2}]})`);

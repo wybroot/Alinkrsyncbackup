@@ -161,9 +161,23 @@ async function archiveCommand(op,id=""){
  if(op==="archive-check-apply"&&(!v.check||!confirm("确认读回 "+v.check.Items.length+" 个文件并核对 SHA-256？")))return;
  if(op==="archive-check-review"&&!confirm("确认安排整版复核？系统会读取该副本的全部数据。"))return;
  if(op==="archive-check-cancel"&&!confirm("停止本次读回并保留已完成的明细？"))return;
+ // Export the visible snapshot without interrupting a pending or scheduled refresh.
  if(op==="archive-dir-export"){
   const {data:report,pages}=v.directories;
   downloadArchiveJSON({...report,Page:pages.length},"restore-directories-"+report.Review+"-"+report.Filter+"-p"+pages.length);
+  return;
+ }
+ if(op==="archive-review-export"){
+  const a=document.createElement("a");
+  a.href="/api/v1/restore-reviews/"+encodeURIComponent(v.review.Run.id)+"/export";
+  a.download="restore-review-"+v.review.Run.id+".json";
+  a.click();
+  return;
+ }
+ if(["archive-export","archive-check-export","archive-file-export"].includes(op)){
+  const check=op==="archive-check-export",file=op==="archive-file-export";
+  const report=file?{...v.fileHistory.data,Page:v.fileHistory.pages.length}:check?v.checked:v.report;
+  downloadArchiveJSON(report,file?"restore-file-"+report.Review+"-"+report.Index+"-p"+report.Page:(check?"archive-check-":"archive-restore-")+report.Run.id);
   return;
  }
  clearTimeout(v.timer);
@@ -447,17 +461,6 @@ async function archiveCommand(op,id=""){
   v.retryDest=previous?.id===id&&report.RetryAvailable?(retrySelect?.value??v.retryDest):undefined;
   v.report=report;watch=active(report.Run)||Boolean(report.NextRetry&&active(report.NextRetry))||report.Reviews?.some(active);
   html=archiveReportHTML(report,v.cursor,v.retryDest);
- }else if(op==="archive-review-export"){
-  const a=document.createElement("a");
-  a.href="/api/v1/restore-reviews/"+encodeURIComponent(v.review.Run.id)+"/export";
-  a.download="restore-review-"+v.review.Run.id+".json";
-  a.click();
-  return;
- }else if(["archive-export","archive-check-export","archive-file-export"].includes(op)){
-  const check=op==="archive-check-export",file=op==="archive-file-export";
-  const report=file?{...v.fileHistory.data,Page:v.fileHistory.pages.length}:check?v.checked:v.report;
-  downloadArchiveJSON(report,file?"restore-file-"+report.Review+"-"+report.Index+"-p"+report.Page:(check?"archive-check-":"archive-restore-")+report.Run.id);
-  return;
  }else if(op==="archive-bases"||op==="archive-morebases"){
   const copy=op==="archive-bases"?id:v.bases.Current.Copy;
   const dest=op==="archive-bases"?selectedArchiveDest():v.bases.Current.Destination;
