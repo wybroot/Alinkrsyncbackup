@@ -531,7 +531,7 @@ async function updateRunDetail(watch){
    runWatch=null;
    $("#detail").replaceChildren();
    $("#dialogError").textContent="记录不存在或权限已变更。";
-  }else{
+  }else if(!watch.submitting){
    $("#dialogError").textContent="详情暂时不可用，正在重连。";
   }
  }finally{watch.pending=false}

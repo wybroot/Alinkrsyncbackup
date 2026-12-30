@@ -2106,12 +2106,45 @@ test("log reconnect marks the stale content and revocation removes it",async()=>
  assert.match(run('$("#dialogError").textContent'),/权限/);
 });
 
-test("refresh keeps an unconfirmed retry submission visible",async()=>{
+test("an older detail request cannot obscure an unconfirmed retry on reconnect",async()=>{
+ for(const copy of [false,true]){
+  const {run}=consoleUI();
+  run(`globalThis.setTimeout=()=>{};dialog.open=true;page="runs";
+   const copy=${copy},retry=()=>document.click({target:{closest:()=>({dataset:{do:copy?"copy-retry":"run-again",id:copy?"1":"first"}})}});
+   runWatch={id:"1",job:"first",copy,session:data.me.CSRF};
+   let rejectDetail,posts=0;
+   api=async(path,method)=>{
+    if(method==="POST"){posts++;throw Error("lost response")}
+    if(path.startsWith("dashboard"))throw Error("offline");
+    return new Promise((_,reject)=>rejectDetail=reject);
+   }`);
+  const delayed=run("updateRunDetail(runWatch)");
+  await run("retry()");
+  const notice=run('$("#dialogError").textContent');
+  assert.match(notice,/未确认提交结果/);
+  await run("refresh()");
+  assert.equal(run('$("#dialogError").textContent'),notice);
+  run('rejectDetail(Error("offline"))');
+  await delayed;
+  await run('api=async(path,method)=>{if(method==="POST")posts++;return data};refresh()');
+  assert.match(run('$("#sync").textContent'),/更新于/);
+  assert.equal(run('$("#dialogError").textContent'),notice);
+  await run("retry()");
+  assert.equal(run("posts"),1);
+ }
+});
+
+test("revoked detail access still clears a pending retry dialog",async()=>{
  const {run}=consoleUI();
- await run(`setTimeout=()=>0;dialog.open=true;runWatch={id:"run-1",session:data.me.CSRF,submitting:true};
-  $("#dialogError").textContent="未确认提交，请核对运行记录。";
-  api=async()=>{throw Error("offline")};refresh()`);
- assert.equal(run('$("#dialogError").textContent'),"未确认提交，请核对运行记录。");
+ run(`dialog.open=true;runWatch={id:"1",session:data.me.CSRF};
+  $("#detail").innerHTML="previous";
+  let rejectDetail;api=()=>new Promise((_,reject)=>rejectDetail=reject)`);
+ const delayed=run("updateRunDetail(runWatch)");
+ run('runWatch.submitting=true;rejectDetail(Object.assign(Error("denied"),{status:403}))');
+ await delayed;
+ assert.equal(run('$("#detail").innerHTML'),"");
+ assert.match(run('$("#dialogError").textContent'),/权限/);
+ assert.equal(run("runWatch"),null);
 });
 
 test("run timeline lists recorded stages and the available version after failure",()=>{
