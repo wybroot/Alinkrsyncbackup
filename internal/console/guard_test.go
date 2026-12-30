@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
+	"time"
 )
 
 func guardAction(t *testing.T, a *client, id, op string, days, status int) string {
@@ -38,7 +40,18 @@ func TestGuardReview(t *testing.T) {
 	id := run()
 	guardAction(t, op, id, "hold", 3, 403)
 	guardAction(t, a, id, "hold", 3651, 403)
+	earliest := time.Now().Add(7 * 24 * time.Hour)
 	guardAction(t, a, id, "hold", 7, 200)
+	holds, err := f.c.db.Query("SELECT until_at FROM version_guards WHERE id=?", id)
+	must(t, err)
+	if len(holds) != 1 {
+		t.Fatal("missing hold")
+	}
+	until, err := strconv.ParseInt(holds[0][0], 10, 64)
+	must(t, err)
+	if time.Unix(until, 0).Before(earliest) {
+		t.Errorf("shortened hold: deadline %v, earliest %s", holds, earliest)
+	}
 	guardAction(t, a, id, "hold", 3, 403)
 	guardAction(t, a, id, "hold", 8, 200)
 	path := filepath.Join(f.src, "报告")

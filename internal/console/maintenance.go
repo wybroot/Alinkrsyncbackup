@@ -230,7 +230,7 @@ func (c *Console) protect(s session, id, op string, in action) (any, func(), err
 			if in.HoldDays < 1 || in.HoldDays > 3650 {
 				return nil, nil, problem("最短保护期限为 1 至 3650 天")
 			}
-			deadline := now() + int64(in.HoldDays)*86400
+			deadline := backup.ProtectionDeadline(time.Now(), in.HoldDays)
 			if deadline <= until {
 				return nil, nil, problem("只能延长现有保护期")
 			}

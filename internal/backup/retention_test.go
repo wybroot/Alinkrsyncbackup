@@ -315,6 +315,18 @@ func TestRetentionConflictingProtectionResetsGrace(t *testing.T) {
 	must(t, err)
 }
 
+func TestProtectionDeadline(t *testing.T) {
+	start := time.Unix(1800000000, 0)
+	for _, days := range []int{1, 7, 3650} {
+		want := start.Unix() + int64(days)*86400
+		if ProtectionDeadline(start, days) != want ||
+			ProtectionDeadline(start.Add(time.Nanosecond), days) != want+1 ||
+			ProtectionDeadline(start.Add(time.Second-time.Nanosecond), days) != want+1 {
+			t.Fatalf("incorrect deadline for %d days", days)
+		}
+	}
+}
+
 func TestRetentionGraceNeverRoundsDown(t *testing.T) {
 	s, src := setup(t)
 	old := save(t, s, src)

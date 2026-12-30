@@ -254,10 +254,14 @@ func Apply(db *catalog.DB, job string, p Policy, token string, now time.Time) er
 	return stage(db, preview, now)
 }
 
-// CleanupDeadline rounds up to whole catalog seconds so neither primary
-// versions nor replicas can become eligible before the full 24 hours.
+// ProtectionDeadline rounds up to whole catalog seconds. Each protection
+// day lasts a full 24 hours, even across daylight saving transitions.
+func ProtectionDeadline(now time.Time, days int) int64 {
+	return now.Add(time.Duration(days)*24*time.Hour + time.Second - time.Nanosecond).Unix()
+}
+
 func CleanupDeadline(now time.Time) int64 {
-	return now.Add(24*time.Hour + time.Second - time.Nanosecond).Unix()
+	return ProtectionDeadline(now, 1)
 }
 
 func stage(db *catalog.DB, preview Preview, now time.Time) error {
