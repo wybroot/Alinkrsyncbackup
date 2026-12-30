@@ -56,6 +56,16 @@ func TestArchiveRetrySamePool(t *testing.T) {
 	for _, bad := range []string{`{"Copy":"1","Target":"safe","Paths":["跳过"]}`, `{"Copy":"1","Target":"safe","Paths":null}`, `{"Copy":"1","Target":"unknown"}`, `{"Copy":"2","Target":"safe"}`} {
 		a.call(t, "POST", url, bad, 403)
 	}
+	saved, err := c.db.Query("SELECT scope FROM replica_restore_details WHERE run=?", id)
+	must(t, err)
+	for _, bad := range []string{"null", strings.Replace(saved[0][0], "报告", "跳过", 1)} {
+		must(t, c.db.Exec("UPDATE replica_restore_details SET scope=? WHERE run=?", bad, id))
+		if raw := a.call(t, "GET", report, "", 200); !strings.Contains(raw, `"RetryAvailable":false`) || !strings.Contains(raw, `"ScopeUnconfirmed":true`) {
+			t.Errorf("original selection changed to %s without warning", bad)
+		}
+		a.call(t, "POST", url, body, 403)
+	}
+	must(t, c.db.Exec("UPDATE replica_restore_details SET scope=? WHERE run=?", saved[0][0], id))
 	first := preview(a, url, body)
 	stale := preview(second, url, body)
 	if first.RetryOf != id || first.Reference != "" || first.Scope == nil || strings.Join(first.Scope.Paths, ",") != "报告" {
@@ -125,4 +135,60 @@ func TestArchiveRetrySamePool(t *testing.T) {
 	}
 	must(t, c.db.Exec("DELETE FROM replica_restore_details WHERE run=?", whole))
 	a.call(t, "POST", point+"apply", `{"Token":"`+retry.Token+`"}`, 403)
+}
+
+func TestArchiveRetryScopeUpgrade(t *testing.T) {
+	f, a, job, _ := replicaSetup(t)
+	c := f.c
+	work := t.TempDir()
+	must(t, os.Chmod(work, 0700))
+	d := backup.Destination{Root: t.TempDir(), Work: work, Isolated: true, Allow: []string{"boss"}}
+	c.destinations = map[string]backup.Destination{"safe": d}
+	a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	a.post(t, "jobs/"+job+"/runs", "{}")
+	_, err := c.runOne(t.Context())
+	must(t, err)
+	_, err = c.copyOne(t.Context())
+	must(t, err)
+	var p archivePreview
+	must(t, json.Unmarshal([]byte(a.call(t, "POST", "archive-points/1/selection", `{"Target":"safe","Paths":["报告"]}`, 200)), &p))
+	id := a.post(t, "archive-points/1/apply", `{"Token":"`+p.Token+`"}`)
+	must(t, c.db.Exec("UPDATE replica_restores SET state='interrupted' WHERE id=?", id))
+	report := "archive-restores/" + id
+	check := func(want bool) {
+		t.Helper()
+		var r archiveReportData
+		must(t, json.Unmarshal([]byte(a.call(t, "GET", report, "", 200)), &r))
+		if r.RetryAvailable != want || r.ScopeUnconfirmed == want || (r.Scope != nil) != want {
+			t.Fatal("unexpected retry selection", r.RetryAvailable, r.ScopeUnconfirmed)
+		}
+	}
+	// A new approval remains usable when replacing an unavailable destination.
+	delete(c.destinations, "safe")
+	c.destinations["new"] = d
+	check(true)
+	var retry archivePreview
+	must(t, json.Unmarshal([]byte(a.call(t, "POST", report+"/retry-preview", `{"Copy":"1","Target":"new"}`, 200)), &retry))
+	if retry.Scope == nil || strings.Join(retry.Scope.Paths, ",") != "报告" || retry.Destination != "new" {
+		t.Fatal("lost selection after changing destination")
+	}
+	c.destinations["safe"] = d
+	delete(c.destinations, "new")
+	// Reopen a pre-upgrade database twice. Do not bless a changed scope.
+	saved, err := c.db.Query("SELECT scope FROM replica_restore_details WHERE run=?", id)
+	must(t, err)
+	must(t, c.db.Exec("ALTER TABLE restore_locations DROP COLUMN selection"))
+	must(t, c.db.Exec("UPDATE replica_restore_details SET scope='null' WHERE run=?", id))
+	for range 2 {
+		db, e := openDB(f.state)
+		must(t, e)
+		db.Close()
+		check(false)
+	}
+	must(t, c.db.Exec("UPDATE replica_restore_details SET scope=? WHERE run=?", saved[0][0], id))
+	check(true)
+	must(t, c.db.Exec("DELETE FROM restore_locations WHERE run=?", id))
+	check(true)
+	must(t, c.db.Exec("UPDATE replica_restore_details SET scope='null' WHERE run=?", id))
+	check(false)
 }

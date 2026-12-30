@@ -634,7 +634,7 @@ function archiveFilesHTML(f){
   '<div class="pager">'+button("archive-first","返回副本列表")+(picked?button("archive-clear","清空选择")+button("archive-check-preview","批量读回")+(f.reference?"":button("archive-alt-selected","从同版本副本恢复",f.copy)):"")+button("archive-selection","预览所选 · "+f.chosen.size,"","primary")+"</div></section>";
 }
 
-function archiveReportHTML({Run:r,Scope:s,Result:x,Progress,Reviews=[],CanReview,RetryAvailable,Destinations:dest=[],NextRetry:next},before,selected=r.destination){
+function archiveReportHTML({Run:r,Scope:s,Result:x,Progress,Reviews=[],CanReview,ScopeUnconfirmed,RetryAvailable,Destinations:dest=[],NextRetry:next},before,selected=r.destination){
  const counts=archivePublishedCounts(r,x);
  const retryDest=RetryAvailable&&dest.length?'<label>重试隔离目标<select id="archiveRetryDest">'+
   (dest.includes(selected)?"":'<option value="" disabled selected>原目标不可用，请重新选择</option>')+
@@ -644,8 +644,9 @@ function archiveReportHTML({Run:r,Scope:s,Result:x,Progress,Reviews=[],CanReview
   (r.retryOf?button("archive-report","查看原任务",r.retryOf):"")+
   (next?"<p>最近一次重试 · "+esc(next.pool)+" → "+esc(next.destination)+" "+badge(next.state)+button("archive-report","查看重试任务",next.id)+"</p>":"")+
   (r.reference?"<p>原副本 #"+esc(r.reference)+" · 实际恢复副本 #"+esc(r.copy)+"</p>":"")+
-  '<p>'+when(r.created)+" 至 "+when(r.ended)+" · "+badge(r.state)+" "+progress(r)+"</p>"+archiveCounters(Progress)+archiveScopeHTML(s)+
-  (r.state==="stopped"?'<p class="hint">已停止，未发布隔离目录。重试会按原范围从头恢复。</p>':"")+
+  '<p>'+when(r.created)+" 至 "+when(r.ended)+" · "+badge(r.state)+" "+progress(r)+"</p>"+archiveCounters(Progress)+
+  (ScopeUnconfirmed?'<p class="alert">无法核对原恢复范围，请从副本列表重新选择版本和路径。</p>':archiveScopeHTML(s))+
+  (r.state==="stopped"&&!ScopeUnconfirmed?'<p class="hint">已停止，未发布隔离目录。重试会按原范围从头恢复。</p>':"")+
   (counts?"<p>"+counts+"</p>":"")+
   (x?.Notes?.length?'<details open><summary>提示明细，最多 100 条</summary><ol>'+x.Notes.map(n=>"<li>"+esc(n)+"</li>").join("")+"</ol></details>":"")+
   (!x&&!Progress?'<p class="hint">此记录没有读回统计。</p>':"")+

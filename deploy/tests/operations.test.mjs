@@ -2161,3 +2161,12 @@ test("copy history separates successful publication from current drill availabil
  run('data.replicas[0].drillable="1"');
  assert.doesNotMatch(run("healthPanel(false)"),/暂无可演练版本/);
 });
+
+test("an unconfirmed restore selection is never displayed as a whole version",()=>{
+ const {run}=consoleUI();
+ for(const state of ["failed","interrupted","stopped"]){
+  const html=run(`archiveReportHTML({Run:{state:"${state}"},Scope:null,ScopeUnconfirmed:true,RetryAvailable:false})`);
+  assert.match(html,/无法核对原恢复范围/);
+  assert.doesNotMatch(html,/整个版本|整版|原池重试|换池重试|按原范围/);
+ }
+});

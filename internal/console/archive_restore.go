@@ -197,7 +197,7 @@ func (c *Console) enqueueArchive(s session, copyID, key string) (record, error) 
 	if err = c.db.Exec("INSERT INTO replica_restore_details(run,scope) VALUES(?,?)", p.ID, string(scope)); err != nil {
 		return nil, err
 	}
-	if err = c.db.Exec("INSERT INTO restore_locations(run,binding) VALUES(?,?)", p.ID, c.reviewBinding(p, string(scope))); err != nil {
+	if err = c.db.Exec("INSERT INTO restore_locations(run,binding,selection) VALUES(?,?,?)", p.ID, c.reviewBinding(p, string(scope)), p.selectionBinding(string(scope))); err != nil {
 		return nil, err
 	}
 	label := "提交整版副本隔离恢复 "

@@ -61,11 +61,14 @@ func TestArchiveAlternativesOffline(t *testing.T) {
 		}
 	}
 	must(t, c.db.Exec("UPDATE replica_restores SET state='interrupted' WHERE id=?", failed))
-	for _, tc := range []struct{ scope, want string }{{"null", "true"}, {`{"Paths":[]}`, "false"}, {`{"Paths":["../x"]}`, "false"}} {
-		must(t, c.db.Exec("UPDATE replica_restore_details SET scope=? WHERE run=?", tc.scope, failed))
-		if raw := u.call(t, "GET", reportURL, "", 200); !strings.Contains(raw, `"RetryAvailable":`+tc.want) {
-			t.Fatal(raw)
+	saved, err := c.db.Query("SELECT scope FROM replica_restore_details WHERE run=?", failed)
+	must(t, err)
+	for _, bad := range []string{"null", `{"Paths":[]}`, `{"Paths":["../x"]}`, `{"Paths":["其他"]}`} {
+		must(t, c.db.Exec("UPDATE replica_restore_details SET scope=? WHERE run=?", bad, failed))
+		if raw := u.call(t, "GET", reportURL, "", 200); !strings.Contains(raw, `"RetryAvailable":false`) || !strings.Contains(raw, `"ScopeUnconfirmed":true`) {
+			t.Errorf("unconfirmed scope %s treated as retryable or trusted", bad)
 		}
+		u.call(t, "POST", reportURL+"/retry-preview", `{"Copy":"2","Target":"safe"}`, 403)
 	}
 	must(t, c.db.Exec("DELETE FROM replica_restore_details WHERE run=?", failed))
 	if raw := u.call(t, "GET", reportURL, "", 200); !strings.Contains(raw, `"RetryAvailable":false`) {
@@ -134,7 +137,7 @@ func TestArchiveAlternativesOffline(t *testing.T) {
 	a.call(t, "POST", "copies/2/verify", "{}", 200)
 	copyOne()
 	preview(chosen)
-	must(t, c.db.Exec("INSERT INTO replica_restore_details(run,scope) VALUES(?,?)", failed, `{"Paths":["报告"]}`))
+	must(t, c.db.Exec("INSERT INTO replica_restore_details(run,scope) VALUES(?,?)", failed, saved[0][0]))
 	var p archivePreview
 	must(t, json.Unmarshal([]byte(u.call(t, "POST", reportURL+"/retry-preview", `{"Copy":"2","Target":"safe"}`, 200)), &p))
 	if p.RetryOf != failed || p.Reference != "1" {

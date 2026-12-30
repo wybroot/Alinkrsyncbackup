@@ -51,15 +51,16 @@ func (c *Console) saveArchiveResult(id string, result backup.ArchiveResult, runE
 }
 
 type archiveReportData struct {
-	Reviews        []record         `json:",omitempty"`
-	CanReview      bool             `json:",omitempty"`
-	Progress       *archiveProgress `json:",omitempty"`
-	Run            record
-	Scope          *backup.ArchiveScope
-	Result         *archiveReceipt
-	RetryAvailable bool
-	Destinations   []string `json:",omitempty"`
-	NextRetry      record   `json:",omitempty"`
+	Reviews          []record         `json:",omitempty"`
+	CanReview        bool             `json:",omitempty"`
+	Progress         *archiveProgress `json:",omitempty"`
+	Run              record
+	Scope            *backup.ArchiveScope
+	Result           *archiveReceipt
+	ScopeUnconfirmed bool `json:",omitempty"`
+	RetryAvailable   bool
+	Destinations     []string `json:",omitempty"`
+	NextRetry        record   `json:",omitempty"`
 }
 
 func (c *Console) archiveReport(s session, id string) (*archiveReportData, error) {
@@ -90,10 +91,19 @@ func (c *Console) archiveReport(s session, id string) (*archiveReportData, error
 	}
 	// Missing legacy detail rows cannot establish the original selection.
 	knownScope := row["scope"] == "null" || (scope != nil && backup.ValidArchivePaths(scope.Paths))
-	retry := knownScope && (row["state"] == "failed" || row["state"] == "interrupted" || row["state"] == "stopped")
+	retry := row["state"] == "failed" || row["state"] == "interrupted" || row["state"] == "stopped"
+	if retry && knownScope {
+		knownScope, err = c.retryScopeConfirmed(s, row, row["scope"])
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !knownScope {
+		scope = nil
+	}
 	delete(row, "scope")
 	delete(row, "report")
-	out := &archiveReportData{Run: row, Scope: scope, Result: report}
+	out := &archiveReportData{Run: row, Scope: scope, Result: report, ScopeUnconfirmed: !knownScope}
 	if row["state"] == "succeeded" || row["state"] == "partial" {
 		out.Reviews, err = c.records("id state created ended phase", "SELECT id,state,created,ended,phase FROM restore_reviews WHERE run=? ORDER BY rowid DESC LIMIT 20", id)
 		if err != nil {
@@ -136,7 +146,7 @@ func (c *Console) archiveReport(s session, id string) (*archiveReportData, error
 				return out, nil
 			}
 		}
-		out.RetryAvailable = len(next) == 0 || out.NextRetry["state"] == "canceled"
+		out.RetryAvailable = knownScope && (len(next) == 0 || out.NextRetry["state"] == "canceled")
 		if out.RetryAvailable {
 			out.Destinations = c.archiveDestinations(s)
 		}

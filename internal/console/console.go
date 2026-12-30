@@ -82,7 +82,7 @@ func openDB(state string) (*catalog.DB, error) {
 			`CREATE TABLE IF NOT EXISTS archive_check_retries(run TEXT PRIMARY KEY REFERENCES archive_checks(id) ON DELETE CASCADE,parent TEXT NOT NULL REFERENCES archive_checks(id))`,
 			`CREATE TABLE IF NOT EXISTS archive_check_stats(run TEXT PRIMARY KEY REFERENCES archive_checks(id) ON DELETE CASCADE,logical INTEGER NOT NULL,parts INTEGER NOT NULL,planned INTEGER NOT NULL,dirs INTEGER NOT NULL,links INTEGER NOT NULL,read_parts INTEGER NOT NULL DEFAULT 0,read_bytes INTEGER NOT NULL DEFAULT 0)`,
 			`CREATE TABLE IF NOT EXISTS replica_restores(id TEXT PRIMARY KEY,copy INTEGER NOT NULL REFERENCES copies(id),actor TEXT NOT NULL,revision TEXT NOT NULL,destination TEXT NOT NULL,binding TEXT NOT NULL,created INTEGER NOT NULL,state TEXT NOT NULL,phase TEXT NOT NULL,ended INTEGER,restored INTEGER DEFAULT 0,warnings INTEGER DEFAULT 0)`,
-			`CREATE TABLE IF NOT EXISTS restore_locations(run TEXT PRIMARY KEY REFERENCES replica_restores(id) ON DELETE CASCADE,binding TEXT NOT NULL)`,
+			`CREATE TABLE IF NOT EXISTS restore_locations(run TEXT PRIMARY KEY REFERENCES replica_restores(id) ON DELETE CASCADE,binding TEXT NOT NULL,selection TEXT NOT NULL DEFAULT '')`,
 			`CREATE TABLE IF NOT EXISTS restore_reviews(id TEXT PRIMARY KEY,run TEXT NOT NULL REFERENCES replica_restores(id) ON DELETE CASCADE,revision TEXT NOT NULL,state TEXT NOT NULL,created INTEGER NOT NULL,ended INTEGER,phase TEXT NOT NULL,body TEXT NOT NULL DEFAULT '')`,
 			`CREATE TABLE IF NOT EXISTS restore_review_issues(review TEXT NOT NULL REFERENCES restore_reviews(id) ON DELETE CASCADE,seq INTEGER NOT NULL,path TEXT NOT NULL,kinds TEXT NOT NULL,recoverable INTEGER NOT NULL,PRIMARY KEY(review,seq)) WITHOUT ROWID`,
 			`CREATE TABLE IF NOT EXISTS restore_repairs(run TEXT PRIMARY KEY REFERENCES replica_restores(id) ON DELETE CASCADE,review TEXT NOT NULL REFERENCES restore_reviews(id))`,
@@ -190,6 +190,17 @@ func openDB(state string) (*catalog.DB, error) {
 			"CREATE TABLE IF NOT EXISTS runtime_settings(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,actor TEXT NOT NULL,body TEXT NOT NULL,origin INTEGER NOT NULL)",
 		} {
 			if err := db.Exec(q); err != nil {
+				return err
+			}
+		}
+		// Old rows retain their original location binding. Never generate a
+		// new approval digest from historical selection data during upgrade.
+		cols, err := db.Query("SELECT 1 FROM pragma_table_info('restore_locations') WHERE name='selection'")
+		if err != nil {
+			return err
+		}
+		if len(cols) == 0 {
+			if err := db.Exec("ALTER TABLE restore_locations ADD COLUMN selection TEXT NOT NULL DEFAULT ''"); err != nil {
 				return err
 			}
 		}
