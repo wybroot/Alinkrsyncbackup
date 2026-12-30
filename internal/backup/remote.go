@@ -223,9 +223,12 @@ func (r *remoteObjects) run(op, key string, data []byte, max int64) ([]byte, err
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 5 * time.Second
 	var stderr limitedError
+	if op == "get" && r.target.Driver == "sftp" {
+		stderr.missing = "File \"" + r.target.Root + "/" + key + "\" not found."
+	}
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		if pending != "" && cmd.ProcessState != nil && ctx.Err() == nil && !strings.Contains(stderr.String(), "Host key verification failed") {
+		if pending != "" && cmd.ProcessState != nil && ctx.Err() == nil && !stderr.hostKeyFailure() {
 			// The failed batch may have stopped before its final rm. Only
 			// remove this attempt's private name, never the published link.
 			cleanup, stop := context.WithTimeout(ctx, 5*time.Second)
@@ -262,11 +265,11 @@ func (r *remoteObjects) run(op, key string, data []byte, max int64) ([]byte, err
 				return nil, ErrS3Transport
 			}
 		}
-		if (op == "get" || op == "get-locked") && (r.target.Driver == "s3" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 44 || r.target.Driver == "sftp" && strings.Contains(stderr.String(), "File \""+r.target.Root+"/"+key+"\" not found.")) {
-			return nil, os.ErrNotExist
-		}
-		if r.target.Driver == "sftp" && strings.Contains(stderr.String(), "Host key verification failed") {
+		if r.target.Driver == "sftp" && stderr.hostKeyFailure() {
 			return nil, ErrSFTPHostKey
+		}
+		if (op == "get" || op == "get-locked") && (r.target.Driver == "s3" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 44 || stderr.notFound) {
+			return nil, os.ErrNotExist
 		}
 		return nil, fmt.Errorf("%s %s 失败: %w", r.target.Driver, op, err)
 	}

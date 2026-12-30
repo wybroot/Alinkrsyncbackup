@@ -24,6 +24,7 @@ func TestTransferFailureReasons(t *testing.T) {
 		{"exit 24", "", "源文件消失", false},
 		{"exit 30", "timeout in data send/receive", "传输超时", true},
 		{"exit 30", "Permission denied", "访问被拒绝", false},
+		{"exit 30", "Permission denied (13) timeout in data send/receive", "访问被拒绝", false},
 		{"exit 30", "Permission denied (publickey) timeout in data send/receive", "身份验证失败", false},
 		{"exit 30", "Load key private: invalid format", "身份验证失败", false},
 		{"exit 35", "REMOTE HOST IDENTIFICATION HAS CHANGED", "主机公钥核对失败", false},

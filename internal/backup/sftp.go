@@ -6,7 +6,6 @@ import (
 	"math"
 	"os"
 	"os/exec"
-	"strings"
 	"syscall"
 	"time"
 
@@ -101,7 +100,7 @@ func (t Target) withSFTP(ctx context.Context, failure error, run func(*sftp.Clie
 		return errors.Join(failure, ctx.Err())
 	}
 	if err != nil || waitErr != nil {
-		if strings.Contains(stderr.String(), "Host key verification failed") {
+		if stderr.hostKeyFailure() {
 			return ErrSFTPHostKey
 		}
 		return failure

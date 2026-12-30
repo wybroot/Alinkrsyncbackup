@@ -173,13 +173,95 @@ func (w *progressWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-type limitedError struct{ bytes.Buffer }
+// Keep only fixed diagnostics used by the transfer and retry classifiers.
+// Remote banners and filenames must not be copied to errors or the catalog.
+var transferMarkers = []string{
+	"Host key verification failed", "REMOTE HOST IDENTIFICATION HAS CHANGED",
+	"Permission denied (publickey", "Permission denied", "Load key ", "Bad permissions",
+	"UNPROTECTED PRIVATE KEY FILE", "invalid format", "read-only",
+	"timeout in data send/receive", "Connection timed out", "Connection timeout",
+	"Timeout, server", "timed out during banner exchange", "Could not resolve hostname",
+	"Name or service not known", "Temporary failure in name resolution", "No route to host",
+	"Connection refused", "Network is unreachable", "Connection reset by peer",
+	"rsync: not found", "rsync: command not found", "protocol version mismatch",
+	"unknown option", "unrecognized option", "change_dir", "unable to chdir to restricted dir",
+	"opendir", "link_stat",
+}
+
+var quotaSuffix = ": Disk quota exceeded (" + strconv.Itoa(int(syscall.EDQUOT)) + ")"
+
+// Do not embed bytes.Buffer: io.Copy can use its promoted ReadFrom and
+// bypass Write. Keep a bounded window even for a single unterminated line.
+type limitedError struct {
+	window                        [4096]byte
+	n                             int
+	continued, destination, quota bool
+	markers                       []string
+	missing                       string
+	notFound                      bool
+}
+
+func (b *limitedError) scan(end bool) {
+	line := string(b.window[:b.n])
+	if !b.continued {
+		b.destination = strings.HasPrefix(line, "rsync: [receiver] ") || strings.HasPrefix(line, "rsync: [generator] ")
+	}
+	if end && b.destination && strings.HasSuffix(line, quotaSuffix) {
+		b.quota = true
+	}
+	if b.missing != "" && strings.Contains(line, b.missing) {
+		b.notFound = true
+	}
+	for _, marker := range transferMarkers {
+		if strings.Contains(line, marker) && !slices.Contains(b.markers, marker) {
+			b.markers = append(b.markers, marker)
+		}
+	}
+}
 
 func (b *limitedError) Write(p []byte) (int, error) {
-	if n := 4096 - b.Len(); n > 0 {
-		b.Buffer.Write(p[:min(n, len(p))])
+	total := len(p)
+	for len(p) > 0 {
+		if b.n == len(b.window) {
+			b.scan(false)
+			// Preserve markers split across chunks, without joining lines.
+			overlap := 64
+			// A long SFTP object name should not turn every subsequent
+			// byte into a full scan. Carry only a possible partial match.
+			if len(b.missing) > overlap && !b.notFound {
+				if start := bytes.LastIndex(b.window[:], []byte(`File "`)); start > 0 && strings.HasPrefix(b.missing, string(b.window[start:])) {
+					overlap = max(overlap, b.n-start)
+				}
+			}
+			b.n = copy(b.window[:], b.window[b.n-overlap:])
+			b.continued = true
+		}
+		part := p[:min(len(p), len(b.window)-b.n)]
+		end := bytes.IndexByte(part, '\n')
+		if end >= 0 {
+			part = part[:end]
+		}
+		b.n += copy(b.window[b.n:], part)
+		p = p[len(part):]
+		if end >= 0 {
+			b.scan(true)
+			b.n, b.continued = 0, false
+			p = p[1:]
+		}
 	}
-	return len(p), nil
+	return total, nil
+}
+
+func (b *limitedError) finish() {
+	if b.n > 0 {
+		b.scan(true)
+		b.n = 0
+	}
+}
+
+func (b *limitedError) hostKeyFailure() bool {
+	b.finish()
+	return slices.Contains(b.markers, "Host key verification failed") || slices.Contains(b.markers, "REMOTE HOST IDENTIFICATION HAS CHANGED")
 }
 
 func (s *Store) transfer(ctx context.Context, source string, flags []string, basis, tree string) error {
@@ -230,17 +312,15 @@ func ObserveRsync(ctx context.Context, emit func(stage string, code int)) contex
 	return context.WithValue(ctx, rsyncObserverKey{}, emit)
 }
 
-func rsyncFailure(err error, stderr string) error {
-	// Only classify complete C-locale destination diagnostics. A source name
-	// or an SSH banner containing the same phrase is not a quota error.
-	quota := ": Disk quota exceeded (" + strconv.Itoa(int(syscall.EDQUOT)) + ")"
-	for _, line := range strings.Split(stderr, "\n") {
-		if (strings.HasPrefix(line, "rsync: [receiver] ") || strings.HasPrefix(line, "rsync: [generator] ")) &&
-			strings.HasSuffix(line, quota) {
-			return fmt.Errorf("rsync %w: %w", err, ErrQuota)
-		}
+func (b *limitedError) rsyncFailure(err error) error {
+	b.finish()
+	if b.quota {
+		return fmt.Errorf("rsync %w: %w", err, ErrQuota)
 	}
-	return fmt.Errorf("rsync %w %q", err, stderr)
+	if len(b.markers) == 0 {
+		return fmt.Errorf("rsync %w", err)
+	}
+	return fmt.Errorf("rsync %w: %s", err, strings.Join(b.markers, "; "))
 }
 
 func runRsync(ctx context.Context, args []string, progress io.Writer) error {
@@ -272,7 +352,7 @@ func runRsync(ctx context.Context, args []string, progress io.Writer) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return rsyncFailure(err, stderr.String())
+		return stderr.rsyncFailure(err)
 	}
 	return nil
 }

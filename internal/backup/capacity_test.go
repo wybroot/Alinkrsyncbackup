@@ -225,6 +225,11 @@ func TestCapacityGuardsAndRecovery(t *testing.T) {
 }
 
 func TestQuotaDiagnostics(t *testing.T) {
+	rsyncFailure := func(err error, line string) error {
+		var b limitedError
+		_, _ = b.Write([]byte(line))
+		return b.rsyncFailure(err)
+	}
 	exit := errors.New("exit status 23")
 	suffix := ": Disk quota exceeded (" + strconv.Itoa(int(unix.EDQUOT)) + ")"
 	for _, line := range []string{

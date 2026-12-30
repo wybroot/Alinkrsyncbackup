@@ -93,6 +93,10 @@ func connectionFailure(err error) string {
 	}
 	has := d.has
 	switch {
+	case has("change_dir", "unable to chdir to restricted dir", "opendir", "link_stat", "本地源目录不可用", "源必须是独立", "源目录为空"):
+		return "源目录不可用，请检查路径和读取权限"
+	case has("Permission denied"):
+		return "SSH 或源目录访问被拒绝"
 	case has("timeout in data send/receive"):
 		return "传输超时，请检查网络和来源负载"
 	case has("Connection timed out", "Connection timeout", "Timeout, server", "timed out during banner exchange"):
@@ -103,8 +107,6 @@ func connectionFailure(err error) string {
 		return "网络连接失败，请检查地址、端口和 SSH 服务"
 	case has("rsync: not found", "rsync: command not found", "protocol version mismatch", "unknown option", "unrecognized option"), errors.Is(err, os.ErrNotExist) && has("/usr/bin/rsync", "/usr/bin/ssh"):
 		return "传输工具不可用，请检查 rsync 与 SSH 的安装和版本"
-	case has("change_dir", "unable to chdir to restricted dir", "opendir", "link_stat", "本地源目录不可用", "源必须是独立", "源目录为空"):
-		return "源目录不可用，请检查路径和读取权限"
 	}
 	return ""
 }

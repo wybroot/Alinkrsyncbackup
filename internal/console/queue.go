@@ -267,9 +267,6 @@ func reason(err error) string {
 		if label := connectionFailure(err); label != "" {
 			return label
 		}
-		if strings.Contains(err.Error(), "Permission denied") {
-			return "SSH 或源目录访问被拒绝"
-		}
 		switch exit.ExitCode() {
 		case 23:
 			return "rsync 退出码 23，部分文件或属性未能传输，请检查读取权限和文件系统支持"
