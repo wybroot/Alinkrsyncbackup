@@ -65,11 +65,38 @@ func TestArchiveFilesSelectionAndReport(t *testing.T) {
 		wrong.call(t, "GET", "archive-restores/"+id, "", 403)
 		return a.call(t, "GET", "archive-restores/"+id, "", 200)
 	}
+	checkRange := func(id string) {
+		t.Helper()
+		path := "archive-restores/" + id
+		saved, e := c.db.Query("SELECT scope FROM replica_restore_details WHERE run=?", id)
+		must(t, e)
+		check := func(confirmed bool) {
+			t.Helper()
+			var r archiveReportData
+			must(t, json.Unmarshal([]byte(a.call(t, "GET", path, "", 200)), &r))
+			if r.ScopeUnconfirmed == confirmed || (r.Scope != nil) != confirmed || r.Result == nil || r.CanReview != confirmed {
+				t.Errorf("scope confirmed=%v, selection present=%v, can review=%v, want %v", !r.ScopeUnconfirmed, r.Scope != nil, r.CanReview, confirmed)
+			}
+		}
+		check(true)
+		must(t, c.db.Exec("UPDATE replica_restore_details SET scope='null' WHERE run=?", id))
+		check(false)
+		a.call(t, "POST", path+"/reviews", "{}", 403)
+		must(t, c.db.Exec("UPDATE replica_restore_details SET scope=? WHERE run=?", saved[0][0], id))
+		check(true)
+		must(t, c.db.Exec("UPDATE restore_locations SET selection='changed' WHERE run=?", id))
+		check(false)
+		a.call(t, "POST", path+"/reviews", "{}", 403)
+		// Legacy records with an intact location binding still work.
+		must(t, c.db.Exec("UPDATE restore_locations SET selection='' WHERE run=?", id))
+		check(true)
+	}
 	id := queue(`["合同/甲"]`, 5)
 	report := run(id)
 	if !strings.Contains(report, `"VerifiedBytes":5`) || !strings.Contains(report, `"VerifiedFiles":1`) || !strings.Contains(report, `"state":"succeeded"`) {
 		t.Fatal(report)
 	}
+	checkRange(id)
 	file := filepath.Join(root, "archive-"+id, "合同", "甲")
 	b, err := os.ReadFile(file)
 	must(t, err)
@@ -84,6 +111,7 @@ func TestArchiveFilesSelectionAndReport(t *testing.T) {
 	if !strings.Contains(report, `"VerifiedFiles":2`) || !strings.Contains(report, `"state":"partial"`) || !strings.Contains(report, "不安全链接") || strings.Contains(report, work) {
 		t.Fatal(report)
 	}
+	checkRange(id)
 	if _, err = os.Stat(filepath.Join(root, "archive-"+id, "报告")); !os.IsNotExist(err) {
 		t.Fatal("unexpected file")
 	}

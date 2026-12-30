@@ -92,8 +92,8 @@ func (c *Console) archiveReport(s session, id string) (*archiveReportData, error
 	// Missing legacy detail rows cannot establish the original selection.
 	knownScope := row["scope"] == "null" || (scope != nil && backup.ValidArchivePaths(scope.Paths))
 	retry := row["state"] == "failed" || row["state"] == "interrupted" || row["state"] == "stopped"
-	if retry && knownScope {
-		knownScope, err = c.retryScopeConfirmed(s, row, row["scope"])
+	if knownScope {
+		knownScope, err = c.archiveScopeConfirmed(s, row, row["scope"])
 		if err != nil {
 			return nil, err
 		}

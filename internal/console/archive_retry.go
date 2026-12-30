@@ -15,7 +15,7 @@ func (p archivePreview) selectionBinding(scope string) string {
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
-func (c *Console) retryScopeConfirmed(s session, run record, scope string) (bool, error) {
+func (c *Console) archiveScopeConfirmed(s session, run record, scope string) (bool, error) {
 	rows, err := c.db.Query(`SELECT z.binding,l.binding,l.selection,c.digest,c.data_time,c.bytes,r.job
  FROM replica_restores z JOIN copies c ON c.id=z.copy JOIN replicas r ON r.id=c.replica
  LEFT JOIN restore_locations l ON l.run=z.id WHERE z.id=? AND z.copy=? AND c.origin=?`, run["id"], run["copy"], run["origin"])

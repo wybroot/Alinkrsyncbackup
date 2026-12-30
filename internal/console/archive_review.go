@@ -18,7 +18,7 @@ func (c *Console) reviewBinding(p archivePreview, scope string) string {
 
 func (c *Console) reviewSource(s session, id string) (archivePreview, error) {
 	var empty archivePreview
-	rows, err := c.db.Query(`SELECT z.copy,z.destination,d.scope,b.binding,z.binding FROM replica_restores z
+	rows, err := c.db.Query(`SELECT z.copy,z.destination,d.scope,b.binding,z.binding,b.selection FROM replica_restores z
  JOIN replica_restore_details d ON d.run=z.id LEFT JOIN restore_locations b ON b.run=z.id
  WHERE z.id=?1 AND z.state IN ('succeeded','partial') AND `+archiveOwner, id, s.Name, s.Scope, c.archiveAccess(s))
 	if err != nil {
@@ -36,6 +36,10 @@ func (c *Console) reviewSource(s session, id string) (archivePreview, error) {
 	valid := row[3] == c.reviewBinding(p, row[2])
 	if row[3] == "" {
 		valid = row[4] == scopeBinding(p.binding, row[2])
+	}
+	if row[5] != "" {
+		p.ID = id
+		valid = valid && row[5] == p.selectionBinding(row[2])
 	}
 	if !valid || json.Unmarshal([]byte(row[2]), &p.Scope) != nil || p.Scope == nil && row[2] != "null" || p.Scope != nil && !backup.ValidArchivePaths(p.Scope.Paths) {
 		return empty, problem("无法确认原隔离目标或恢复范围")

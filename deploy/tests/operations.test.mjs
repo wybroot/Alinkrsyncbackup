@@ -2213,7 +2213,7 @@ test("copy history separates successful publication from current drill availabil
 
 test("an unconfirmed restore selection is never displayed as a whole version",()=>{
  const {run}=consoleUI();
- for(const state of ["failed","interrupted","stopped"]){
+ for(const state of ["failed","interrupted","stopped","succeeded","partial","queued","running","canceled"]){
   const html=run(`archiveReportHTML({Run:{state:"${state}"},Scope:null,ScopeUnconfirmed:true,RetryAvailable:false})`);
   assert.match(html,/无法核对原恢复范围/);
   assert.doesNotMatch(html,/整个版本|整版|原池重试|换池重试|按原范围/);
