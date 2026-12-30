@@ -123,12 +123,32 @@ func (c *Console) ConfigureChannels(path string) error {
 				return err
 			}
 		}
-		return nil
+		// Older releases could have queued a manual retry after a newer
+		// incident had already been delivered.
+		return c.retireOldResolutions("")
 	})
 	if err == nil {
 		c.channels = routes
 	}
 	return err
+}
+
+// From the first attempt on a newer alert the receiver may have seen it,
+// even if the acknowledgement was lost. An older recovery would contradict
+// that alert. Match both the channel and its destination across restarts.
+func (c *Console) retireOldResolutions(alert string) error {
+	q := `UPDATE outbox AS prior SET state='retired',detail='同一任务已有更新的同类告警'
+ WHERE prior.event='resolved' AND prior.state IN ('queued','failed')
+ AND EXISTS (
+ SELECT 1 FROM incidents old
+ JOIN incidents recent ON recent.job=old.job AND recent.kind=old.kind AND recent.id>old.id
+ JOIN outbox newer ON newer.incident=recent.id AND newer.route=prior.route AND newer.fingerprint=prior.fingerprint
+ WHERE old.id=prior.incident
+ AND newer.event='raised' AND newer.attempts>0`
+	if alert != "" {
+		return c.db.Exec(q+" AND newer.id=?)", alert)
+	}
+	return c.db.Exec(q + ")")
 }
 
 func (c *Console) noticeAction(s session, id, op string) error {
@@ -230,6 +250,11 @@ func (c *Console) claimNotice(at int64) (p pendingNotice, err error) {
 		}
 		if err := c.db.Exec("UPDATE outbox SET state='sending',attempts=attempts+1 WHERE id=?", p.ID); err != nil {
 			return err
+		}
+		if p.Event == "raised" && p.attempts == 0 {
+			if err := c.retireOldResolutions(p.ID); err != nil {
+				return err
+			}
 		}
 		return c.db.Exec(`INSERT INTO notice_attempts(notice,attempt,started,state) SELECT id,attempts,?,'sending' FROM outbox WHERE id=?`, stamp(at), p.ID)
 	})

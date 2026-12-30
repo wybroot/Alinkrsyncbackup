@@ -349,3 +349,65 @@ func TestNotificationRouteReplacement(t *testing.T) {
 		t.Fatal("original route lost its interrupted attempt", p)
 	}
 }
+
+func TestSupersededResolution(t *testing.T) {
+	f := setup(t)
+	c := f.c
+	a := f.login(t, "owner", "admin", "")
+	cfg := routeFile(t)
+	must(t, c.ConfigureChannels(cfg))
+	job := a.job(t)
+	send := func(kind, event string, ok bool) string {
+		t.Helper()
+		var id string
+		sent, err := c.sendOne(t.Context(), now(), func(_ context.Context, _ channel, n notification) receipt {
+			if n.Kind != kind || n.Event != event || n.Job != job {
+				t.Fatal("unexpected notification", n)
+			}
+			id = n.ID
+			return receipt{ok: ok}
+		})
+		must(t, err)
+		if !sent || id == "" {
+			t.Fatal("expected notification", kind, event)
+		}
+		return id
+	}
+	failedResolution := func(kind string) string {
+		t.Helper()
+		must(t, backup.Alarm(c.db, job, kind, "故障"))
+		send(kind, "raised", true)
+		must(t, backup.Alarm(c.db, job, kind, ""))
+		return send(kind, "resolved", false)
+	}
+	old := failedResolution("backup")
+	other := failedResolution("source")
+	path := "notices/" + old + "/retry"
+	a.call(t, "POST", path, "{}", 200)
+	if send("backup", "resolved", false) != old {
+		t.Fatal("changed retry ID")
+	}
+	must(t, backup.Alarm(c.db, job, "backup", "新故障"))
+	send("backup", "raised", true)
+	// A late retry of the previous resolution would contradict this alert.
+	a.call(t, "POST", path, "{}", 403)
+	var view struct{ Outbox []record }
+	must(t, json.Unmarshal([]byte(a.call(t, "GET", "dashboard?noticeState=failed", "", 200)), &view))
+	if len(view.Outbox) != 1 || view.Outbox[0]["id"] != other {
+		t.Fatal("failed notice filter did not distinguish incident kinds")
+	}
+	// An older release may have queued a late retry before shutdown.
+	must(t, c.db.Exec("UPDATE outbox SET state='queued' WHERE id=?", old))
+	must(t, c.ConfigureChannels(cfg))
+	p, err := c.claimNotice(now())
+	must(t, err)
+	if p.ID != "" {
+		t.Fatal("stale resolution dispatched", p.ID)
+	}
+	a.call(t, "POST", "notices/"+other+"/retry", "{}", 200)
+	send("source", "resolved", true)
+	must(t, backup.Alarm(c.db, job, "backup", ""))
+	if send("backup", "resolved", true) == old {
+		t.Fatal("sent old resolution")
+	}
+}
