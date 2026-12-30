@@ -88,6 +88,20 @@ func verifyRemovalPoint(ctx context.Context, o objects, t Target, cfg Config, jo
 // Recheck both signed times before journaling a deletion. Either archive can
 // outlive its primary, so this cannot depend on the primary being online.
 func (t Target) PrepareRemoval(ctx context.Context, cfg Config, job string, candidate, keeper CopyPoint) (string, error) {
+	return t.prepareRemoval(ctx, cfg, job, candidate, keeper, nil)
+}
+
+// RemoveVerified holds the verified directory open while journal commits the
+// deletion intent. A failed journal write must never remove any objects.
+func (t Target) RemoveVerified(ctx context.Context, cfg Config, job string, candidate, keeper CopyPoint, journal func(string) error) error {
+	if journal == nil {
+		return errors.New("缺少副本清理登记")
+	}
+	_, err := t.prepareRemoval(ctx, cfg, job, candidate, keeper, journal)
+	return err
+}
+
+func (t Target) prepareRemoval(ctx context.Context, cfg Config, job string, candidate, keeper CopyPoint, journal func(string) error) (string, error) {
 	if t.Driver != "local" && t.Driver != "nas" {
 		return "", errors.New("仅支持本地盘和 NAS 清理")
 	}
@@ -134,14 +148,40 @@ func (t Target) PrepareRemoval(ctx context.Context, cfg Config, job string, cand
 		return "", errors.New("副本提交已变化")
 	}
 	manifest, err := json.Marshal(archiveRemoval{t.ID, candidate.ID, r.Attempt, digest(raw), r.Index, parts})
-	return string(manifest), err
+	if err != nil {
+		return "", err
+	}
+	if journal == nil {
+		return string(manifest), nil
+	}
+	if err := journal(string(manifest)); err != nil {
+		return "", err
+	}
+	checkKeeper := func() error {
+		current, err := readReceipt(f, t, cfg, keeper.ID)
+		if err != nil || current.Attempt != kept.Attempt || current.Index != kept.Index {
+			return errors.New("保留副本提交已变化")
+		}
+		return nil
+	}
+	return string(manifest), t.finishRemoval(f, candidate.ID, string(manifest), checkKeeper, false)
 }
 
-// Only committed removal intents may call this. Missing objects are expected
-// after a crash. A changed object stops the operation without unlinking it.
-// On retries, recheck must revalidate both archives if the old commit is
-// still present. A nil callback is only for a freshly verified intent.
+// FinishRemoval resumes a journaled deletion. If its commit still exists,
+// both archives must be verified again before the first unlink.
 func (t Target) FinishRemoval(ctx context.Context, id, manifest string, recheck func() error) error {
+	if recheck == nil {
+		return errors.New("缺少副本清理复核")
+	}
+	f, err := t.cleanupFiles(ctx)
+	if err != nil {
+		return err
+	}
+	defer f.close()
+	return t.finishRemoval(f, id, manifest, recheck, true)
+}
+
+func (t Target) finishRemoval(f *fileObjects, id, manifest string, recheck func() error, resume bool) error {
 	var m archiveRemoval
 	if json.Unmarshal([]byte(manifest), &m) != nil || m.Pool != t.ID || m.Origin != id || !idPattern.MatchString(id) || !idPattern.MatchString(m.Attempt) {
 		return errors.New("副本清理记录与目标不符")
@@ -151,18 +191,13 @@ func (t Target) FinishRemoval(ctx context.Context, id, manifest string, recheck 
 			return errors.New("副本分卷标识无效")
 		}
 	}
-	f, err := t.cleanupFiles(ctx)
-	if err != nil {
-		return err
-	}
-	defer f.close()
 	r := receipt{Origin: id, Attempt: m.Attempt}
 	remove := func(name, hash string, limit int64, before func() error) error {
 		if e := checkID(f, t.ID); e != nil {
 			return e
 		}
 		b, e := f.get(name, limit)
-		if errors.Is(e, os.ErrNotExist) {
+		if resume && errors.Is(e, os.ErrNotExist) {
 			return nil
 		}
 		if e != nil {
@@ -190,24 +225,24 @@ func (t Target) FinishRemoval(ctx context.Context, id, manifest string, recheck 
 		}
 		return unix.Unlinkat(int(f.dir.Fd()), name, 0)
 	}
-	if err = remove(r.key(), m.Commit, 4096, recheck); err != nil {
+	if err := remove(r.key(), m.Commit, 4096, recheck); err != nil {
 		return err
 	}
-	if err = f.dir.Sync(); err != nil {
+	if err := f.dir.Sync(); err != nil {
 		return err
 	}
 	for n, p := range m.Parts {
-		if err = remove(r.part(n, p.Tag), p.Sum, partSize, nil); err != nil {
+		if err := remove(r.part(n, p.Tag), p.Sum, partSize, nil); err != nil {
 			return err
 		}
 	}
-	if err = remove(r.index(), m.Index, indexLimit, nil); err != nil {
+	if err := remove(r.index(), m.Index, indexLimit, nil); err != nil {
 		return err
 	}
-	if err = f.dir.Sync(); err != nil {
+	if err := f.dir.Sync(); err != nil {
 		return err
 	}
-	if _, err = f.get(r.key(), 4096); !errors.Is(err, os.ErrNotExist) {
+	if _, err := f.get(r.key(), 4096); !errors.Is(err, os.ErrNotExist) {
 		return errors.New("副本提交仍存在或不可核对")
 	}
 	return checkID(f, t.ID)

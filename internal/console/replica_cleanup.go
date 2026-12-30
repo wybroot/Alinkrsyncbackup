@@ -195,15 +195,18 @@ func (c *Console) cleanupOne(parent context.Context) (bool, error) {
 	ctx, cancel := context.WithTimeout(parent, time.Duration(settings.CopyHours)*time.Hour)
 	defer cancel()
 	ctx = backup.WithBandwidth(ctx, settings.CopyKiB)
-	var recheck func() error
-	if w.manifest != "" {
-		recheck = func() error { return c.recheckRemoval(ctx, &w) }
+	if err == nil && w.manifest != "" {
+		err = w.target.FinishRemoval(ctx, w.origin, w.manifest, func() error {
+			return c.recheckRemoval(ctx, &w)
+		})
 	} else if err == nil {
-		var manifest string
-		manifest, err = w.target.PrepareRemoval(ctx, c.store.Config, w.job, w.candidate, w.keeper)
-		if err == nil && ctx.Err() == nil {
+		err = w.target.RemoveVerified(ctx, c.store.Config, w.job, w.candidate, w.keeper, func(manifest string) error {
 			c.mu.Lock()
-			err = c.db.Transaction(func() error {
+			defer c.mu.Unlock()
+			if e := ctx.Err(); e != nil {
+				return e
+			}
+			e := c.db.Transaction(func() error {
 				if e := c.validateCleanup(&w); e != nil {
 					return e
 				}
@@ -215,14 +218,11 @@ func (c *Console) cleanupOne(parent context.Context) (bool, error) {
 				}
 				return audit(c.db, "@replica", "清理前读回通过，开始清理 "+r[7], w.origin)
 			})
-			c.mu.Unlock()
-			if err == nil {
+			if e == nil {
 				w.manifest = manifest
 			}
-		}
-	}
-	if w.manifest != "" && err == nil {
-		err = w.target.FinishRemoval(ctx, w.origin, w.manifest, recheck)
+			return e
+		})
 	}
 	if parent.Err() != nil {
 		return false, nil

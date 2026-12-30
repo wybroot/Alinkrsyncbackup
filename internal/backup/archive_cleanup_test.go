@@ -51,13 +51,13 @@ func TestArchiveCleanupResume(t *testing.T) {
 	must(t, e)
 	var m archiveRemoval
 	must(t, json.Unmarshal([]byte(manifest), &m))
-	if other.FinishRemoval(t.Context(), v.ID, manifest, nil) == nil {
+	if other.FinishRemoval(t.Context(), v.ID, manifest, func() error { return nil }) == nil {
 		t.Fatal("wrong pool accepted")
 	}
 	for _, driver := range []string{"s3", "sftp", "nas"} {
 		remote := target
 		remote.Driver = driver
-		if remote.FinishRemoval(t.Context(), v.ID, manifest, nil) == nil {
+		if remote.FinishRemoval(t.Context(), v.ID, manifest, func() error { return nil }) == nil {
 			t.Fatal(driver)
 		}
 	}
@@ -117,5 +117,59 @@ func TestArchiveCleanupResume(t *testing.T) {
 	must(t, e)
 	if string(got) != "latest" {
 		t.Fatal("newest archive no longer recoverable")
+	}
+}
+
+func TestArchiveCleanupTargetChangedAfterReadback(t *testing.T) {
+	s, src := setup(t)
+	target := archiveTarget(t, s)
+	old := save(t, s, src)
+	_, err := s.Replicate(t.Context(), target, old.ID, nil)
+	must(t, err)
+	previous := filepath.Join(t.TempDir(), "previous")
+	must(t, os.CopyFS(previous, os.DirFS(target.Root)))
+	must(t, os.WriteFile(filepath.Join(src, "later"), []byte("later"), 0600))
+	keep := save(t, s, src)
+	_, err = s.Replicate(t.Context(), target, keep.ID, nil)
+	must(t, err)
+	trust := filepath.Join(t.TempDir(), "trust.json")
+	raw, err := json.Marshal(Config{Repo: s.Repo, Public: s.Public, Pool: s.Pool})
+	must(t, err)
+	must(t, os.WriteFile(trust, raw, 0600))
+	remove := func(journal func(string) error) error {
+		return target.RemoveVerified(t.Context(), s.Config, old.Job, old.copyPoint(), keep.copyPoint(), journal)
+	}
+	denied := errors.New("journal failed")
+	if err = remove(func(string) error { return denied }); !errors.Is(err, denied) {
+		t.Fatal("ignored failed journal write", err)
+	}
+	keeper := filepath.Join(target.Root, keep.ID+".commit")
+	if err = remove(func(string) error {
+		return os.Rename(keeper, keeper+".offline")
+	}); err == nil {
+		t.Fatal("removed last published version")
+	}
+	must(t, os.Rename(keeper+".offline", keeper))
+	// The same pool ID and candidate receipt appear in an older volume image.
+	verified := filepath.Join(t.TempDir(), "verified")
+	var manifest string
+	err = remove(func(intent string) error {
+		manifest = intent
+		must(t, os.Rename(target.Root, verified))
+		return os.Rename(previous, target.Root)
+	})
+	if manifest == "" || err == nil {
+		t.Fatal("accepted a different directory without the retained version", err)
+	}
+	if err = target.FinishRemoval(t.Context(), old.ID, manifest, nil); err == nil {
+		t.Fatal("accepted a retry without rechecking both versions")
+	}
+	_, err = target.ReadArchive(t.Context(), trust, old.ID, filepath.Join(t.TempDir(), "restored"), false)
+	must(t, err)
+	must(t, os.Rename(target.Root, previous))
+	must(t, os.Rename(verified, target.Root))
+	for _, id := range []string{old.ID, keep.ID} {
+		_, err = target.ReadArchive(t.Context(), trust, id, filepath.Join(t.TempDir(), "restored"), false)
+		must(t, err)
 	}
 }
