@@ -327,6 +327,39 @@ func TestProtectionDeadline(t *testing.T) {
 	}
 }
 
+func TestRetentionGraceAfterSlowMaintenance(t *testing.T) {
+	s, _ := setup(t)
+	start := time.Now().Add(-2 * time.Hour)
+	old := newID()
+	for i, id := range []string{old, newID()} {
+		v := Version{ID: id, Job: "documents", Repo: s.Repo, Started: start.Add(time.Duration(i-2) * time.Hour).UTC().Format(time.RFC3339Nano)}
+		must(t, s.begin(v, "fixture"))
+		must(t, s.finish(v))
+	}
+	must(t, s.db.Exec("UPDATE protection SET locked=1 WHERE id=?", old))
+	enable(t, s, start)
+	// The lock is released while the worker is verifying another job.
+	must(t, s.db.Exec("UPDATE protection SET locked=0 WHERE id=?", old))
+	earliest := CleanupDeadline(time.Now())
+	must(t, s.Maintain(t.Context(), start))
+	deadline := func() int64 {
+		t.Helper()
+		rows, err := s.db.Query("SELECT expires FROM protection WHERE id=?", old)
+		must(t, err)
+		at, err := strconv.ParseInt(rows[0][0], 10, 64)
+		must(t, err)
+		return at
+	}
+	got := deadline()
+	if got < earliest {
+		t.Fatalf("new candidate expires at %d, want at least %d", got, earliest)
+	}
+	must(t, s.Maintain(t.Context(), time.Now().Add(time.Hour)))
+	if deadline() != got {
+		t.Fatal("later pass extended existing grace")
+	}
+}
+
 func TestRetentionGraceNeverRoundsDown(t *testing.T) {
 	s, src := setup(t)
 	old := save(t, s, src)

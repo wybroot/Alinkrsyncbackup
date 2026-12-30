@@ -265,7 +265,9 @@ func CleanupDeadline(now time.Time) int64 {
 }
 
 func stage(db *catalog.DB, preview Preview, now time.Time) error {
-	deadline := strconv.FormatInt(CleanupDeadline(now), 10)
+	// Earlier jobs can take hours to verify. A reference may have been
+	// released since the pass began, so start new grace periods here.
+	deadline := strconv.FormatInt(max(CleanupDeadline(now), CleanupDeadline(time.Now())), 10)
 	for _, d := range preview.Versions {
 		if d.Candidate && preview.Policy.Enabled {
 			if err := db.Exec("UPDATE protection SET expires=? WHERE id=? AND expires=0", deadline, d.ID); err != nil {
