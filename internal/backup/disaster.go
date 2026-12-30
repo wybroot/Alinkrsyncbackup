@@ -197,10 +197,11 @@ func decodeControl(data []byte, keyPath string) (controlCopy, error) {
 }
 
 type RecoveryImpact struct {
-	DrillSchedules, DrillRuns, Inspections                         int
-	BackupSchedules, BackupRuns, ReplicaSchedules, ReplicaCleanups int
-	ArchiveChecks, ReplicaRestores, RestoreReviews, Deliveries     int
-	Notices, ConnectionSchedules, Accounts, AdditionalGrants       int
+	DrillSchedules, DrillRuns, Inspections                     int
+	BackupSchedules, BackupRuns                                int
+	ReplicaSchedules, ReplicaRuns, ReplicaCleanups             int
+	ArchiveChecks, ReplicaRestores, RestoreReviews, Deliveries int
+	Notices, ConnectionSchedules, Accounts, AdditionalGrants   int
 }
 
 type RecoveryIssue struct {
@@ -363,6 +364,8 @@ func RecoverWithPrimaries(ctx context.Context, dest, pool, file, keyPath, signin
 	return report, nil
 }
 
+const pendingRecoveryCopies = "state IN ('waiting','queued','running')"
+
 // A recovered control backup may predate a cancellation on the old node.
 // Invalidate outstanding work before the new console can start workers.
 // Older control backups may not contain some of these tables.
@@ -389,6 +392,7 @@ func (s *Store) interruptRecoveredWork(impact *RecoveryImpact) error {
 		{"plans", "due>0", &impact.BackupSchedules},
 		{"queue", "state IN ('queued','running','canceling')", &impact.BackupRuns},
 		{"replicas", "enabled=1", &impact.ReplicaSchedules},
+		{"copies", pendingRecoveryCopies, &impact.ReplicaRuns},
 		{"replica_cleanup", "state IN ('waiting','deleting')", &impact.ReplicaCleanups},
 		{"archive_checks", "state IN ('queued','running','canceling')", &impact.ArchiveChecks},
 		{"replica_restores", "state IN ('queued','running','canceling')", &impact.ReplicaRestores},
@@ -556,7 +560,7 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 		}
 		for _, q := range []string{
 			"UPDATE replicas SET enabled=0",
-			"UPDATE copies SET state='failed',phase='控制库重建，请核对目标' WHERE state IN ('queued','running')",
+			"UPDATE copies SET state='failed',phase='控制库重建，请核对目标' WHERE " + pendingRecoveryCopies,
 			"DELETE FROM removals", "DELETE FROM retention", "DELETE FROM alarms",
 			"UPDATE runs SET state='failed',error='控制库重建' WHERE state='running'",
 			"UPDATE protection SET expires=0,locked=1,requested=0",

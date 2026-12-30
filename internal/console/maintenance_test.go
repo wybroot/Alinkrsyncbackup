@@ -336,3 +336,52 @@ func TestControlPublicationIdentity(t *testing.T) {
 	must(t, os.WriteFile(name(at), current, 0600))
 	check(true)
 }
+
+func TestRecoveredScheduledCopy(t *testing.T) {
+	f, a, job, target := replicaSetup(t)
+	origin := a.post(t, "jobs/"+job+"/runs", "{}")
+	_, err := f.c.runOne(t.Context())
+	must(t, err)
+	replica := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault","Cron":"0 1 * * *"}`)
+	must(t, f.c.db.Exec("INSERT INTO notice_routes VALUES('old','old')"))
+	root := t.TempDir()
+	archive, key, dest := filepath.Join(root, "control"), filepath.Join(root, "key"), filepath.Join(root, "node")
+	seed := make([]byte, 32)
+	_, err = rand.Read(seed)
+	must(t, err)
+	must(t, os.WriteFile(key, seed, 0600))
+	must(t, f.c.store.SaveControl(archive, key, f.path))
+	// The control backup predates the operator's decision to abandon.
+	a.call(t, "POST", "copies/1/abandon", `{"Origin":"`+origin+`"}`, 200)
+	f.c.store.Close()
+	preview, err := backup.RecoverNode(t.Context(), dest, "", archive, key, "", true)
+	must(t, err)
+	report, err := backup.Recover(t.Context(), dest, "", archive, key)
+	must(t, err)
+	if report.Impact != preview.Impact || report.Impact.ReplicaRuns != 1 || report.Verified != 1 {
+		t.Fatal(preview, report)
+	}
+	db, err := catalog.Open(filepath.Join(dest, "catalog.db"), false)
+	must(t, err)
+	defer db.Close()
+	c := &Console{db: db, targets: map[string]backup.Target{"vault": target}}
+	stale, err := db.Query("SELECT 1 FROM outbox WHERE route='old'")
+	must(t, err)
+	if len(stale) != 0 {
+		t.Fatal("copy interruption generated a notice for an old route")
+	}
+	admin := session{Name: "boss", Role: "admin", Scope: "*"}
+	must(t, c.replicaAction(admin, replica, "resume"))
+	must(t, c.releaseCopies(time.Now().Add(48*time.Hour)))
+	rows, err := db.Query("SELECT origin,state,phase FROM copies")
+	must(t, err)
+	if len(rows) != 1 || rows[0][0] != origin || rows[0][1] != "failed" || !strings.Contains(rows[0][2], "控制库重建") {
+		t.Fatal("old scheduled copy should require manual review", rows)
+	}
+	must(t, c.copyAction(admin, "1", "retry", action{}))
+	rows, err = db.Query("SELECT state FROM copies WHERE origin=?", origin)
+	must(t, err)
+	if len(rows) != 1 || rows[0][0] != "queued" {
+		t.Fatal("manual retry did not queue the original version", rows)
+	}
+}

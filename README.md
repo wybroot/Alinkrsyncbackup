@@ -366,7 +366,7 @@ python3 -B check_database.py "$batch" --image postgres:16-alpine \
 | `Impact` 字段 | 正式重建时的处理 | 恢复后要核对的事项 |
 | --- | --- | --- |
 | `BackupSchedules`、`BackupRuns` | 暂停计划，取消未完成的备份运行 | 核对来源和最近版本，再启用计划 |
-| `ReplicaSchedules`、`ReplicaCleanups` | 暂停复制任务，停止旧清理申请 | 检查目标池及分卷，重新评估清理条件 |
+| `ReplicaSchedules`、`ReplicaRuns`、`ReplicaCleanups` | 暂停复制计划，将等待定时窗口、排队中和执行中的复制标为失败，停止旧清理申请 | 核对目标池和原版本。恢复计划后，需手动重试仍需要的旧复制，并重新评估清理条件 |
 | `ArchiveChecks`、`ReplicaRestores`、`RestoreReviews` | 中断批量读回、副本恢复和目录复查 | 检查隔离目录已有文件，再决定是否重试 |
 | `Deliveries` | 中断恢复预览、下载、恢复和回退 | 核对原恢复目标，避免重复覆盖 |
 | `DrillSchedules`、`DrillRuns`、`Inspections` | 暂停主池与副本演练计划，中断未完成的演练和完整性巡检 | 重新安排演练，核对巡检结果 |
