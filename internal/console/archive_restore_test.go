@@ -126,6 +126,9 @@ func TestArchiveRestoreIndependent(t *testing.T) {
 	a.call(t, "POST", base+"apply", key, 403)
 	must(t, c.db.Exec("UPDATE copies SET checked=checked-1"))
 	rest.call(t, "POST", base+"apply", key, 403)
+	// Undo the stale-preview fixture before checking the verified list.
+	// Subtracting one second can place a fast copy's check before its data.
+	must(t, c.db.Exec("UPDATE copies SET checked=checked+1"))
 	key = preview()
 	canceled := rest.post(t, base+"apply", key)
 	rest.call(t, "POST", base+"apply", key, 403)

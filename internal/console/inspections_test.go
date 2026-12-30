@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -152,7 +153,6 @@ func TestInspectionSkipsBusyReplicaOnly(t *testing.T) {
 		_, e = c.copyOne(t.Context())
 		must(t, e)
 	}
-	must(t, c.db.Exec("UPDATE copies SET checked=unixepoch()-86400*31 WHERE id=1"))
 	must(t, c.db.Exec(`INSERT INTO replica_restores(id,copy,actor,revision,destination,binding,created,state,phase) VALUES('restore',1,'boss','revision','dest','binding',1,'succeeded','finished')`))
 	must(t, c.db.Exec(`INSERT INTO restore_reviews(id,run,revision,state,created,phase) VALUES('review','restore','revision','queued',1,'waiting')`))
 	run := func(want bool) {
@@ -163,7 +163,6 @@ func TestInspectionSkipsBusyReplicaOnly(t *testing.T) {
 			t.Fatalf("ran=%v expected %v", more, want)
 		}
 	}
-	run(false)
 	preview := func() replicaPreview {
 		x, e := c.replicaRetention(session{Role: "admin"}, rep, action{ReplicaPolicy: &replicaPolicy{Enabled: true, Recent: 1}})
 		must(t, e)
@@ -172,6 +171,10 @@ func TestInspectionSkipsBusyReplicaOnly(t *testing.T) {
 	if v := preview(); v.Candidates != 0 {
 		t.Fatal(v)
 	}
+	// Verify the review pin above while both check times are still valid.
+	// Backdate one check only to make the scheduled inspection due.
+	must(t, c.db.Exec("UPDATE copies SET checked=unixepoch()-86400*31 WHERE id=1"))
+	run(false)
 	var result record
 	must(t, json.Unmarshal([]byte(a.call(t, "POST", "replicas/"+rep+"/inspections/run", "{}", 200)), &result))
 	if result["count"] != "1" || result["skipped"] != "1" {
@@ -183,10 +186,13 @@ func TestInspectionSkipsBusyReplicaOnly(t *testing.T) {
 		run(false)
 	}
 	must(t, c.db.Exec("UPDATE restore_reviews SET state='canceled'"))
-	if v := preview(); v.Candidates != 1 {
-		t.Fatal(v)
+	if v := preview(); v.Candidates != 0 || !strings.Contains(v.Versions[1].Reason, "校验时间") {
+		t.Fatal("backdated check counted before reinspection", v.Versions)
 	}
 	run(true)
+	if v := preview(); v.Candidates != 1 || !v.Versions[1].Candidate {
+		t.Fatal("successful reinspection did not restore eligibility", v.Versions)
+	}
 	run(false)
 	rows, e := c.db.Query("SELECT attempts FROM copies ORDER BY id")
 	must(t, e)
