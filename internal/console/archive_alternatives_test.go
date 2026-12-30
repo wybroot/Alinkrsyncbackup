@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestArchiveAlternativesOffline(t *testing.T) {
@@ -137,6 +138,28 @@ func TestArchiveAlternativesOffline(t *testing.T) {
 	a.call(t, "POST", "copies/2/verify", "{}", 200)
 	copyOne()
 	preview(chosen)
+	// Once the primary expires, independently recorded offsets can differ.
+	// A different instant must still fail even below SQLite millisecond precision.
+	must(t, c.db.Exec("INSERT INTO removals(id,deleted) VALUES(?,1)", origin))
+	at, err := time.Parse(time.RFC3339Nano, initial.Time)
+	must(t, err)
+	setTime := func(value string) {
+		t.Helper()
+		must(t, c.db.Exec("UPDATE copies SET data_time=? WHERE id=2", value))
+	}
+	equivalent := at.In(time.FixedZone("east", 8*3600)).Format(time.RFC3339Nano)
+	setTime(equivalent)
+	if got := alternatives(); len(got) != 1 || got[0]["id"] != "2" {
+		t.Fatal("equivalent time hid the available copy", got)
+	}
+	same := preview(chosen)
+	setTime(at.Add(time.Nanosecond).Format(time.RFC3339Nano))
+	if len(alternatives()) != 0 {
+		t.Fatal("different instant matched")
+	}
+	u.call(t, "POST", check, body, 403)
+	u.call(t, "POST", "archive-points/2/apply", `{"Token":"`+same.Token+`"}`, 403)
+	setTime(equivalent)
 	must(t, c.db.Exec("INSERT INTO replica_restore_details(run,scope) VALUES(?,?)", failed, saved[0][0]))
 	var p archivePreview
 	must(t, json.Unmarshal([]byte(u.call(t, "POST", reportURL+"/retry-preview", `{"Copy":"2","Target":"safe"}`, 200)), &p))

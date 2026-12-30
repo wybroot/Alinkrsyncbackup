@@ -2,6 +2,7 @@ package console
 
 import (
 	"fmt"
+	"time"
 )
 
 type archiveAlternatives struct {
@@ -30,16 +31,33 @@ func (c *Console) archiveAlternatives(s session, id string) (archiveAlternatives
 	}
 	ref := rows[0]
 	v.Copy, v.Name, v.Pool, v.Origin, v.Time, v.Bytes = id, ref[1], ref[2], ref[3], ref[4], ref[5]
+	when, err := time.Parse(time.RFC3339Nano, v.Time)
+	if err != nil {
+		return v, problem("原副本数据时间无效，请核对复制记录")
+	}
 	bindings, err := targetBindings(c.targets)
 	if err != nil {
 		return v, err
 	}
-	v.Items, err = c.records("id pool checked warningSince busy",
+	items, err := c.records("id pool checked warningSince busy time",
 		`SELECT c.id,r.target,c.checked,(SELECT opened FROM readback_warnings WHERE copy=c.id),
- EXISTS(SELECT 1 FROM replica_restores z WHERE z.copy=c.id AND z.state IN ('queued','running'))`+archiveCandidates+`
- AND r.job=? AND c.origin=? AND c.digest=? AND c.bytes=? AND c.data_time=? AND r.pool<>?
- ORDER BY c.checked DESC,c.id DESC`, s.Scope, bindings, ref[6], ref[3], ref[7], ref[5], ref[4], ref[8])
-	return v, err
+ EXISTS(SELECT 1 FROM replica_restores z WHERE z.copy=c.id AND z.state IN ('queued','running')),c.data_time`+archiveCandidates+`
+ AND r.job=? AND c.origin=? AND c.digest=? AND c.bytes=? AND r.pool<>?
+ ORDER BY c.checked DESC,c.id DESC`, s.Scope, bindings, ref[6], ref[3], ref[7], ref[5], ref[8])
+	if err != nil {
+		return v, err
+	}
+	// Each pool can record the same instant with a different UTC offset.
+	// Compare full precision, as the signed replica check does.
+	v.Items = items[:0]
+	for _, item := range items {
+		at, err := time.Parse(time.RFC3339Nano, item["time"])
+		if err == nil && at.Equal(when) {
+			delete(item, "time")
+			v.Items = append(v.Items, item)
+		}
+	}
+	return v, nil
 }
 
 func (c *Console) validateAlternative(s session, reference string, p archivePreview) error {
