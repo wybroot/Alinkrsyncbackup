@@ -337,6 +337,16 @@ func TestControlPublicationIdentity(t *testing.T) {
 	check(true)
 }
 
+func recoveryTestKey(t *testing.T) string {
+	t.Helper()
+	key := filepath.Join(t.TempDir(), "key")
+	seed := make([]byte, 32)
+	_, err := rand.Read(seed)
+	must(t, err)
+	must(t, os.WriteFile(key, seed, 0600))
+	return key
+}
+
 func TestRecoveredScheduledCopy(t *testing.T) {
 	f, a, job, target := replicaSetup(t)
 	origin := a.post(t, "jobs/"+job+"/runs", "{}")
@@ -345,11 +355,7 @@ func TestRecoveredScheduledCopy(t *testing.T) {
 	replica := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault","Cron":"0 1 * * *"}`)
 	must(t, f.c.db.Exec("INSERT INTO notice_routes VALUES('old','old')"))
 	root := t.TempDir()
-	archive, key, dest := filepath.Join(root, "control"), filepath.Join(root, "key"), filepath.Join(root, "node")
-	seed := make([]byte, 32)
-	_, err = rand.Read(seed)
-	must(t, err)
-	must(t, os.WriteFile(key, seed, 0600))
+	archive, key, dest := filepath.Join(root, "control"), recoveryTestKey(t), filepath.Join(root, "node")
 	must(t, f.c.store.SaveControl(archive, key, f.path))
 	// The control backup predates the operator's decision to abandon.
 	a.call(t, "POST", "copies/1/abandon", `{"Origin":"`+origin+`"}`, 200)
@@ -400,11 +406,7 @@ func TestRecoveryIntegrityIncidents(t *testing.T) {
 	}
 	first, second := save(), save()
 	root := t.TempDir()
-	healthy, flagged, key := filepath.Join(root, "healthy"), filepath.Join(root, "flagged"), filepath.Join(root, "key")
-	seed := make([]byte, 32)
-	_, err := rand.Read(seed)
-	must(t, err)
-	must(t, os.WriteFile(key, seed, 0600))
+	healthy, flagged, key := filepath.Join(root, "healthy"), filepath.Join(root, "flagged"), recoveryTestKey(t)
 	must(t, f.c.store.SaveControl(healthy, key, f.path))
 	must(t, f.c.db.Exec("UPDATE snapshots SET status='suspect' WHERE id=?", first))
 	must(t, f.c.store.SaveControl(flagged, key, f.path))
@@ -436,4 +438,71 @@ func TestRecoveryIntegrityIncidents(t *testing.T) {
 	must(t, os.Rename(filepath.Join(pool, "snapshots", second), filepath.Join(root, "offline")))
 	check(healthy, "1", "1", second)
 	check(flagged, "1", "1", second)
+}
+
+func TestRecoveryDeletedSuspect(t *testing.T) {
+	f := setup(t)
+	a := f.login(t, "boss", "admin", "")
+	job := a.job(t)
+	save := func() string {
+		t.Helper()
+		a.key = token()
+		id := a.post(t, "jobs/"+job+"/runs", "{}")
+		_, err := f.c.runOne(t.Context())
+		must(t, err)
+		return id
+	}
+	old, keep, latest := save(), save(), save()
+	root := t.TempDir()
+	archive, key := filepath.Join(root, "archive"), recoveryTestKey(t)
+	s := f.c.store
+	// Save a control backup with an open incident. The original node later
+	// verifies the snapshot and expires it through normal retention.
+	must(t, f.c.db.Exec("UPDATE snapshots SET status='suspect' WHERE id=?", old))
+	must(t, s.SaveControl(archive, key, f.path))
+	_, _, err := s.Verify(t.Context(), old)
+	must(t, err)
+	at := time.Now()
+	policy := backup.Policy{Recent: 2, Zone: "UTC", Enabled: true}
+	view, err := backup.Plan(f.c.db, job, policy, at)
+	must(t, err)
+	must(t, f.c.db.Transaction(func() error { return backup.Apply(f.c.db, job, policy, view.Token, at) }))
+	must(t, s.Maintain(t.Context(), at.Add(25*time.Hour)))
+	for _, id := range []string{keep, latest} {
+		_, _, err = s.Verify(t.Context(), id)
+		must(t, err)
+	}
+	pool := s.Pool
+	s.Close()
+	check := func(missing bool) {
+		t.Helper()
+		dest := filepath.Join(t.TempDir(), "rebuilt")
+		report, err := backup.Recover(t.Context(), dest, "", archive, key)
+		must(t, err)
+		wantSuspect := ""
+		if missing {
+			wantSuspect = keep
+		}
+		if report.Excluded != 1 || report.Verified+len(report.Quarantined) != 2 || strings.Join(report.Quarantined, ",") != wantSuspect {
+			t.Fatal(report)
+		}
+		db, err := catalog.Open(filepath.Join(dest, "catalog.db"), false)
+		must(t, err)
+		defer db.Close()
+		c := &Console{db: db}
+		must(t, c.ConfigureChannels(routeFile(t)))
+		rows, err := db.Query(`SELECT closed IS NULL,(SELECT count(*) FROM outbox WHERE incident=i.id AND state='queued')
+			FROM incidents i WHERE job=? AND kind='integrity'`, job)
+		must(t, err)
+		want := "0"
+		if missing {
+			want = "1"
+		}
+		if len(rows) != 1 || rows[0][0] != want || rows[0][1] != want {
+			t.Errorf("missing=%t: unexpected recovered alert or pending delivery %v", missing, rows)
+		}
+	}
+	check(false)
+	must(t, os.Rename(filepath.Join(pool, "snapshots", keep), filepath.Join(root, "offline")))
+	check(true)
 }

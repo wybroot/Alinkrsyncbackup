@@ -498,20 +498,24 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 			return err
 		}
 	}
-	known, err := s.db.Query("SELECT id FROM snapshots")
-	if err != nil {
-		return err
-	}
-	existing := map[string]bool{}
-	for _, row := range known {
-		existing[row[0]] = true
-	}
 	deleted, err := s.db.Query("SELECT id FROM removals WHERE deleted>0")
 	if err != nil {
 		return err
 	}
 	for _, row := range deleted {
 		gone[row[0]] = true
+	}
+	known, err := s.db.Query("SELECT s.id,s.status,r.job FROM snapshots s JOIN runs r ON r.id=s.id")
+	if err != nil {
+		return err
+	}
+	existing := map[string]bool{}
+	removedSuspects := map[string]bool{}
+	for _, row := range known {
+		existing[row[0]] = true
+		if gone[row[0]] && row[1] == "suspect" {
+			removedSuspects[row[2]] = true
+		}
 	}
 	report.Excluded = len(gone)
 	for id := range gone {
@@ -687,6 +691,9 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 				return err
 			}
 		}
+		if err := s.resolveRemovedIncidents(removedSuspects); err != nil {
+			return err
+		}
 		for id := range reasons {
 			report.Quarantined = append(report.Quarantined, id)
 		}
@@ -698,4 +705,25 @@ func (s *Store) rebuild(ctx context.Context, report *Recovery) error {
 		}
 		return s.db.Exec("INSERT INTO audit(action,version,result) VALUES('rebuild',?,'verified')", s.Repo)
 	})
+}
+
+// Removing a tombstoned snapshot does not fire the suspect-to-ready trigger.
+// Clear the old alert only after verifying the remaining snapshots of its job.
+func (s *Store) resolveRemovedIncidents(jobs map[string]bool) error {
+	if len(jobs) == 0 {
+		return nil
+	}
+	tables, err := s.db.Query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='incidents'")
+	if err != nil || len(tables) == 0 {
+		return err
+	}
+	for job := range jobs {
+		if err := s.db.Exec(`UPDATE incidents SET closed=unixepoch()
+ WHERE job=? AND kind='integrity' AND closed IS NULL
+ AND EXISTS(SELECT 1 FROM snapshots s JOIN runs r USING(id) WHERE r.job=incidents.job AND s.status='ready')
+ AND NOT EXISTS(SELECT 1 FROM snapshots s JOIN runs r USING(id) WHERE r.job=incidents.job AND s.status='suspect')`, job); err != nil {
+			return err
+		}
+	}
+	return nil
 }
