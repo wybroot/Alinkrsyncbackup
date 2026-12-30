@@ -563,6 +563,8 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 	defer cancel()
 	var progressErr error
 	var meter backup.StageProgress
+	var pending backup.CopyProgress
+	lastPhase := "预检"
 	var read int64
 	var lockPhase string
 	var protectedUntil, lockedThrough int64
@@ -574,14 +576,15 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 			protectedUntil, lockedThrough = p.ProtectedUntil, p.LockedThrough
 			lockPhase = p.Phase
 		}
-		line := meter.Update(p, time.Now())
-		if line == "" {
+		lastPhase = meter.Update(p, time.Now())
+		if lastPhase == "" {
+			pending = p
 			return
 		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if progressErr == nil {
-			progressErr = c.db.Exec("UPDATE copies SET phase=? WHERE id=?", line, id)
+			progressErr = c.db.Exec("UPDATE copies SET phase=? WHERE id=?", lastPhase, id)
 			if progressErr == nil && inspection != "" {
 				progressErr = c.inspectionProgress(inspection, p)
 			}
@@ -616,6 +619,12 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 	defer c.mu.Unlock()
 	if progressErr != nil {
 		return false, progressErr
+	}
+	if lastPhase == "" {
+		// A failed attempt can end between live updates. Keep the latest
+		// counts without estimating the remaining time for a stopped copy.
+		var summary backup.StageProgress
+		lastPhase = summary.Update(pending, time.Now())
 	}
 	return true, c.db.Transaction(func() error {
 		// I/O runs outside the writer transaction. Only acknowledge the exact
@@ -660,9 +669,9 @@ func (c *Console) copyOne(parent context.Context) (bool, error) {
 		if state == "queued" {
 			attemptState = "interrupted"
 		}
-		if e := c.db.Exec(`UPDATE copy_attempts SET ended=unixepoch(),state=?,result=?,
- phase=(SELECT phase FROM copies WHERE id=?) WHERE copy=? AND attempt=(SELECT attempts FROM copies WHERE id=?)`,
-			attemptState, msg, id, id, id); e != nil {
+		if e := c.db.Exec(`UPDATE copy_attempts SET ended=unixepoch(),state=?,result=?,phase=?
+ WHERE copy=? AND attempt=(SELECT attempts FROM copies WHERE id=?)`,
+			attemptState, msg, lastPhase, id, id); e != nil {
 			return e
 		}
 		if err := c.db.Exec("UPDATE copies SET state=?,phase=?,checked=? WHERE id=?", state, msg, checked, id); err != nil {

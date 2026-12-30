@@ -127,6 +127,11 @@ func TestFailedInspectionFinalReadCount(t *testing.T) {
 	a.post(t, "replicas/"+rid+"/inspections/run", "{}")
 	_, err = c.copyOne(t.Context())
 	must(t, err)
+	attempts := readCopyDetail(t, a, "1").Attempts
+	if len(attempts) != 2 || attempts[0]["state"] != "failed" ||
+		!strings.Contains(attempts[0]["phase"], "16777216/16777217 B") {
+		t.Errorf("missing final read progress in copy detail: %v", attempts)
+	}
 	path := filepath.Join(c.store.Pool, "snapshots", id, "tree", "报告")
 	must(t, os.Chmod(path, 0640))
 	a.post(t, "jobs/"+job+"/inspections/run", "{}")
