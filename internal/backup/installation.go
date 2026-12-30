@@ -150,13 +150,24 @@ func (i *installation) plan(ctx context.Context, entries []Entry) error {
 					return errors.New("已有目录不可写")
 				}
 			}
-		case unix.S_IFREG, unix.S_IFLNK:
-			if e.Mode&unix.S_IFMT == unix.S_IFREG {
-				if e.Size > math.MaxInt64-r.Bytes {
-					return errors.New("恢复文件总大小异常")
+		case unix.S_IFLNK:
+			// Never reserve a rename or promise an overwrite for a link
+			// that will be skipped on the live target.
+			m.Action = "skip"
+			if old.Inode != 0 {
+				if old.Mode&unix.S_IFMT != unix.S_IFREG {
+					return errors.New("文件与目标目录冲突")
 				}
-				r.Bytes += e.Size
+				r.Conflicts++
+				r.note(fmt.Sprintf("%q 重名 · 在线恢复跳过链接", name))
+			} else {
+				r.note(fmt.Sprintf("%q 在线恢复跳过链接", name))
 			}
+		case unix.S_IFREG:
+			if e.Size > math.MaxInt64-r.Bytes {
+				return errors.New("恢复文件总大小异常")
+			}
+			r.Bytes += e.Size
 			if old.Inode != 0 {
 				if old.Mode&unix.S_IFMT != unix.S_IFREG {
 					return errors.New("文件与目标目录冲突")
@@ -171,11 +182,6 @@ func (i *installation) plan(ctx context.Context, entries []Entry) error {
 					names[m.Name] = true
 				}
 				r.note(fmt.Sprintf("%q 重名 · %s", name, map[string]string{"skip": "跳过", "replace": "覆盖", "rename": "另存为 " + m.Name}[m.Action]))
-			}
-			if e.Mode&unix.S_IFMT == unix.S_IFLNK {
-				// Link chains on a live host could resolve outside the target.
-				m.Action = "skip"
-				r.note(fmt.Sprintf("%q 在线恢复跳过链接", name))
 			}
 		default:
 			return errors.New("不支持的文件类型")

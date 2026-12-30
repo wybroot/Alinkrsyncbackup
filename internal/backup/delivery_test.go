@@ -269,3 +269,52 @@ func TestDirectoryOwnerDenied(t *testing.T) {
 		}
 	}
 }
+
+func TestDeliverySkippedLinkConflict(t *testing.T) {
+	s, src := setup(t)
+	must(t, os.Symlink("keep", filepath.Join(src, "link")))
+	v := save(t, s, src)
+	for _, policy := range []string{"rename", "replace", "skip"} {
+		t.Run(policy, func(t *testing.T) {
+			d := Destination{Root: t.TempDir(), Work: privateWork(t), Replace: []string{"boss"}}
+			q := Delivery{ID: newID(), Target: "docs", Version: v.ID, Job: v.Job, Digest: v.Digest, Actor: "boss", Policy: policy, Expires: time.Now().Unix() + 600, Operation: "preview"}
+			path := filepath.Join(d.Root, "link")
+			must(t, os.WriteFile(path, []byte("existing"), 0600))
+			// A skipped link never needs a free destination for a rename.
+			alternate := path + ".restored-" + q.ID
+			must(t, os.WriteFile(alternate, []byte("other"), 0600))
+			check := func(r DeliveryReport) {
+				t.Helper()
+				if r.Skipped != 1 || r.Conflicts != 1 || len(r.Details) != 1 || !strings.Contains(r.Details[0], "跳过链接") {
+					t.Errorf("misleading link conflict: %+v", r.Details)
+				}
+			}
+			r, err := s.Deliver(t.Context(), d, q, nil)
+			must(t, err)
+			check(r)
+			q.Operation, q.Before = "apply", r.Before
+			r, err = s.Deliver(t.Context(), d, q, nil)
+			must(t, err)
+			check(r)
+			if r.State != "partial" || r.Written != 1 {
+				t.Fatal(r.State, r.Written)
+			}
+			got, err := os.ReadFile(path)
+			must(t, err)
+			if string(got) != "existing" {
+				t.Fatal("overwrote skipped link conflict")
+			}
+			got, err = os.ReadFile(alternate)
+			must(t, err)
+			if string(got) != "other" {
+				t.Fatal("changed an unrelated file")
+			}
+			must(t, os.Rename(path, path+".saved"))
+			must(t, os.Mkdir(path, 0700))
+			q.Operation, q.ID, q.Before = "preview", newID(), ""
+			if _, err = s.Deliver(t.Context(), d, q, nil); err == nil {
+				t.Fatal("accepted directory conflict")
+			}
+		})
+	}
+}
