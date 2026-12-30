@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -393,7 +394,8 @@ func Open(ctx context.Context, state, path string, store *backup.Store) (*Consol
 		rows, err := db.Query(`SELECT q.id,q.state,coalesce(r.state,''),q.job,
  EXISTS(SELECT 1 FROM alarms WHERE job=q.job AND kind='backup'),
  EXISTS(SELECT 1 FROM runs newer WHERE newer.job=q.job AND newer.state='succeeded'
-   AND CASE WHEN r.id IS NULL THEN unixepoch(newer.started)>q.started ELSE newer.rowid>r.rowid END)
+   AND CASE WHEN r.id IS NULL THEN unixepoch(newer.started)>q.started ELSE newer.rowid>r.rowid END),
+ coalesce((SELECT started FROM run_stages WHERE run=q.id AND stage='发布'),q.started,0)
  FROM queue q LEFT JOIN runs r USING(id) WHERE q.state IN ('running','canceling')`)
 		if err != nil {
 			return err
@@ -402,6 +404,18 @@ func Open(ctx context.Context, state, path string, store *backup.Store) (*Consol
 			state, msg := "failed", "服务中断，未发布版本"
 			if r[2] == "succeeded" {
 				state, msg = "succeeded", "重启核对完成，版本已发布"
+				// Merge slots while the original run is still active. Only
+				// its recorded progress proves coverage, not the restart time
+				// or an audit entry written by startup reconciliation.
+				covered, err := strconv.ParseInt(r[6], 10, 64)
+				if err != nil {
+					return err
+				}
+				if covered > 0 && covered <= now() && r[1] == "running" {
+					if err := c.due(covered, r[3]); err != nil {
+						return err
+					}
+				}
 			} else if r[1] == "canceling" {
 				state, msg = "canceled", "已取消"
 			} else if r[4] == "0" && r[5] == "0" {

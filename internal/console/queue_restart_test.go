@@ -59,6 +59,54 @@ func TestCatchUpAfterRepeatedRestart(t *testing.T) {
 	}
 }
 
+func TestRecoveredPublicationMergesOnlyCoveredSlots(t *testing.T) {
+	for _, stage := range []bool{true, false} {
+		name := "started"
+		if stage {
+			name = "publication"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			a := f.login(t, "owner", "admin", "")
+			job := a.job(t)
+			id := a.post(t, "jobs/"+job+"/runs", "{}")
+			slot := time.Now().Truncate(5*time.Minute).Unix() - 900
+			start := slot
+			if stage {
+				start -= 2
+			}
+			must(t, f.c.db.Exec("UPDATE plans SET due=? WHERE id=?", stamp(slot), job))
+			must(t, f.c.db.Exec("UPDATE queue SET state='running',created=?,started=? WHERE id=?", stamp(start), stamp(start), id))
+			store := f.c.store
+			_, err := store.BackupWithID(t.Context(), job, backup.Source{Local: f.src}, id)
+			must(t, err)
+			if stage {
+				must(t, f.c.db.Exec("INSERT INTO run_stages(run,stage,started,detail) VALUES(?,'发布',?,'发布')", id, stamp(slot+1)))
+			}
+			for range 2 {
+				f.c.Close()
+				c, err := Open(t.Context(), f.state, f.path, store)
+				must(t, err)
+				f.c = c
+				must(t, c.schedule(slot))
+				rows, err := c.db.Query("SELECT q.id,q.state,p.due FROM queue q JOIN plans p ON p.id=q.job WHERE q.job=?", job)
+				must(t, err)
+				if len(rows) != 1 || rows[0][0] != id || rows[0][1] != "succeeded" || rows[0][2] != stamp(slot+300) {
+					t.Fatalf("unexpected queue after publication recovery: %v", rows)
+				}
+			}
+			// Three further slots were missed while the service was down.
+			must(t, f.c.schedule(slot+900))
+			rows, err := f.c.db.Query(`SELECT q.actor,p.due,f.pending_due FROM queue q JOIN plans p ON p.id=q.job
+ JOIN plan_freshness f ON f.job=p.id WHERE q.job=? AND q.state='queued'`, job)
+			must(t, err)
+			if len(rows) != 1 || rows[0][0] != "@timer" || rows[0][1] != stamp(slot+1200) || rows[0][2] != stamp(slot+300) {
+				t.Fatalf("missed downtime catch-up: %v", rows)
+			}
+		})
+	}
+}
+
 func TestQueueRecoveryAlarm(t *testing.T) {
 	f := setup(t)
 	a := f.login(t, "owner", "admin", "")
