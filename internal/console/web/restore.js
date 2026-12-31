@@ -2,7 +2,8 @@
 function deliveryTable(){
  const records=data.deliveries||[];
  const history=table("我的恢复记录",["创建时间 / 恢复 ID","目标 / 源版本","状态","进度或结果","操作"],records.map(r=>{
-  const report=JSON.parse(r.result||"{}");
+  // Interrupted work may still carry a report from the previous operation.
+  const report=r.state==="interrupted"?{}:JSON.parse(r.result||"{}");
   const rollback=r.canRollback==="true";
   const counts=rollbackCounts(report,r.operation)||deliveryCounts(r,report);
   return [when(r.created)+"<small>"+esc(r.id)+"</small>",esc(r.target)+"<small>"+esc(r.origin)+"</small>",badge(r.state),
@@ -240,7 +241,30 @@ function restoreEditor(id,initial=null){
   },"正在校验源版本并检查目标冲突…");
  };
 }
-function confirmDelivery(id,name,confirmName,rollback,body){
+function deliveryDialog(id,rollback){
+ const find=()=>data?.deliveries?.find(r=>r.id===id);
+ const row=find();
+ const changed="恢复记录已变化，请返回我的恢复记录重新核对";
+ if(!row||rollback&&row.canRollback!=="true")throw Error(changed);
+ const identity=`<section class="review">${badge(row.state)} · ${when(row.created)}
+  <small>恢复 ID ${esc(id)}</small><small>源版本 ${esc(row.origin)}</small></section>`;
+ const phase=row.phase?"<p>"+esc(row.phase)+"</p>":"";
+ if(!rollback){
+  const body=row.result&&row.state!=="interrupted"?reportHTML(JSON.parse(row.result),row.operation):phase;
+  show("恢复详情 · "+row.target,identity+body);
+  return;
+ }
+ // A dashboard refresh can replace the row while confirmation stays open.
+ const original={...row};
+ function recheck(){
+  const current=find();
+  if(!current||["origin","target","operation","policy","state","phase","result","canRollback"].some(k=>current[k]!==original[k]))
+   throw Error(changed);
+ }
+ confirmDelivery(id,row.target,true,true,identity+phase+
+  "<p>回退前会核对所有覆盖项，保留新增文件。请先暂停业务写入，执行中发生变化可能导致部分回退。</p>",recheck);
+}
+function confirmDelivery(id,name,confirmName,rollback,body,recheck){
  show((rollback?"回退覆盖 · ":"确认恢复 · ")+name,`<form id="applyRestore">${body}
   ${confirmName?'<label>输入目标名称 '+esc(name)+' 确认<input name="Confirm" required autocomplete="off"></label>':""}
   <button class="primary">${rollback?"确认回退":"开始恢复"}</button></form>`);
@@ -252,6 +276,7 @@ function confirmDelivery(id,name,confirmName,rollback,body){
   try{
    const payload={ID:id,Confirm:form.elements.Confirm?.value||""};
    if(confirmName&&payload.Confirm!==name)throw Error("请输入完整目标名称");
+   recheck?.();
    dialog.close();toast("请在恢复记录中查看进度");
    const result=await api("restores/"+(rollback?"rollback":"apply"),"POST",payload);
    if(current())toast(name+" · "+labels[result.report.State]);

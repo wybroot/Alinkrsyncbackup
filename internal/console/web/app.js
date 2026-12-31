@@ -838,16 +838,7 @@ document.addEventListener("click",async e=>{
   if(op==="host"||op==="job"){editor(op==="job",id);return}
   if(op==="retention"){await retention(id);return}
   if(op==="restore"){restoreEditor(id);return}
-  if(op==="details"||op==="rollback"){
-   const r=data.deliveries.find(x=>x.id===id);
-   if(op==="details"){
-    // A restart invalidates previews but can leave the previous report in the record.
-    const body=r.result&&r.state!=="interrupted"?reportHTML(JSON.parse(r.result),r.operation):"<p>"+esc(r.phase)+"</p>";
-    show("恢复详情 · "+r.target,badge(r.state)+body);
-   }
-   else confirmDelivery(id,r.target,true,true,"<p>回退前会核对所有覆盖项，保留新增文件。请先暂停业务写入，执行中发生变化可能导致部分回退。</p>");
-   return;
-  }
+  if(op==="details"||op==="rollback"){deliveryDialog(id,op==="rollback");return}
   if(op==="replica-filter"){focusList=focusList==="replica-alert"?"":"replica-alert";render();return}
   if(op==="replica-freshness"){replicaFreshnessEditor(data.replicas.find(r=>r.id===id));return}
   if(op==="replica-catch-up"){await replicaCatchUp(data.replicas.find(r=>r.id===id));return}

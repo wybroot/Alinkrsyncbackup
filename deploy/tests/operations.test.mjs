@@ -2453,3 +2453,39 @@ test("an unconfirmed restore selection is never displayed as a whole version",()
   assert.doesNotMatch(html,/整个版本|整版|原池重试|换池重试|按原范围/);
  }
 });
+
+test("rollback confirmation identifies one restore and hides unconfirmed counts",async()=>{
+ const {run}=consoleUI();
+ await run(`dialog.showModal=()=>dialog.open=true;
+ const row={id:"run-2",target:"same",origin:"v-2",state:"interrupted",operation:"rollback",canRollback:"true",
+  phase:"未确认结果 <检查>",result:JSON.stringify({Written:3,Rollback:"work",Unchanged:1})};
+ data.deliveries=[{...row,id:"run-1",origin:"v-1"},row];
+ const click=op=>document.click({target:{closest:()=>({dataset:{do:op,id:row.id}})}});
+ click("rollback")`);
+ const detail=()=>run('$("#detail").innerHTML');
+ for(const op of ["rollback","details"]){
+  await run('click("'+op+'")');
+  assert.match(detail(),/恢复 ID[^<]*run-2/);
+  assert.match(detail(),/源版本[^<]*v-2/);
+  assert.match(detail(),/未确认结果 &lt;检查&gt;/);
+  assert.doesNotMatch(detail(),/run-1|v-1|本次回退 3 项/);
+ }
+ assert.doesNotMatch(run("deliveryTable()"),/本次回退 3 项/);
+});
+
+test("a refreshed rollback record must be confirmed again before submission",async()=>{
+ for(const change of ['row.canRollback="false"','row.operation="rollback";row.state="failed"','row.result="changed"','row.origin="another"','data.deliveries=[]']){
+  const {run}=consoleUI();
+  await run(`dialog.showModal=()=>dialog.open=true;dialog.close=()=>dialog.open=false;
+   const row={id:"run",target:"same",origin:"v",state:"interrupted",operation:"apply",canRollback:"true"};
+   data.deliveries=[row];let submitted=0;
+   refresh=async()=>{};toast=()=>{};api=async()=>{submitted++;return {report:{State:"reverted"}}};
+   document.click({target:{closest:()=>({dataset:{do:"rollback",id:row.id}})}})`);
+  await run(`${change};
+   const form=$("#applyRestore");form.isConnected=true;form.querySelector=()=>({});form.elements.Confirm={value:"same"};
+   form.onsubmit({target:form,preventDefault(){}})`);
+  assert.equal(run("submitted"),0,change);
+  assert.equal(run("dialog.open"),true);
+  assert.match(run('$("#dialogError").textContent'),/恢复记录已变化/);
+ }
+});
