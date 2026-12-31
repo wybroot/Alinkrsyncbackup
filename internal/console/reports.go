@@ -71,6 +71,10 @@ func (m *reportStats) add(kind, state string, count, size, unknown, covered int6
 // one successful publication still count as one covered version.
 // Join only valid sizes so a malformed entry counts as unknown without
 // dropping the publication or distorting the totals for other versions.
+//
+// Select rowids with the covering queue_ended index first. Visiting the
+// matching runs in rowid order keeps related copy lookups local even when
+// completion times interleave. The authorized job join still applies.
 const reportQuery = `WITH selected AS (
  SELECT id FROM plans WHERE (?1 IN ('*',host,'job:'||id)) AND (?2='' OR id=?2)
 ), configured AS (` + configuredReplicas + `), events AS (
@@ -80,7 +84,7 @@ const reportQuery = `WITH selected AS (
  WHERE c.origin=q.id AND r.job=q.job AND r.id IN (SELECT id FROM configured) AND ` + eligibleDrillCopy + `) ELSE 0 END covered
  FROM queue q JOIN selected p ON p.id=q.job
  LEFT JOIN report_sizes z ON z.id=q.id AND typeof(z.bytes)='integer' AND z.bytes>=0
- WHERE q.ended>=?4 AND q.ended<?5
+ WHERE q.rowid IN (SELECT rowid FROM queue WHERE ended>=?4 AND ended<?5)
  UNION ALL
  SELECT d.job,d.ended,'primary',d.state,0,0 FROM drills d JOIN selected p ON p.id=d.job
  WHERE d.ended>=?4 AND d.ended<?5

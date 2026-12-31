@@ -281,13 +281,15 @@ func TestReportYear(t *testing.T) {
 	if os.Getenv("ALINK_MEASURE_REPORT") == "1" {
 		n = 100000
 	}
+	// Freeze the fixture at a single instant so a midnight rollover cannot
+	// change which day contains the first or last successful publication.
+	today := time.Now().In(reportZone)
 	const numbers = "WITH RECURSIVE num(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM num WHERE i<CAST(? AS INTEGER)) "
 	must(t, f.c.db.Exec(numbers+`INSERT INTO queue(id,job,actor,created,ended,state)
- SELECT printf('%032x',i),?,'test',unixepoch()-86400*(i%365),unixepoch()-86400*(i%365),'succeeded' FROM num`, strconv.Itoa(n), job))
+ SELECT printf('%032x',i),?,'test',?3-86400*(i%365),?3-86400*(i%365),'succeeded' FROM num`, strconv.Itoa(n), job, stamp(today.Unix())))
 	must(t, f.c.db.Exec(`INSERT INTO copies(replica,origin,data_time,digest,bytes,state,checked)
  SELECT ?,id,'2026-01-01T12:00:00Z',printf('%064x',rowid),4,'succeeded',unixepoch() FROM queue WHERE job=?`, rep, job))
 	must(t, f.c.db.Exec("INSERT INTO replica_cleanup(copy,ticket,state,due) SELECT id,'test','waiting',unixepoch()+86400 FROM copies WHERE id%4=0"))
-	today := time.Now().In(reportZone)
 	from := today.AddDate(0, 0, -365).Format(time.DateOnly)
 	start := time.Now()
 	raw := a.call(t, "GET", "dashboard?reports=1&reportStart="+from+"&reportEnd="+today.Format(time.DateOnly), "", 200)
@@ -298,4 +300,20 @@ func TestReportYear(t *testing.T) {
 		t.Fatal(out.Report.Total)
 	}
 	t.Logf("versions=%d covered=%d dashboard=%s", n, out.Report.Total.Covered, elapsed)
+
+	// The narrow date range should see exactly the same last seven daily
+	// buckets, including the boundary day and the current partial day.
+	start = time.Now()
+	raw = a.call(t, "GET", "dashboard?reports=1&reportJob="+job+"&reportStart="+today.AddDate(0, 0, -6).Format(time.DateOnly)+"&reportEnd="+today.Format(time.DateOnly), "", 200)
+	var week struct{ Report backupReport }
+	must(t, json.Unmarshal([]byte(raw), &week))
+	if len(week.Report.Daily) != 7 {
+		t.Fatal("unexpected number of daily rows", len(week.Report.Daily))
+	}
+	for i, day := range week.Report.Daily {
+		if day != out.Report.Daily[len(out.Report.Daily)-7+i] {
+			t.Fatalf("weekly and yearly reports differ on %s", day.Label)
+		}
+	}
+	t.Logf("weekly versions=%d covered=%d dashboard=%s", week.Report.Total.Success, week.Report.Total.Covered, time.Since(start))
 }
