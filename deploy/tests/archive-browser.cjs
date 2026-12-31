@@ -657,7 +657,30 @@ async function main() {
     await page.locator("#applyRestore").waitFor();
     assert.ok((await page.locator("#applyRestore").textContent()).includes(versions[0]));
     assert.equal(await page.locator("#applyRestore li").textContent(),JSON.stringify(previousName));
+    // The receiver has published the directory, but the browser loses the reply.
+    let deliveryID,applyCount=0;
+    const applyURL="**/api/v1/restores/apply";
+    await page.route(applyURL,async route=>{
+      applyCount++;
+      const response=await route.fetch();
+      assert.equal(response.status(),200);
+      deliveryID=(await response.json()).id;
+      await route.abort("connectionreset");
+    });
+    await page.locator("#applyRestore button.primary").click();
+    const warning=page.locator("#deliveryWarnings");
+    await warning.getByText(/未能确认恢复结果/).waitFor();
+    assert.ok((await warning.innerText()).includes(deliveryID));
+    await warning.getByRole("button",{name:"核对记录"}).click();
+    await page.locator("dialog[open] #detail").getByText(/已写 1 项/).waitFor();
+    assert.ok((await page.locator("#detail").innerText()).includes(deliveryID));
+    const isolated=path.join(dest,deliveryID);
+    assert.deepEqual(fs.readdirSync(isolated),[previousName]);
+    assert.deepEqual(fs.readFileSync(path.join(isolated,previousName)),Buffer.alloc(256 * 1024,42));
     await page.keyboard.press("Escape");
+    await warning.getByRole("button",{name:"关闭提示"}).click();
+    assert.equal(applyCount,1);
+    await page.unroute(applyURL);
     // Fail a run without changing the two published versions.
     fs.renameSync(src,file("source-held"));
     fs.mkdirSync(src,{mode:0o700});

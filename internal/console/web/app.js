@@ -250,6 +250,7 @@ const dialog=$("dialog");
 dialog.onclose=()=>{if(!dialog.open){runWatch=null;logWatch=null;stopBackfill();stopArchiveView()}if(!dialog.open&&$("#accountForm,#settingsForm,#connectionForm,#restoreForm,#applyRestore,.incident"))$("#detail").replaceChildren()};
 function signedOut(){
  cancelAuditTransfer();
+ deliveryWarnings.clear();renderDeliveryWarnings();
  runWatch=null;logWatch=null;
  taskCalendarView=null;taskCalendarRequest++;
  diagnosticFilter="";diagnosticCursors=[];
@@ -838,6 +839,8 @@ document.addEventListener("click",async e=>{
   if(op==="host"||op==="job"){editor(op==="job",id);return}
   if(op==="retention"){await retention(id);return}
   if(op==="restore"){restoreEditor(id);return}
+  if(op==="dismiss-delivery"){deliveryWarnings.delete(id);renderDeliveryWarnings();return}
+  if(op==="check-delivery"){await checkDelivery(id);return}
   if(op==="details"||op==="rollback"){deliveryDialog(id,op==="rollback");return}
   if(op==="replica-filter"){focusList=focusList==="replica-alert"?"":"replica-alert";render();return}
   if(op==="replica-freshness"){replicaFreshnessEditor(data.replicas.find(r=>r.id===id));return}

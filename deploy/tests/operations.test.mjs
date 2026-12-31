@@ -501,7 +501,7 @@ test("late apply and rollback failures leave the new dialog intact",async()=>{
    toast=m=>notices.push(m);refresh=async()=>refreshes++;
    dialog.showModal=()=>dialog.open=true;dialog.close=()=>dialog.open=false;
    data.me.CSRF="current";
-   api=async()=>{throw Error("旧操作失败")};
+   api=async()=>{throw Object.assign(Error("旧操作失败"),{status:409})};
    confirmDelivery("id","beta",true,${rollback},"");
    const form=$("#applyRestore");
    form.isConnected=true;form.querySelector=()=>({});form.elements.Confirm={value:"beta"};
@@ -515,6 +515,65 @@ test("late apply and rollback failures leave the new dialog intact",async()=>{
   if(!switched)assert.equal(run("notices.at(-1)"),"beta · 旧操作失败");
  }
 });
+test("lost primary restore and rollback replies keep the correct ID without replaying writes",async()=>{
+ for(const rollback of [false,true]){
+  const {run}=consoleUI();
+  const submit=run(`dialog.close=()=>dialog.open=false;dialog.showModal=()=>dialog.open=true;
+   const calls=[],notices=[],op=${rollback}?"rollback":"apply";
+   const click=(action,id)=>document.click({target:{closest:()=>({dataset:{do:action,id}})}});
+   toast=m=>notices.push(m);refresh=async()=>{};
+   data.me.CSRF="original";deliveryCursors.push("500");
+   let row={id:"r1",target:"beta",origin:"first",state:"succeeded",operation:op};
+   let session=data.me.CSRF;
+   api=async(path,method)=>{
+    calls.push(path);
+    if(method==="POST")throw Object.assign(Error("未能保存 <details>"),{status:500});
+    return {me:{CSRF:session},deliveries:[row]};
+   };
+   confirmDelivery("r1","beta",true,${rollback},"");
+   const form=$("#applyRestore");
+   form.querySelector=()=>({});form.elements.Confirm={value:"beta"};
+   form.onsubmit({target:form,preventDefault(){}})`);
+  await submit;
+  const warning=()=>run('$("#deliveryWarnings").innerHTML');
+  assert.match(warning(),rollback?/未能确认回退结果/:/未能确认恢复结果/);
+  assert.match(warning(),/恢复 ID r1/);
+  assert.match(warning(),/勿重复提交/);
+  assert.match(warning(),/未能保存 &lt;details&gt;/);
+  assert.doesNotMatch(warning(),/<details>/);
+  run('deliveryCursors=[""];const check=()=>click("check-delivery",op+":r1");const original=row');
+  for(const change of ['row={...original,id:"other"}','row={...original,target:"other"}','row={...original,operation:"preview"}','row=original;session="new"']){
+   await run(change+';check()');
+   assert.equal(run("dialog.open"),false);
+  }
+  await run('session="original";check()');
+  assert.equal(run("calls.at(-1)"),"dashboard?deliveryBefore=500");
+  assert.equal(run("dialog.open"),true);
+  assert.match(run('$("#detail").innerHTML'),/恢复 ID r1/);
+  assert.equal(run('calls.filter(path=>path.startsWith("restores/")).length'),1);
+  if(rollback)run("signedOut()");
+  else await run('click("dismiss-delivery",op+":r1")');
+  assert.equal(warning(),"");
+ }
+});
+test("only uncertain primary writes need follow-up and late responses respect other sessions",async()=>{
+ for(const [response,uncertain] of [
+  ['throw Error("offline")',true],['throw Object.assign(Error("timeout"),{status:408})',true],
+  ['return {id:"other",report:{State:"succeeded"}}',true],['return {id:"r",report:{State:"reverted"}}',true],
+  ['throw Object.assign(Error("rejected"),{status:403})',false],['throw Object.assign(Error("conflict"),{status:409})',false],
+  ['return {id:"r",report:{State:"partial"}}',false],['data.me.CSRF="new";throw Error("offline")',false]
+ ]){
+  const {run}=consoleUI();
+  await run(`dialog.close=()=>dialog.open=false;dialog.showModal=()=>dialog.open=true;
+   toast=()=>{};refresh=async()=>{};data.me.CSRF="original";
+   api=async()=>{${response}};
+   confirmDelivery("r","safe",false,false,"");
+   const form=$("#applyRestore");form.querySelector=()=>({});
+   form.onsubmit({target:form,preventDefault(){}})`);
+  assert.equal(Boolean(run('$("#deliveryWarnings").innerHTML')),uncertain,response);
+ }
+});
+
 test("primary preview drops responses after the selected files, scope, destination or policy change",async()=>{
  for(const change of [
   '$("#fileResults").onchange({target:{dataset:{pick:"0"},checked:false}})',
@@ -2532,7 +2591,7 @@ test("older restore records stay reachable through independent paging, refresh a
    if(path==="restores/rollback"){
     rollback=body;
     older.deliveries=[{...older.deliveries[0],canRollback:"false",state:"reverted"}];
-    return {report:{State:"reverted"}};
+    return {id:body.ID,report:{State:"reverted"}};
    }
    return path.includes("deliveryBefore=")?older:latest;
   };

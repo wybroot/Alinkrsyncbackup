@@ -264,19 +264,45 @@ function restoreEditor(id,initial=null){
   },"正在校验源版本并检查目标冲突…");
  };
 }
+// A lost reply can follow a completed write. Keep each ID until dismissed
+// or signed out, independently of the currently visible history page.
+const deliveryWarnings=new Map();
+function renderDeliveryWarnings(){
+ $("#deliveryWarnings").innerHTML=Array.from(deliveryWarnings,([key,w])=>
+  '<div class="alert"><strong>未能确认'+(w.op==="rollback"?"回退":"恢复")+'结果 · '+esc(w.target)+'</strong>'+
+  '<p>恢复 ID '+esc(w.id)+'。请核对恢复目标和“我的恢复记录”，勿重复提交。</p>'+
+  (w.message?'<p>'+esc(w.message)+'</p>':"")+
+  button("check-delivery","核对记录",key)+" "+button("dismiss-delivery","关闭提示",key)+"</div>"
+ ).join("");
+}
+async function checkDelivery(key){
+ const w=deliveryWarnings.get(key);
+ if(!w)return;
+ const session=data.me.CSRF;
+ const current=()=>deliveryWarnings.get(key)===w&&data?.me.CSRF===session&&!dialog.open;
+ let result;
+ try{result=await api("dashboard"+(w.before?"?deliveryBefore="+encodeURIComponent(w.before):""))}
+ catch{if(current())toast("暂时无法读取恢复记录，请稍后核对");return}
+ if(!current()||result.me.CSRF!==session)return;
+ const row=result.deliveries?.find(r=>r.id===w.id&&r.target===w.target&&r.operation===w.op);
+ if(!row)return toast("未找到匹配的操作，请在备份版本 → 我的恢复记录中按恢复 ID 核对");
+ showDeliveryDetails(row);
+}
+function deliveryIdentity(row){
+ return `<section class="review">${badge(row.state)} · ${when(row.created)}
+  <small>恢复 ID ${esc(row.id)}</small><small>源版本 ${esc(row.origin)}</small></section>`;
+}
+function showDeliveryDetails(row){
+ const body=row.result&&row.state!=="interrupted"?reportHTML(JSON.parse(row.result),row.operation):row.phase?"<p>"+esc(row.phase)+"</p>":"";
+ show("恢复详情 · "+row.target,deliveryIdentity(row)+body);
+}
 function deliveryDialog(id,rollback){
  const find=()=>data?.deliveries?.find(r=>r.id===id);
  const row=find();
  const changed="恢复记录已变化，请返回我的恢复记录重新核对";
  if(!row||rollback&&row.canRollback!=="true")throw Error(changed);
- const identity=`<section class="review">${badge(row.state)} · ${when(row.created)}
-  <small>恢复 ID ${esc(id)}</small><small>源版本 ${esc(row.origin)}</small></section>`;
+ if(!rollback)return showDeliveryDetails(row);
  const phase=row.phase?"<p>"+esc(row.phase)+"</p>":"";
- if(!rollback){
-  const body=row.result&&row.state!=="interrupted"?reportHTML(JSON.parse(row.result),row.operation):phase;
-  show("恢复详情 · "+row.target,identity+body);
-  return;
- }
  // A dashboard refresh can replace the row while confirmation stays open.
  const original={...row};
  function recheck(){
@@ -284,7 +310,7 @@ function deliveryDialog(id,rollback){
   if(!current||["origin","target","operation","policy","state","phase","result","canRollback"].some(k=>current[k]!==original[k]))
    throw Error(changed);
  }
- confirmDelivery(id,row.target,true,true,identity+phase+
+ confirmDelivery(id,row.target,true,true,deliveryIdentity(row)+phase+
   "<p>回退前会核对所有覆盖项，保留新增文件。请先暂停业务写入，执行中发生变化可能导致部分回退。</p>",recheck);
 }
 function confirmDelivery(id,name,confirmName,rollback,body,recheck){
@@ -295,17 +321,27 @@ function confirmDelivery(id,name,confirmName,rollback,body,recheck){
   e.preventDefault();
   const form=e.target,session=data.me.CSRF;
   const current=()=>data&&data.me.CSRF===session;
+  const op=rollback?"rollback":"apply",before=deliveryCursors.at(-1);
+  let submitted=false;
   form.querySelector("button").disabled=true;
   try{
    const payload={ID:id,Confirm:form.elements.Confirm?.value||""};
    if(confirmName&&payload.Confirm!==name)throw Error("请输入完整目标名称");
    recheck?.();
    dialog.close();toast("请在恢复记录中查看进度");
-   const result=await api("restores/"+(rollback?"rollback":"apply"),"POST",payload);
-   if(current())toast(name+" · "+labels[result.report.State]);
+   submitted=true;
+   const result=await api("restores/"+op,"POST",payload);
+   const state=result?.report?.State;
+   if(result?.id!==id||(rollback?state!=="reverted":!["succeeded","partial"].includes(state)))
+    throw Error("无法核对恢复响应");
+   if(current())toast(name+" · "+labels[state]);
   }catch(err){
    if(!current())return;
-   if(dialog.open&&form.isConnected)$("#dialogError").textContent=err.message;
+   if(submitted&&(!err.status||err.status===408||err.status>=500)){
+    deliveryWarnings.set(op+":"+id,{op,id,target:name,before,message:err.status===500?err.message:""});
+    renderDeliveryWarnings();
+    toast(name+" · 结果未确认，请在页面顶部核对记录，勿重复提交");
+   }else if(dialog.open&&form.isConnected)$("#dialogError").textContent=err.message;
    else toast(name+" · "+err.message);
   }finally{form.querySelector("button").disabled=false;if(current())await refresh()}
  };
