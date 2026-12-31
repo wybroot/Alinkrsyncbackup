@@ -10,8 +10,8 @@ import (
 )
 
 type checkPreview struct {
-	Copy, Origin, Name, Pool, Destination, Token string
-	Expires                                      int64
+	ID, Copy, Origin, Name, Pool, Destination, Token string
+	Expires                                          int64
 	backup.ArchiveCheckPlan
 	BatchSize, Batches  int
 	RetryOf             string `json:",omitempty"`
@@ -102,7 +102,7 @@ func (c *Console) prepareCheck(r *http.Request, s session, id, target string, pa
 			delete(c.checkPreviews, k)
 		}
 	}
-	preview := checkPreview{Copy: id, Name: p.Name, Pool: p.Pool, Origin: p.Origin, Destination: p.Destination, Token: token(), Expires: now() + 300, ArchiveCheckPlan: plan, binding: p.binding, RetryOf: retryOf, retryStamp: retryStamp,
+	preview := checkPreview{ID: token(), Copy: id, Name: p.Name, Pool: p.Pool, Origin: p.Origin, Destination: p.Destination, Token: token(), Expires: now() + 300, ArchiveCheckPlan: plan, binding: p.binding, RetryOf: retryOf, retryStamp: retryStamp,
 		BatchSize: backup.ArchiveCheckBatchSize, Batches: (len(plan.Items) + backup.ArchiveCheckBatchSize - 1) / backup.ArchiveCheckBatchSize}
 	c.checkPreviews[s.CSRF] = preview
 	return preview, nil
@@ -134,7 +134,7 @@ func (c *Console) enqueueCheck(s session, copyID, key string) (record, error) {
 	if err != nil {
 		return nil, err
 	}
-	id := token()
+	id := p.ID
 	if err = c.db.Exec(`INSERT INTO archive_checks(id,copy,actor,revision,destination,binding,created,state,phase,items,total,receipt)
  VALUES(?,?,?,?,?,?,unixepoch(),'queued','等待副本队列及维护窗口',?,?,?)`, id, copyID, s.Name, s.archiveRevision(), p.Destination, scopeBinding(p.binding, string(raw)), string(raw), strconv.Itoa(len(p.Items)), live.checkReceipt(id, string(raw))); err != nil {
 		return nil, err

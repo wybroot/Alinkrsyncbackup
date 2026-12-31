@@ -1645,6 +1645,51 @@ test("archive review submissions require the displayed restore and preserve expl
  assert.equal(run("poll"),null);
 });
 
+test("lost replica acknowledgements retire the preview and link only its reserved task",async()=>{
+ for(const [op,plan,detail] of [["archive-apply","plan","archive-report"],["archive-check-apply","check","archive-check-report"]]){
+  for(const reply of ['throw new TypeError("connection reset")','throw Object.assign(Error("unavailable"),{status:503})','return {id:"different"}']){
+   const run=archivePollUI();
+   await run(`globalThis.confirm=()=>true;archiveView.${plan}={ID:"expected",Copy:"1",Pool:"store",Items:[{}],Token:"hidden"};
+    api=async(path,method)=>{requests.push(method+" "+path);${reply}};
+    archiveCommand("${op}")`);
+   const html=run('$("#detail").innerHTML');
+   assert.match(html,/未能确认/);
+   assert.ok(html.includes('data-do="'+detail+'" data-id="expected"'));
+   assert.doesNotMatch(html,/different|hidden|data-do="archive-(check-)?apply"|已入队/);
+   await run(`archiveCommand("${op}")`);
+   assert.equal(run("requests.length"),1);
+   assert.equal(run("poll"),null);
+  }
+ }
+});
+
+test("an uncertain directory batch links each selected restore without resubmitting",async()=>{
+ const run=archivePollUI();
+ await run(`archiveView.directories={plan:{Review:"r",Token:"hidden",Items:[{id:"a"},{id:"b"}]}};
+  failure=new TypeError("connection reset");archiveCommand("archive-dir-apply")`);
+ const html=run('$("#detail").innerHTML');
+ assert.match(html,/未能确认/);
+ for(const id of ["a","b"])assert.ok(html.includes('data-do="archive-report" data-id="'+id+'"'));
+ assert.doesNotMatch(html,/hidden|archive-dir-apply/);
+ assert.equal(run("archiveView.directories.plan"),undefined);
+ assert.equal(run("requests.length"),1);
+});
+
+test("uncertain cancellations and whole-copy checks keep the original record reachable",async()=>{
+ for(const [op,detail] of [["archive-cancel","archive-report"],["archive-check-cancel","archive-check-report"],["archive-review-cancel","archive-review-show"],["archive-check-review","archive-check-report"]]){
+  const run=archivePollUI();
+  await run(`globalThis.confirm=()=>true;
+   archiveView.checked={Run:{id:"r",copy:"1",warningSince:"10",enabled:"1",state:"failed",copyState:"succeeded"}};
+   failure=Object.assign(Error("timeout"),{status:408});
+   archiveCommand("${op}","r")`);
+  const html=run('$("#detail").innerHTML');
+  assert.match(html,/未能确认/);
+  assert.ok(html.includes('data-do="'+detail+'" data-id="r"'));
+  assert.equal(run("requests.length"),1);
+  assert.equal(run("poll"),null);
+ }
+});
+
 test("archive history follows an active review on a completed restore without losing its filter",async()=>{
  const run=archivePollUI();
  await run('archiveView.historyFilter="retry";archiveCommand("archive-history","100")');

@@ -346,8 +346,19 @@ async function main() {
     assert.equal(await row(stopID).count(), 1);
     await action("archive-report", row(stopID)).click();
     await page.getByRole("button", { name: "查看重试任务" }).click();
+    // Lose the POST response after the server has committed the review.
+    await page.route("**/api/v1/archive-restores/"+child.id+"/reviews",async route=>{
+      const response=await route.fetch();
+      assert.equal(response.status(),200);
+      await route.abort("connectionreset");
+    },{times:1});
     await action("archive-review-start").click();
+    await page.locator("#detail").getByText(/未能确认复查是否入队/).waitFor();
+    assert.equal(await action("archive-review-start").count(),0);
+    await action("archive-report").click();
+    await action("archive-review-show").click();
     await page.getByText(/所选条目复查通过/).waitFor();
+    assert.equal((await request("archive-restores/"+child.id)).Reviews.length,1);
     await page.getByRole("button", { name: "返回恢复详情" }).click();
     fs.writeFileSync(path.join(retryDir, "报告"), "Only this file");
     fs.writeFileSync(path.join(retryDir, "额外"), "keep");

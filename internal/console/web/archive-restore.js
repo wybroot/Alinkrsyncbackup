@@ -5,6 +5,9 @@ function stopArchiveView(){
  if(archiveView)clearTimeout(archiveView.timer);
  archiveView=null;
 }
+function unconfirmedArchive(message,actions){
+ $("#detail").innerHTML='<section id="archiveRestore"><p class="alert">未能确认'+esc(message)+'。请先核对记录，避免重复提交。</p><div class="pager">'+actions+"</div></section>";
+}
 function archiveButtons(){
  const available=data.destinations?.some(d=>d.type==="隔离目录");
  return '<div class="pager">'+(available?button("archive-open","从异地副本恢复"):"")+button("archive-records","我的副本恢复记录")+button("archive-check-records","我的批量读回")+"</div>";
@@ -315,23 +318,24 @@ async function archiveCommand(op,id="",automatic=false){
  }else if(op==="archive-check-review"){
   const r=v.checked.Run;
   if(data.me.Role!=="admin"||!r.warningSince||r.enabled!=="1"||active(r)||!["succeeded","failed"].includes(r.copyState))return;
-  v.writing=true;
-  try{
-   await api("copies/"+encodeURIComponent(r.copy)+(r.copyState==="failed"?"/retry":"/verify"),"POST",{});
-  }finally{v.writing=false}
+  const result=await submit("copies/"+encodeURIComponent(r.copy)+(r.copyState==="failed"?"/retry":"/verify"),{});
   if(!valid())return;
+  if(!result?.ok)return unconfirmedArchive("整版复核是否入队",button("archive-check-report","核对读回明细",r.id));
   $("#detail").innerHTML="<p>整版复核已入队</p>"+button("archive-check-report","刷新明细",r.id);
   return archiveCommand("archive-check-report",r.id);
  }else if(op==="archive-check-apply"||op==="archive-check-cancel"){
   const apply=op==="archive-check-apply";
-  v.writing=true;
-  let result;
-  try{
-   if(apply)result=await api("archive-points/"+encodeURIComponent(v.check.Copy)+"/check-apply","POST",{Token:v.check.Token});
-   else await api("archive-checks/"+encodeURIComponent(id)+"/cancel","POST",{});
-  }finally{v.writing=false}
+  const plan=v.check;
+  const result=apply?
+   await submit("archive-points/"+encodeURIComponent(plan.Copy)+"/check-apply",{Token:plan.Token}):
+   await submit("archive-checks/"+encodeURIComponent(id)+"/cancel",{});
   if(!valid())return;
   if(apply){v.check=null;v.checkCursor=""}
+  if(apply?(!plan.ID||result?.id!==plan.ID):!result?.ok){
+   const run=apply?plan.ID:id;
+   return unconfirmedArchive(apply?"批量读回是否入队":"是否已取消读回",
+    (run?button("archive-check-report","核对读回任务 "+esc(run),run):"")+button("archive-check-history","查看读回记录"));
+  }
   $("#detail").innerHTML="<p>"+(apply?"批量读回已入队":"已请求取消")+"</p>"+button("archive-check-history","查看记录");
   return archiveCommand("archive-check-report",apply?result.id:id);
  }else if(["archive-dir-open","archive-dir-filter","archive-dir-next","archive-dir-prev","archive-dir-refresh"].includes(op)){
@@ -367,13 +371,13 @@ async function archiveCommand(op,id="",automatic=false){
  }else if(op==="archive-dir-apply"){
   const plan=v.directories.plan;
   if(!plan)throw Error("请先预览复查范围");
-  v.writing=true;
-  let started;
-  try{
-   started=await api("restore-reviews/"+encodeURIComponent(plan.Review)+"/directories/apply","POST",{Token:plan.Token});
-  }finally{v.writing=false}
+  const started=await submit("restore-reviews/"+encodeURIComponent(plan.Review)+"/directories/apply",{Token:plan.Token});
   if(!valid())return;
   delete v.directories.plan;
+  if(!Array.isArray(started)||started.length!==plan.Items.length||started.some((r,i)=>!r?.id||r.run!==plan.Items[i].id)){
+   return unconfirmedArchive("批量复查是否入队",button("archive-dir-filter","核对全部目录","all")+
+    plan.Items.map(r=>button("archive-report","核对 archive-"+esc(r.id),r.id)).join(""));
+  }
   v.directories.submitted=true;
   $("#detail").innerHTML="<p>已提交 "+started.length+" 个目录复查任务</p>"+button("archive-dir-filter","查看复查进度","active");
   return archiveCommand("archive-dir-filter","active");
@@ -400,14 +404,8 @@ async function archiveCommand(op,id="",automatic=false){
    await submit("restore-reviews/"+encodeURIComponent(id)+"/cancel",{});
   if(!valid())return;
   if(start)v.report=null;
-  if(start&&!result?.id){
-   $("#detail").innerHTML='<p class="alert">未能确认复查是否入队。请先核对该目录最近的复查记录，避免重复提交。</p>'+button("archive-report","核对恢复详情",id);
-   return;
-  }
-  if(!start&&!result){
-   $("#detail").innerHTML='<p class="alert">未能确认是否已取消复查。</p>'+button("archive-review-show","核对复查报告",id);
-   return;
-  }
+  if(start&&!result?.id)return unconfirmedArchive("复查是否入队",button("archive-report","核对恢复详情",id));
+  if(!start&&!result?.ok)return unconfirmedArchive("是否已取消复查",button("archive-review-show","核对复查报告",id));
   $("#detail").innerHTML="<p>"+(start?"目录复查已入队":"已请求取消复查")+"</p>"+button("archive-review-show","查看复查报告",start?result.id:id);
   return archiveCommand("archive-review-show",start?result.id:id);
  }else if(["archive-review-show","archive-review-pending","archive-review-filter","archive-review-search","archive-review-reset","archive-review-next","archive-review-prev"].includes(op)){
@@ -604,19 +602,24 @@ async function archiveCommand(op,id="",automatic=false){
   return;
  }else if(op==="archive-apply"||op==="archive-cancel"){
   const apply=op==="archive-apply";
-  v.writing=true;
-  let result;
-  try{
-   if(apply)result=await api("archive-points/"+encodeURIComponent(v.plan.Copy)+"/apply","POST",{Token:v.plan.Token});
-   else await api("archive-restores/"+encodeURIComponent(id)+"/cancel","POST",{});
-  }finally{v.writing=false}
+  const plan=v.plan;
+  const result=apply?
+   await submit("archive-points/"+encodeURIComponent(plan.Copy)+"/apply",{Token:plan.Token}):
+   await submit("archive-restores/"+encodeURIComponent(id)+"/cancel",{});
   if(!valid())return;
+  if(apply){
+   v.plan=null;
+   if(plan.Review&&v.reviewPage?.pending)v.reviewPage.pages=[""];
+  }
+  if(apply?(!plan.ID||result?.id!==plan.ID):!result?.ok){
+   const run=apply?plan.ID:id;
+   v.historyFilter="all";
+   return unconfirmedArchive(apply?"副本恢复是否入队":"是否已取消恢复",
+    (run?button("archive-report","核对 archive-"+esc(run),run):"")+button("archive-history","查看恢复记录"));
+  }
   $("#detail").innerHTML="<p>"+(apply?"副本恢复已入队":"已取消排队")+"</p>"+button("archive-history","查看记录");
   if(apply){
-   const retry=v.plan.RetryOf||v.plan.Review;
-   if(v.plan.Review&&v.reviewPage?.pending)v.reviewPage.pages=[""];
-   v.plan=null;
-   if(retry)return archiveCommand("archive-report",result.id);
+   if(plan.RetryOf||plan.Review)return archiveCommand("archive-report",result.id);
    v.historyFilter="all";
   }
   return archiveCommand("archive-history",apply?"":v.cursor);

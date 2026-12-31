@@ -70,7 +70,13 @@ func TestArchiveCheckBatch(t *testing.T) {
 	if plan.Directories != 1 || len(plan.Items) != 2 || plan.Bytes != 16384 || plan.Parts != 1 || plan.ReadBytes != 16395 {
 		t.Fatal(plan)
 	}
+	// A preview identifies a possible run but neither enqueues nor authorizes it.
+	a.call(t, "GET", "archive-checks/"+plan.ID, "", 403)
+	a.call(t, "POST", base+"apply", `{"Token":"`+plan.ID+`"}`, 403)
 	dirID := a.post(t, base+"apply", `{"Token":"`+plan.Token+`"}`)
+	if plan.ID == "" || dirID != plan.ID || dirID == plan.Token {
+		t.Fatal("check did not use its reserved ID")
+	}
 	if got := report(dirID).Run; got["plannedBytes"] != "16395" || got["readBytes"] != "0" {
 		t.Fatal(got)
 	}
@@ -260,6 +266,9 @@ func TestArchiveCheckLargeRetry(t *testing.T) {
 		t.Fatal(len(p.Items))
 	}
 	retried := apply(p)
+	if retried != p.ID || retried == id {
+		t.Fatal("retry did not use a fresh preview ID")
+	}
 	run()
 	got := report(retried)
 	if got.Run["retryOf"] != id || got.Run["passed"] != "204" || got.Run["readParts"] != "1" || report(id).Run["failed"] != "204" {
