@@ -390,10 +390,12 @@ func (c *Console) copyView(s session, out map[string]any, q url.Values) error {
 	}
 	out["replicas"] = plans
 	job, target := q.Get("copyJob"), q.Get("copyTarget")
-	query := `SELECT c.id,p.id,p.name,r.target,c.origin,c.data_time,c.digest,c.bytes,c.state,c.phase,c.attempts,c.checked,w.opened AS warning_since,r.enabled,` + replicaCheckBusy + `,` + copyUnavailable + ` AS unavailable
- FROM copies c JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
- LEFT JOIN readback_warnings w ON w.copy=c.id
- WHERE ` + jobScopeSQL
+	// Join the open incident directly so SQLite need not materialize the
+	// readback_warnings view for the entire history before paging.
+	const from = ` FROM copies c JOIN replicas r ON r.id=c.replica JOIN plans p ON p.id=r.job
+ LEFT JOIN incidents w ON w.job=r.job AND w.kind='readback-'||c.id AND w.closed IS NULL`
+	const details = `SELECT c.id,p.id,p.name,r.target,c.origin,c.data_time,c.digest,c.bytes,c.state,c.phase,c.attempts,c.checked,w.opened,r.enabled,` + replicaCheckBusy + `,` + copyUnavailable + ` AS unavailable` + from
+	query := " WHERE " + jobScopeSQL
 	args := []string{bindings, s.Scope}
 	if job != "" {
 		query += " AND p.id=?"
@@ -412,12 +414,15 @@ func (c *Console) copyView(s session, out map[string]any, q url.Values) error {
 		if before != "" {
 			return errCopyFilter
 		}
-		query += " ORDER BY c.state='running' DESC,warning_since IS NOT NULL DESC,c.state='failed' DESC,c.id DESC LIMIT 200"
+		// Rank only authorized IDs. Defer busy and drill eligibility checks
+		// until the live page is known, then preserve the same display order.
+		const order = " ORDER BY c.state='running' DESC,w.opened IS NOT NULL DESC,c.state='failed' DESC,c.id DESC"
+		query = " WHERE c.id IN (SELECT c.id" + from + query + order + " LIMIT 200)" + order
 	case "all":
 	case "failed":
 		query += " AND c.state='failed'"
 	case "warning":
-		query += " AND w.copy IS NOT NULL"
+		query += " AND w.opened IS NOT NULL"
 	case "pending":
 		query += " AND c.state IN ('waiting','queued','running')"
 	case "verified":
@@ -436,7 +441,7 @@ func (c *Console) copyView(s session, out map[string]any, q url.Values) error {
 		}
 		query += " ORDER BY c.id DESC LIMIT 101"
 	}
-	rows, err := c.records("id job name target origin dataTime digest bytes state phase attempts checked warningSince enabled busy unavailable", query, args...)
+	rows, err := c.records("id job name target origin dataTime digest bytes state phase attempts checked warningSince enabled busy unavailable", details+query, args...)
 	if err != nil {
 		return err
 	}

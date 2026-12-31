@@ -186,3 +186,37 @@ func TestHealthDrillsAndStorage(t *testing.T) {
 		t.Fatal(h)
 	}
 }
+
+func TestLiveCopyPriority(t *testing.T) {
+	f, a, job, _ := replicaSetup(t)
+	db := f.c.db
+	rep := a.post(t, "jobs/"+job+"/replicas", `{"Target":"vault"}`)
+	must(t, db.Exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<210)
+ INSERT INTO copies(replica,origin,data_time,digest,bytes,state,checked)
+ SELECT ?,printf('%032x',n),'2024-01-01T00:00:00Z',printf('%064x',n),11,
+ CASE n WHEN 1 THEN 'running' WHEN 3 THEN 'failed' ELSE 'succeeded' END,unixepoch() FROM seq`, rep))
+	// The two oldest live issues must survive the limit. A closed warning
+	// and a same-numbered incident from another job must not promote #4.
+	must(t, db.Exec(`INSERT INTO incidents(job,kind,opened,closed) VALUES
+ (?1,'readback-2',123,NULL),(?1,'readback-4',456,789),('other','readback-4',789,NULL)`, job))
+	read := func(who *client, filter string) []record {
+		t.Helper()
+		var out struct{ Copies []record }
+		must(t, json.Unmarshal([]byte(who.call(t, "GET", "dashboard?copyTarget=vault"+filter, "", 200)), &out))
+		return out.Copies
+	}
+	op := f.login(t, "reader", "operator", "job:"+job)
+	rows := read(op, "")
+	if len(rows) != 200 || rows[0]["id"] != "1" || rows[1]["id"] != "2" || rows[2]["id"] != "3" || rows[3]["id"] != "210" || rows[199]["id"] != "14" {
+		t.Fatal("unexpected live copy priority or limit")
+	}
+	if rows[1]["warningSince"] != "123" || !strings.Contains(rows[1]["unavailable"], "读回失败") {
+		t.Fatal(rows[1])
+	}
+	if rows = read(op, "&copyState=warning"); len(rows) != 1 || rows[0]["id"] != "2" {
+		t.Fatal(rows)
+	}
+	if len(read(f.login(t, "other", "operator", "db"), "")) != 0 {
+		t.Error("unauthorized copies visible")
+	}
+}

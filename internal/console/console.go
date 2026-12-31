@@ -165,12 +165,17 @@ func openDB(state string) (*catalog.DB, error) {
 			"CREATE TRIGGER IF NOT EXISTS capture_report_size AFTER INSERT ON snapshots BEGIN INSERT OR IGNORE INTO report_sizes(id,bytes) VALUES(NEW.id,NEW.bytes); END",
 			"INSERT OR IGNORE INTO report_sizes(id,bytes) SELECT id,bytes FROM snapshots",
 			"CREATE INDEX IF NOT EXISTS report_copies ON copies(origin,state,checked)",
+			// Keep the same UTC and nanosecond ordering as replicaOverview.
+			// Walk past unavailable points instead of testing every old copy.
+			"CREATE INDEX IF NOT EXISTS copy_checked_time ON copies(replica," + dataTimeKey("data_time") + " DESC,id DESC) WHERE checked>0",
 			"CREATE TABLE IF NOT EXISTS backup_retries(run TEXT PRIMARY KEY REFERENCES queue(id),origin TEXT NOT NULL,attempt INTEGER NOT NULL,due INTEGER NOT NULL)",
 			"CREATE UNIQUE INDEX IF NOT EXISTS one_active ON queue(job) WHERE state IN ('queued','running','canceling')",
 			"CREATE TABLE IF NOT EXISTS requests(actor TEXT,job TEXT,key TEXT,run TEXT REFERENCES queue(id),PRIMARY KEY(actor,job,key))",
 			"CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,run TEXT REFERENCES queue(id),at INTEGER,message TEXT)",
 			"CREATE INDEX IF NOT EXISTS event_run ON events(run,seq)",
 			"CREATE INDEX IF NOT EXISTS queue_ended ON queue(ended)",
+			// A reverse scan also orders ties by descending rowid.
+			"CREATE INDEX IF NOT EXISTS queue_live ON queue(ended IS NULL)",
 			"CREATE INDEX IF NOT EXISTS queue_job ON queue(job)",
 			`CREATE TABLE IF NOT EXISTS diagnostic_runs(id INTEGER PRIMARY KEY,mode TEXT NOT NULL,actor TEXT NOT NULL,started INTEGER NOT NULL,ended INTEGER NOT NULL)`,
 			`CREATE TABLE IF NOT EXISTS diagnostic_results(run INTEGER REFERENCES diagnostic_runs(id) ON DELETE CASCADE,category TEXT NOT NULL,subject TEXT NOT NULL,
