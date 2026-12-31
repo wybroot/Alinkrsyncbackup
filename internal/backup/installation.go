@@ -31,15 +31,17 @@ type move struct {
 type installation struct {
 	AgentPolicy
 	Delivery
-	root, work  int
-	previewRoot fileState
-	dir         string
-	result      *DeliveryReport
-	moves       []move
-	parents     map[string]*fileState
-	warnings    int
+	root, work   int
+	previewRoot  fileState
+	journalStamp reviewStamp
+	dir          string
+	result       *DeliveryReport
+	moves        []move
+	parents      map[string]*fileState
+	warnings     int
 }
 
+var journalChanged = errors.New("回退记录已变化或无法读回，已停止，请保留工作目录并核对已写项")
 var changed = errors.New("目标有变动，已停止，请核对已写项并重新预览")
 
 // Every parent is resolved beneath the pinned target. Never descend through a
@@ -66,6 +68,12 @@ func checkAlternateName(root int, name string) error {
 }
 
 func stateAt(ctx context.Context, root int, name string) (fileState, error) {
+	return observeState(ctx, root, name, nil)
+}
+
+// Observe the exact object opened for hashing. The stamp is local to this
+// operation: ctime changes on rename and is not part of the durable journal.
+func observeState(ctx context.Context, root int, name string, stamp *reviewStamp) (fileState, error) {
 	var s fileState
 	fd, err := beneath(root, name, unix.O_RDONLY|unix.O_NONBLOCK)
 	if errors.Is(err, unix.ENOENT) {
@@ -79,6 +87,9 @@ func stateAt(ctx context.Context, root int, name string) (fileState, error) {
 	var st unix.Stat_t
 	if err = unix.Fstat(fd, &st); err != nil {
 		return s, err
+	}
+	if stamp != nil {
+		*stamp = stampRestored(&st)
 	}
 	s = fileState{Device: uint64(st.Dev), Inode: st.Ino, Mode: st.Mode, UID: st.Uid, GID: st.Gid, Time: st.Mtim.Nano()}
 	switch st.Mode & unix.S_IFMT {
@@ -277,6 +288,55 @@ func (i *installation) current(stage int) bool {
 	return i.parentsCurrent() && archiveRootCurrent(stage, i.dir)
 }
 
+// Revalidate the journal name before each live change, including undo.
+// A readable descriptor can outlive the record needed by the next process.
+func (i *installation) checkLive(stage int) error {
+	if !i.current(stage) {
+		return changed
+	}
+	if i.journalStamp.mode != 0 && !i.journalStamp.current(stage, "journal.json") {
+		return journalChanged
+	}
+	return nil
+}
+
+func (i *installation) preflightLive(ctx context.Context, fd int, raw []byte, slots []reviewStamp) error {
+	// The transfer may have taken hours. Check every precondition again
+	// before exposing even the first file. Individual swaps recheck too.
+	for _, m := range i.moves {
+		st, e := stateAt(ctx, i.root, string(m.Entry.Path))
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if e != nil || st != m.Old {
+			return changed
+		}
+		if m.Action == "rename" && checkAlternateName(i.root, m.Name) != nil {
+			return changed
+		}
+	}
+	// The journal must be recoverable before the first live change,
+	// even when a create precedes the first replacement in the plan.
+	if i.Policy == "replace" {
+		onDisk, err := observeState(ctx, fd, "journal.json", &i.journalStamp)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil || onDisk.Hash != digest(raw) {
+			return journalChanged
+		}
+	}
+	for n, stamp := range slots {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if stamp.mode != 0 && !stamp.current(fd, fmt.Sprint(n)) {
+			return changed
+		}
+	}
+	return i.checkLive(fd)
+}
+
 func (i *installation) apply(ctx context.Context, in io.Reader) error {
 	if !i.parentsCurrent() {
 		return changed
@@ -293,6 +353,10 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 	}
 	defer unix.Close(fd)
 	stage := dirFDPath(fd)
+	var slots []reviewStamp
+	if !i.Isolated {
+		slots = make([]reviewStamp, len(i.moves))
+	}
 	for n := range i.moves {
 		if err = ctx.Err(); err != nil {
 			return err
@@ -315,7 +379,11 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 		if err = metadata(path, m.Entry, i.Delivery.Owners); err != nil {
 			i.warn(m.Name, err)
 		}
-		m.New, err = stateAt(ctx, fd, slot)
+		var stamp *reviewStamp
+		if !i.Isolated {
+			stamp = &slots[n]
+		}
+		m.New, err = observeState(ctx, fd, slot, stamp)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -345,21 +413,9 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 	if !i.current(fd) {
 		return changed
 	}
-	// The transfer may have taken hours. Check every precondition again
-	// before exposing even the first file. Individual swaps recheck too.
-	for _, m := range i.moves {
-		if i.Isolated {
-			break
-		}
-		st, e := stateAt(ctx, i.root, string(m.Entry.Path))
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if e != nil || st != m.Old {
-			return changed
-		}
-		if m.Action == "rename" && checkAlternateName(i.root, m.Name) != nil {
-			return changed
+	if !i.Isolated {
+		if err := i.preflightLive(ctx, fd, raw, slots); err != nil {
+			return err
 		}
 	}
 	dest := i.root
@@ -405,8 +461,10 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 			}
 			continue
 		}
-		if !i.Isolated && !i.current(fd) {
-			return changed
+		if !i.Isolated {
+			if err := i.checkLive(fd); err != nil {
+				return err
+			}
 		}
 		if err = dirMeta(dest, m, i.Delivery.Owners); err != nil {
 			if errors.Is(err, changed) {
@@ -436,8 +494,8 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 		if err != nil {
 			return fmt.Errorf("隔离目录已发布，但目录同步失败，请核对恢复结果: %w", err)
 		}
-	} else if !i.current(fd) {
-		return changed
+	} else if err := i.checkLive(fd); err != nil {
+		return err
 	}
 	i.result.State = "succeeded"
 	if i.result.Skipped > 0 {
@@ -568,8 +626,10 @@ func (i *installation) installOne(ctx context.Context, root, stage, n int, m *mo
 		}
 	}
 	if m.Entry.Mode&unix.S_IFMT == unix.S_IFDIR {
-		if !i.Isolated && !i.current(stage) {
-			return false, changed
+		if !i.Isolated {
+			if err := i.checkLive(stage); err != nil {
+				return false, err
+			}
 		}
 		return makeDirectory(parent, m)
 	}
@@ -611,8 +671,10 @@ func (i *installation) installOne(ctx context.Context, root, stage, n int, m *mo
 	if err = ctx.Err(); err != nil {
 		return false, err
 	}
-	if !i.Isolated && !i.current(stage) {
-		return false, changed
+	if !i.Isolated {
+		if err := i.checkLive(stage); err != nil {
+			return false, err
+		}
 	}
 	if err = unix.Renameat2(stage, slot, parent, base, flags); err != nil {
 		return false, err
@@ -709,9 +771,11 @@ func (i *installation) rollback(ctx context.Context) error {
 	}
 	file := os.NewFile(uintptr(fd), "journal.json")
 	defer file.Close()
-	if info, e := file.Stat(); e != nil || !info.Mode().IsRegular() {
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
 		return missing
 	}
+	i.journalStamp = stampRestored(&st)
 	var j journal
 	dec := json.NewDecoder(readbackReader{ctx, file})
 	if dec.Decode(&j) != nil || dec.Decode(new(any)) != io.EOF || !i.matches(ctx, j) {
@@ -719,6 +783,9 @@ func (i *installation) rollback(ctx context.Context) error {
 			return ctx.Err()
 		}
 		return errors.New("回退记录与原计划不符")
+	}
+	if err := i.checkLive(stage); err != nil {
+		return err
 	}
 	i.parents = installParents(j.Moves)
 	i.result.Rollback = i.dir
@@ -753,8 +820,8 @@ func (i *installation) rollback(ctx context.Context) error {
 			}
 		}
 	}
-	if !i.current(stage) {
-		return changed
+	if err := i.checkLive(stage); err != nil {
+		return err
 	}
 	i.result.State = "succeeded"
 	return nil
