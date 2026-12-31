@@ -1050,6 +1050,23 @@ test("replica budgets, free space freshness and non-destructive forecast",()=>{
  assert.match(preview,/&lt;x&gt;/);
 });
 
+test("malformed replica sizes stay unknown in copy and retention details",()=>{
+ const {run}=consoleUI();
+ for(const value of ["-1","1.5","unknown","",null]){
+  const detail=run(`copyDetailHTML({copy:{bytes:${JSON.stringify(value)},state:"succeeded",unavailable:"副本版本、摘要或字节数异常"},attempts:[]})`);
+  assert.match(detail,/逻辑大小 未知/);
+  assert.match(detail,/暂不可用于演练/);
+ }
+ run('const invalidView={Driver:"local",Used:11,Policy:{WarnMiB:0},Pending:0,Candidates:0,CandidateBytes:0,Versions:[{Bytes:-1,Reason:"字节数异常"}]}');
+ for(const render of ["replicaForecast(invalidView)","cleanupTable(invalidView,true)"]){
+  const html=run(render);
+  assert.match(html,/未知/);
+  assert.doesNotMatch(html,/NaN|申请清理/);
+ }
+ assert.equal(run('size("0")'),"0 B");
+ assert.equal(run('size(4096)'),"4.0 KiB");
+});
+
 test("replica lock dates distinguish complete protection from the cleanup bound",()=>{
  const {run}=consoleUI();
  const early=run("when(1800000000)"),late=run("when(1800086400)");

@@ -27,9 +27,10 @@ const activeCopy=c=>active(c)&&!(c.state==="queued"&&c.enabled==="0");
 const badge=s=>s?`<span class="tag ${esc(s)}">${esc(labels[s])}</span>`:"未运行";
 const when=x=>x&&x!=="0"?new Date(/^\d+$/.test(x)?Number(x)*1000:x).toLocaleString("zh-CN",{hour12:false}):"—";
 const size=x=>{
- if(x==null)return "未知";
- const n=Math.max(0,Math.min(4,Math.floor(Math.log2(Number(x)||1)/10)));
- return (Number(x)/1024**n).toFixed(n?1:0)+" "+["B","KiB","MiB","GiB","TiB"][n];
+ if(typeof x==="string"&&/^\d+$/.test(x))x=Number(x);
+ if(!Number.isInteger(x)||x<0)return "未知";
+ const n=Math.max(0,Math.min(4,Math.floor(Math.log2(x||1)/10)));
+ return (x/1024**n).toFixed(n?1:0)+" "+["B","KiB","MiB","GiB","TiB"][n];
 };
 function primaryTable(d){
  const checks=new Map((d.primaryChecks||[]).map(p=>[p.name,p]));
