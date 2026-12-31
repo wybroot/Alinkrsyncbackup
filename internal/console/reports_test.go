@@ -69,6 +69,27 @@ func TestBackupReport(t *testing.T) {
 	f.login(t, "restore", "restorer", "web").call(t, "GET", path, "", 403)
 }
 
+func TestReportUnknownSizes(t *testing.T) {
+	f := setup(t)
+	job := f.login(t, "boss", "admin", "").job(t)
+	at := time.Date(2026, 3, 1, 12, 0, 0, 0, reportZone)
+	db := f.c.db
+	for _, size := range []string{"11", "0", "", "-4", "unknown", "1.5"} {
+		id := token()
+		must(t, db.Exec("INSERT INTO queue(id,job,actor,created,ended,state) VALUES(?,?,'test',?,?,'succeeded')", id, job, stamp(at.Unix()), stamp(at.Unix())))
+		if size != "" {
+			must(t, db.Exec("INSERT INTO report_sizes(id,bytes) VALUES(?,?)", id, size))
+		}
+	}
+	report, err := f.c.reportSource().build(db, session{Role: "operator", Scope: "web"}, nil, at)
+	must(t, err)
+	for _, stats := range []reportStats{report.Total, report.Jobs[0].reportStats, report.Daily[6].reportStats} {
+		if stats.Success != 6 || stats.UnknownSize != 4 || stats.Bytes != 11 {
+			t.Errorf("invalid size changed reported usage: %+v", stats)
+		}
+	}
+}
+
 func TestForecastSampleQuality(t *testing.T) {
 	const end = 100 * 86400
 	var rows [][]string
