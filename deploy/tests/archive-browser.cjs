@@ -652,6 +652,22 @@ async function main() {
     assert.ok((await page.locator("#restoreForm .review").textContent()).includes(versions[0]));
     assert.equal(await page.locator("#fileResults [data-pick]:checked").count(),0);
     assert.match(await page.locator("#chosenPaths").textContent(),/已选 0/);
+    // A truncated response can still have a matching HTTP Content-Length.
+    const primaryDownload=page.locator("#fileResults [data-download]");
+    const expectedFile=Buffer.alloc(256 * 1024,42);
+    await page.route("**/api/v1/restores/download",async route=>{
+      const response=await route.fetch();
+      const original=await response.body();
+      assert.deepEqual(original,expectedFile);
+      const body=original.subarray(0,original.length-1);
+      await route.fulfill({status:200,headers:{"content-type":"application/octet-stream","content-length":String(body.length)},body});
+    },{times:1});
+    await primaryDownload.click();
+    await page.locator("#dialogError").filter({hasText:"下载不完整"}).waitFor();
+    const downloadedFile=page.waitForEvent("download");
+    await primaryDownload.click();
+    assert.deepEqual(fs.readFileSync(await (await downloadedFile).path()),expectedFile);
+    assert.equal(await page.locator("#dialogError").textContent(),"");
     await page.locator("#fileResults [data-pick]").check();
     await page.locator("#restoreForm button.primary").click();
     await page.locator("#applyRestore").waitFor();
@@ -676,7 +692,7 @@ async function main() {
     assert.ok((await page.locator("#detail").innerText()).includes(deliveryID));
     const isolated=path.join(dest,deliveryID);
     assert.deepEqual(fs.readdirSync(isolated),[previousName]);
-    assert.deepEqual(fs.readFileSync(path.join(isolated,previousName)),Buffer.alloc(256 * 1024,42));
+    assert.deepEqual(fs.readFileSync(path.join(isolated,previousName)),expectedFile);
     await page.keyboard.press("Escape");
     await warning.getByRole("button",{name:"关闭提示"}).click();
     assert.equal(applyCount,1);

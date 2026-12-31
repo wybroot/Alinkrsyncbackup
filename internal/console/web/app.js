@@ -274,6 +274,7 @@ function apiTimeout(path){
     /^archive-checks\/[^/]+\/retry-preview$/.test(path))return 330000;
  return 30000;
 }
+const incompleteDownload="下载不完整，请检查网络连接，若反复失败请联系管理员校验版本";
 async function api(path,method="GET",body){
  const started=generation;
  const headers={"Content-Type":"application/json","X-CSRF-Token":data?.me.CSRF||""};
@@ -287,12 +288,16 @@ async function api(path,method="GET",body){
   throw Object.assign(Error((await res.text()).trim()||"请求失败"),{status:res.status});
  }
  if(path!=="restores/download")return res.json();
- const incomplete="下载不完整，请检查网络连接，若反复失败请联系管理员校验版本";
+ const type=(res.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase();
+ if(res.status!==200||type!=="application/octet-stream"){
+  res.body?.cancel().catch(()=>{});
+  throw Error(incompleteDownload);
+ }
  let file;
- try{file=await res.blob()}catch{throw Error(incomplete)}
+ try{file=await res.blob()}catch{throw Error(incompleteDownload)}
  // Fetch decodes compressed responses, but Content-Length counts wire bytes.
  const length=res.headers.get("Content-Length");
- if(length!==null&&!res.headers.get("Content-Encoding")&&file.size!==Number(length))throw Error(incomplete);
+ if(length!==null&&!res.headers.get("Content-Encoding")&&file.size!==Number(length))throw Error(incompleteDownload);
  return file;
 }
 function runMetrics(r){

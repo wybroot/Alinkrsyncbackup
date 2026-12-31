@@ -31,7 +31,7 @@ test("replica reads allow five minutes without extending ordinary requests",asyn
 test("primary download rejects interrupted bodies and incomplete uncompressed files",async()=>{
  const {run}=consoleUI();
  run(`let length="5",encoding=null,blob=async()=>new Blob(["abc"]);
-  fetch=async()=>({ok:true,blob,headers:{get:key=>key==="Content-Length"?length:encoding}})`);
+  fetch=async()=>({ok:true,status:200,blob,headers:{get:key=>key==="Content-Type"?"application/octet-stream":key==="Content-Length"?length:encoding}})`);
  const download=()=>run('api("restores/download","POST",{})');
  await assert.rejects(download(),/下载不完整/);
  run('length="3"');
@@ -41,6 +41,20 @@ test("primary download rejects interrupted bodies and incomplete uncompressed fi
  run('encoding=null;length="0";blob=async()=>new Blob([])');
  assert.equal((await download()).size,0);
  run('blob=async()=>{throw Error("stream interrupted")}');
+ await assert.rejects(download(),/下载不完整/);
+});
+test("primary download requires a complete binary response even if the byte count matches",async()=>{
+ const {run}=consoleUI();
+ run(`let status=200,type="Application/Octet-Stream; charset=binary";
+  fetch=async()=>({ok:true,status,blob:async()=>new Blob(["abc"]),
+   headers:{get:key=>key==="Content-Type"?type:key==="Content-Length"?"3":null}})`);
+ const download=()=>run('api("restores/download","POST",{})');
+ assert.equal(await (await download()).text(),"abc");
+ run('status=206');
+ await assert.rejects(download(),/下载不完整/);
+ run('status=200;type="text/html; charset=utf-8"');
+ await assert.rejects(download(),/下载不完整/);
+ run('type=null');
  await assert.rejects(download(),/下载不完整/);
 });
 test("audit filters, escaped content and spreadsheet formula protection",()=>{
@@ -482,6 +496,8 @@ test("primary downloads do not save a delayed response in a new session",async()
  for(const change of ["","data=null",'data.me.CSRF="new"']){
   const run=await openDeletedPath();
   run(`let saved="";
+   file.Bytes=3;
+   api=async(path,method,body)=>{calls.push({path,body});return new Blob(["abc"])};
    data.me.CSRF="old";
    document.createElement=()=>({click(){saved=this.download}});
    globalThis.URL={createObjectURL:()=>"blob:local"};
@@ -491,6 +507,22 @@ test("primary downloads do not save a delayed response in a new session",async()
   await new Promise(setImmediate);
   assert.equal(run("calls.at(-1).path"),"restores/download");
   assert.equal(run("saved"),change?"":"old");
+ }
+});
+test("primary downloads compare decoded bytes with the selected manifest entry before saving",async()=>{
+ const run=await openDeletedPath();
+ run(`let bytes=3,saved=0;
+  api=async()=>new Blob([new Uint8Array(bytes)]);
+  document.createElement=()=>({click(){saved++}});
+  globalThis.URL={createObjectURL:()=>"blob:local"};
+  globalThis.setTimeout=()=>{};
+  const download=()=>form.onclick({target:{closest:()=>({dataset:{download:"0"}})}})`);
+ for(const [expected,actual] of [[3,2],[3,4],[3,0],[0,1],[0,0],[3,3]]){
+  run(`file.Bytes=${expected};bytes=${actual};saved=0;download()`);
+  await new Promise(setImmediate);
+  assert.equal(run("saved"),Number(expected===actual));
+  if(expected!==actual)assert.match(run('$("#dialogError").textContent'),/下载不完整/);
+  else assert.equal(run('$("#dialogError").textContent'),"");
  }
 });
 test("late apply and rollback failures leave the new dialog intact",async()=>{

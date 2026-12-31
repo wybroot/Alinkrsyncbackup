@@ -215,9 +215,12 @@ function restoreEditor(id,initial=null){
    restoreEditor(v.id,{version:{job:version.job,name:version.name,id:v.id,dataTime:v.time,bytes:v.bytes},next,result,previousTarget});
   },"正在核对基准版本与路径…");
   if(d.download!==undefined)run(async()=>{
-   const Path=items[Number(d.download)].Path,session=data.me.CSRF;
+   const {Path,Bytes}=items[Number(d.download)],session=data.me.CSRF;
    const b=await api("restores/download","POST",{Version:id,Path});
    if(!data||data.me.CSRF!==session)return;
+   // A proxy may omit or recompute Content-Length. The signed manifest
+   // provides the expected size after the browser decodes the body.
+   if(b.size!==Bytes)throw Error(incompleteDownload);
    const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=Path.split("/").pop();a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
   },"正在校验并下载文件…");
  };

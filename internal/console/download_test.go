@@ -112,7 +112,7 @@ func TestDownloadRevocation(t *testing.T) {
 		t.Error("missing download cancellation in history", last)
 	}
 	complete := perform("download", "", "secret")
-	if complete.Code != 200 || !bytes.Equal(complete.Body.Bytes(), content) {
+	if complete.Code != 200 || complete.Header().Get("Content-Type") != "application/octet-stream" || !bytes.Equal(complete.Body.Bytes(), content) {
 		t.Fatal(complete.Code, complete.Body.Len())
 	}
 	a := f.login(t, "reader", "restorer", "web")
@@ -122,7 +122,7 @@ func TestDownloadRevocation(t *testing.T) {
 		delete(f.c.sessions, a.cookie.Value)
 	})
 	empty := perform("download", "", "empty")
-	if empty.Code != 200 || empty.Body.Len() != 0 || empty.Header().Get("Content-Length") != "0" {
+	if empty.Code != 200 || empty.Header().Get("Content-Type") != "application/octet-stream" || empty.Body.Len() != 0 || empty.Header().Get("Content-Length") != "0" {
 		t.Fatal(empty.Code, empty.Body.Len())
 	}
 }
