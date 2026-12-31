@@ -43,7 +43,9 @@ async function main() {
     fs.writeFileSync(path.join(src, "报告"), "only this file");
     const similarNames=["样本 甲","样本\t甲","样本\\t甲"];
     for(const name of similarNames)fs.writeFileSync(path.join(src,name),name);
-    fs.writeFileSync(path.join(src, "不选"), Buffer.alloc(256 * 1024, 42));
+    const previousName="不\r\n选";
+    fs.writeFileSync(path.join(src,previousName),Buffer.alloc(256 * 1024,42));
+    fs.writeFileSync(path.join(src,"不选"),"different file");
     const series = Array.from({length:105}, (_,i) => "合同_" + String(i).padStart(3,"0"));
     const seriesDir = path.join(src, "合同目录");
     fs.mkdirSync(seriesDir);
@@ -595,7 +597,7 @@ async function main() {
     await page.locator("#auditProgress").filter({hasText:"已取消归档"}).waitFor();
     await page.unroute(stalled);
     fs.renameSync(file("offline"),file("vault"));
-    fs.renameSync(path.join(src,"不选"),path.join(src,"移动后"));
+    fs.renameSync(path.join(src,previousName),path.join(src,"移动后"));
     fs.chmodSync(path.join(src,"报告"),0o400);
     for(const name of series) fs.writeFileSync(path.join(seriesDir,name),name+"!");
     await request(base+"/runs",{});
@@ -614,7 +616,7 @@ async function main() {
     await page.locator("#filePager").getByText(/第 2 页 · 5 项/).waitFor();
     await page.locator("#fileResults [data-pick]").first().check();
     await change.selectOption("deleted");
-    await page.locator("#fileResults").getByText("不选",{exact:true}).waitFor();
+    await page.locator("#fileResults").getByText(JSON.stringify(previousName),{exact:true}).waitFor();
     await page.locator("#fileResults").getByText(/可能改名或移动 · 当前路径 移动后/).waitFor();
     assert.equal(await page.locator("#fileResults [data-pick],#fileResults [data-download]").count(),0);
     assert.match(await page.locator("#chosenPaths").textContent(),/合同_100/);
@@ -639,6 +641,14 @@ async function main() {
     page.on("dialog",acceptDialog);
     await previous.click();
     await page.locator("#fileLocation").getByText(/基准版本中的原路径/).waitFor();
+    assert.equal(await page.locator("#fileSearch").inputValue(),JSON.stringify(previousName));
+    const [searched]=await Promise.all([
+      page.waitForResponse(r=>r.url().endsWith("/restores/explore")),
+      page.locator("#findEntry").click()
+    ]);
+    assert.equal(searched.request().postDataJSON().Path,previousName);
+    await page.locator("#fileLocation").getByText(/搜索结果/).waitFor();
+    await page.locator("#fileResults").getByText(JSON.stringify(previousName),{exact:true}).waitFor();
     assert.ok((await page.locator("#restoreForm .review").textContent()).includes(versions[0]));
     assert.equal(await page.locator("#fileResults [data-pick]:checked").count(),0);
     assert.match(await page.locator("#chosenPaths").textContent(),/已选 0/);
@@ -646,7 +656,7 @@ async function main() {
     await page.locator("#restoreForm button.primary").click();
     await page.locator("#applyRestore").waitFor();
     assert.ok((await page.locator("#applyRestore").textContent()).includes(versions[0]));
-    assert.equal(await page.locator("#applyRestore li").textContent(),"不选");
+    assert.equal(await page.locator("#applyRestore li").textContent(),JSON.stringify(previousName));
     await page.keyboard.press("Escape");
     // Fail a run without changing the two published versions.
     fs.renameSync(src,file("source-held"));

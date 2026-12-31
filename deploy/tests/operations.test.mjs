@@ -387,7 +387,7 @@ test("restore selection requires explicit scope and preserves paths across pages
  assert.throws(()=>run("restoreSelection(new Set(Array.from({length:101},(_,i)=>String(i))),false)"),/100/);
  assert.match(run('selectionSummary(["<img>"])'),/&lt;img&gt;/);
 });
-async function openDeletedPath({removeDestination,changed}={}){
+async function openDeletedPath({removeDestination,changed,path="docs/old"}={}){
  const {run}=consoleUI();
  run(`data.versions=[{job:"first",id:"now",name:"job"}];
  data.destinations=[{id:"alpha"},{id:"beta",replace:"true"}];
@@ -398,7 +398,12 @@ async function openDeletedPath({removeDestination,changed}={}){
  $("#fileBase").add=()=>{};
  globalThis.Option=class{constructor(text,value){this.text=text;this.value=value}};
  target.add=option=>target.placeholder=option;
- const file={Path:"docs/old",Kind:"file"},calls=[];
+ const file={Path:${JSON.stringify(path)},Kind:"file"},calls=[];
+ // A single-line search input strips CR and LF when assigned a value.
+ let searchText="";
+ Object.defineProperty($("#fileSearch"),"value",{
+  get(){return searchText},set(value){searchText=value.replace(/[\\r\\n]/g,"")}
+ });
  api=async(path,method,body)=>{
   calls.push({path,body});
   if(path==="restores/preview")return {id:"p",report:{}};
@@ -416,6 +421,27 @@ async function openDeletedPath({removeDestination,changed}={}){
  run('$("#fileResults").onchange({target:{dataset:{pick:"0"},checked:true}})');
  return run;
 }
+test("a deleted path keeps its original line breaks through searches and comparison changes",async()=>{
+ for(const path of ["docs/a\nb","docs/a\rb","docs/a\r\nb"]){
+  const run=await openDeletedPath({path});
+  for(const action of ['$("#findEntry").onclick()','$("#fileBase").value="next";$("#fileBase").onchange()',
+    '$("#fileChange").value="added";$("#fileChange").onchange()']){
+   assert.equal(run('$("#fileSearch").value'),JSON.stringify(path));
+   await run(action);
+   assert.equal(run("calls.at(-1).body.Path"),path);
+  }
+  await run('$("#fileSearch").oninput();$("#findEntry").onclick()');
+  assert.equal(run("calls.at(-1).body.Path"),JSON.stringify(path));
+  await run('$("#fileHome").onclick()');
+  assert.equal(run('$("#fileSearch").value'),"");
+ }
+});
+test("editing a displayed base path searches literal text without decoding escapes",async()=>{
+ const run=await openDeletedPath({path:"a\nb"});
+ await run('$("#fileSearch").value="a\\\\nb";$("#fileSearch").oninput();$("#findEntry").onclick()');
+ assert.equal(run("calls.at(-1).body.Path"),"a\\nb");
+ assert.equal(run('$("#fileSearch").value'),"a\\nb");
+});
 test("primary restore explains hidden names without blocking visible choices",async()=>{
  const run=await openDeletedPath();
  await run('api=async()=>({Items:[file],Hidden:1});$("#fileHome").onclick()');

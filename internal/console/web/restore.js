@@ -145,13 +145,23 @@ function restoreEditor(id,initial=null){
    '<p class="hint">已选 '+chosen.size+' / 100 个路径 · 目录包含所有下级内容，跨页保留选择。</p>'+
    (chosen.size?'<div class="selected-paths">'+[...chosen].map((p,i)=>'<div><button type="button" data-remove="'+i+'">移除</button> '+pathHTML(p)+'</div>').join("")+'</div>':"");
  }
+ // Single-line inputs discard CR/LF. Keep the original path only while
+ // the generated label is untouched. Never decode user-entered text.
+ let originalSearch=null;
+ function syncSearch(){
+  const raw=query.Path;
+  const label=query.Exact||/[\r\n]/.test(raw)?pathLabel(raw):raw;
+  originalSearch=label===raw?null:raw;
+  search.value=label;
+ }
+ search.oninput=()=>{originalSearch=null};
  function load(next,prefetched){
   return run(async()=>{
    const result=prefetched||await api("restores/explore","POST",{Version:id,...next});
    if(!form.isConnected||!dialog.open)return;
    query=next;items=result.Items;
    if(result.Versions)fillBases(result);
-   base.value=query.Compare;search.value=query.Path;
+   base.value=query.Compare;
    $("#changeGroup").hidden=!query.Compare;
    filter.innerHTML=query.Compare?changeOptions(result.Counts):"";
    filter.value=query.Filter||"";
@@ -167,10 +177,13 @@ function restoreEditor(id,initial=null){
     "<span>第 "+(query.Offset/100+1)+" 页 · "+items.length+" 项</span>"+
     (result.Next?'<button type="button" data-offset="'+result.Next+'">下一页</button>':"");
    displayChosen();
-  },"正在核对签名清单…").finally(()=>{base.value=query.Compare;filter.value=query.Filter||"";search.value=query.Path});
+  },"正在核对签名清单…").finally(()=>{base.value=query.Compare;filter.value=query.Filter||"";syncSearch()});
  }
  const browse=Dir=>load({Dir,Path:"",Compare:"",Offset:0});
- const find=()=>load({Dir:"",Path:search.value,Compare:base.value,Filter:base.value&&base.value===query.Compare?filter.value:"",Offset:0});
+ const find=()=>{
+  const Path=originalSearch!==null&&search.value===pathLabel(originalSearch)?originalSearch:search.value;
+  return load({Dir:"",Path,Compare:base.value,Filter:base.value&&base.value===query.Compare?filter.value:"",Offset:0});
+ };
  base.onchange=filter.onchange=find;$("#findEntry").onclick=find;$("#fileHome").onclick=()=>browse("");
  search.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();find()}};
  results.onchange=e=>{
