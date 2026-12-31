@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"os"
@@ -72,6 +73,35 @@ func (c *Console) recoverDeliveries() error {
 		WHEN state='downloading' THEN '服务中断，请核对下载文件'
 		ELSE '服务中断，未确认结果，请核对恢复目标' END
 		WHERE state IN ('running','previewing','downloading','reverting','preview')`)
+}
+
+// The receiver may have completed an exchange before the final transaction
+// failed. Never resend the operation. If the catalog is writable again, release
+// only this request and record the uncertain outcome in the same transaction.
+func (c *Console) interruptDelivery(q backup.Delivery, actor string) (string, error) {
+	active, notice := "running", "恢复结果未能保存，请核对恢复目标和回退记录，勿重复提交"
+	switch q.Operation {
+	case "rollback":
+		active, notice = "reverting", "回退结果未能保存，请核对恢复目标和回退记录"
+	case "preview":
+		active, notice = "previewing", "预览结果未能保存，请重新预览"
+	case "download":
+		active, notice = "downloading", "下载结果未能保存，请核对下载文件"
+	}
+	err := c.db.Transaction(func() error {
+		if err := c.db.Exec(`UPDATE deliveries SET state='interrupted',phase=?,result=''
+			WHERE id=? AND origin=? AND actor=? AND state=?`, notice, q.ID, q.Version, actor, active); err != nil {
+			return err
+		}
+		// A failed COMMIT can have an uncertain outcome. Leave any
+		// already committed result and its audit event intact.
+		count, err := c.db.Query("SELECT changes()")
+		if err != nil || count[0][0] == "0" {
+			return err
+		}
+		return auditResult(c.db, actor, "恢复 "+q.Operation+" interrupted", q.ID+" "+q.Version, "interrupted")
+	})
+	return notice, err
 }
 
 func (c *Console) ConfigureDestinations(path string) error {
@@ -622,12 +652,24 @@ func (c *Console) delivery(w http.ResponseWriter, r *http.Request) {
 		}
 		return auditResult(c.db, s.Name, "恢复 "+q.Operation+" "+report.State, q.ID+" "+q.Version, report.State)
 	})
+	var notice string
+	if dbErr != nil {
+		var fallbackErr error
+		notice, fallbackErr = c.interruptDelivery(q, s.Name)
+		if fallbackErr != nil {
+			dbErr = errors.Join(dbErr, fallbackErr)
+			notice = "控制库无法保存操作状态，请检查控制库并核对恢复目标，勿重复提交"
+		}
+	}
 	c.mu.Unlock()
-	if sent {
+	if dbErr != nil {
+		log.Print(dbErr)
+		if !sent {
+			fail(w, http.StatusInternalServerError, notice)
+		}
 		return
 	}
-	if dbErr != nil {
-		internal(w, dbErr)
+	if sent {
 		return
 	}
 	if err != nil {

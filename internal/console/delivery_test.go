@@ -291,6 +291,15 @@ func TestInterruptedDeliveryAudit(t *testing.T) {
 // Simulate the controller losing its final commit after the receiver has
 // exchanged files. Only receiver state tells us whether a retry must write.
 func TestRestoreRestartAfterExchange(t *testing.T) {
+	testLostDeliveryResult(t, true)
+}
+
+func TestDeliveryResultFailureWithoutRestart(t *testing.T) {
+	testLostDeliveryResult(t, false)
+}
+
+func testLostDeliveryResult(t *testing.T, restart bool) {
+	t.Helper()
 	f := setup(t)
 	a := f.login(t, "writer", "admin", "")
 	job := a.job(t)
@@ -321,26 +330,49 @@ func TestRestoreRestartAfterExchange(t *testing.T) {
 		must(t, f.c.db.Exec(`CREATE TRIGGER reject_delivery_result BEFORE INSERT ON activity
 			WHEN NEW.action IN ('恢复 apply succeeded','恢复 rollback reverted')
 			BEGIN SELECT RAISE(ABORT,'lost result'); END`))
-		a.call(t, "POST", "restores/"+op, confirm, 500)
+		if restart {
+			// Even the short transaction recording the interruption fails.
+			must(t, f.c.db.Exec(`CREATE TRIGGER reject_interruption BEFORE INSERT ON activity
+				WHEN NEW.action LIKE '恢复 % interrupted'
+				BEGIN SELECT RAISE(ABORT,'lost interruption'); END`))
+		}
+		reply := a.call(t, "POST", "restores/"+op, confirm, 500)
 		must(t, f.c.db.Exec("DROP TRIGGER reject_delivery_result"))
+		if !strings.Contains(reply, "核对恢复目标") || strings.Contains(reply, "lost result") {
+			t.Errorf("missing operator guidance: %s", reply)
+		}
 		data, err := os.ReadFile(file)
 		must(t, err)
 		if string(data) != want {
 			t.Fatalf("%s: receiver has %q", op, data)
 		}
-		f.c.Close()
-		c, err := Open(t.Context(), f.state, f.path, f.c.store)
-		must(t, err)
-		f.c = c
-		f.handler = c.Handler()
-		must(t, c.ConfigureDestinations(cfg))
-		a.call(t, "POST", "sessions", `{"Name":"writer","Password":"test-password"}`, 200)
+		if restart {
+			must(t, f.c.db.Exec("DROP TRIGGER reject_interruption"))
+			rows, err := f.c.db.Query("SELECT state FROM deliveries WHERE id=?", id)
+			must(t, err)
+			if len(rows) != 1 || rows[0][0] != map[string]string{"apply": "running", "rollback": "reverting"}[op] {
+				t.Fatal("partial interruption persisted", rows)
+			}
+			f.c.Close()
+			c, err := Open(t.Context(), f.state, f.path, f.c.store)
+			must(t, err)
+			f.c = c
+			f.handler = c.Handler()
+			must(t, c.ConfigureDestinations(cfg))
+			a.call(t, "POST", "sessions", `{"Name":"writer","Password":"test-password"}`, 200)
+		}
 		a.call(t, "POST", "restores/apply", confirm, 403)
 		var dashboard struct{ Deliveries, Audit []record }
 		must(t, json.Unmarshal([]byte(a.call(t, "GET", "dashboard?audit=1&target="+id+"&outcome=failed", "", 200)), &dashboard))
 		if len(dashboard.Deliveries) != 1 || dashboard.Deliveries[0]["state"] != "interrupted" || dashboard.Deliveries[0]["operation"] != op ||
+			dashboard.Deliveries[0]["canRollback"] != "true" || !strings.Contains(dashboard.Deliveries[0]["phase"], "核对恢复目标") ||
 			len(dashboard.Audit) == 0 || dashboard.Audit[0]["action"] != "恢复 "+op+" interrupted" {
 			t.Fatalf("lost %s result: %+v", op, dashboard)
+		}
+		rows, err := f.c.db.Query("SELECT count(*) FROM activity WHERE action=? AND target=?", "恢复 "+op+" interrupted", id+" "+version)
+		must(t, err)
+		if rows[0][0] != "1" {
+			t.Errorf("%s interruption count %v", op, rows)
 		}
 	}
 	loseCommit("apply", "secret file")
@@ -494,5 +526,53 @@ func TestDeliveryRollbackEvidence(t *testing.T) {
 		if rollbackCandidate(tc.op, "replace", tc.state, "signed", tc.result) != tc.eligible {
 			t.Error(tc)
 		}
+	}
+}
+
+func TestDeliveryReadResultFailure(t *testing.T) {
+	f := setup(t)
+	a := f.login(t, "owner", "admin", "")
+	job := a.job(t)
+	version := a.post(t, "jobs/"+job+"/runs", "{}")
+	_, err := f.c.runOne(t.Context())
+	must(t, err)
+	work := t.TempDir()
+	must(t, os.Chmod(work, 0700))
+	f.c.destinations = map[string]backup.Destination{"safe": {Root: t.TempDir(), Work: work, Isolated: true, Allow: []string{"owner"}}}
+	// Neither unrelated running work nor a completed result may be invalidated.
+	for _, state := range []string{"running", "succeeded"} {
+		must(t, f.c.db.Exec("INSERT INTO deliveries(id,origin,actor,host,target,config,request,state) VALUES(?,?,'owner','web','safe','','{}',?)", state, version, state))
+	}
+	must(t, f.c.db.Exec(`CREATE TRIGGER reject_read_result BEFORE INSERT ON activity
+		WHEN NEW.action IN ('恢复 preview preview','恢复 download succeeded')
+		BEGIN SELECT RAISE(ABORT,'read result failure'); END`))
+	body := `{"Version":"` + version + `","Target":"safe","Policy":"skip"}`
+	if reply := a.call(t, "POST", "restores/preview", body, 500); !strings.Contains(reply, "重新预览") {
+		t.Fatal(reply)
+	}
+	if got := a.call(t, "POST", "restores/download", `{"Version":"`+version+`","Path":"报告"}`, 200); got != "secret file" {
+		t.Fatal("download body changed by the result error")
+	}
+	for op, phase := range map[string]string{"download": "核对下载文件", "preview": "重新预览"} {
+		rows, err := f.c.db.Query("SELECT id,state,phase FROM deliveries WHERE json_extract(request,'$.Operation')=?", op)
+		must(t, err)
+		if len(rows) != 1 || rows[0][1] != "interrupted" || !strings.Contains(rows[0][2], phase) {
+			t.Fatal(op, rows)
+		}
+		id := rows[0][0]
+		_, err = f.c.interruptDelivery(backup.Delivery{ID: id, Version: version, Operation: op}, "owner")
+		must(t, err)
+		events, err := f.c.db.Query("SELECT action FROM activity WHERE target=? AND outcome='failed'", id+" "+version)
+		must(t, err)
+		if len(events) != 1 || events[0][0] != "恢复 "+op+" interrupted" {
+			t.Fatal(events)
+		}
+	}
+	_, err = f.c.interruptDelivery(backup.Delivery{ID: "succeeded", Version: version, Operation: "apply"}, "owner")
+	must(t, err)
+	rows, err := f.c.db.Query("SELECT count(*) FROM deliveries WHERE state=id")
+	must(t, err)
+	if rows[0][0] != "2" {
+		t.Fatal("other operations changed", rows)
 	}
 }
