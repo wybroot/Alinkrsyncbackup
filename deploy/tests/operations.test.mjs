@@ -2,6 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import vm from "node:vm";
+import {createHash,webcrypto} from "node:crypto";
 
 function consoleUI(){
  const nodes=new Map();
@@ -9,7 +10,7 @@ function consoleUI(){
   if(!nodes.has(selector))nodes.set(selector,{dataset:{},replaceChildren(){this.innerHTML=""},elements:{namedItem(){return {}}}});
   return nodes.get(selector);
  }
- const ctx=vm.createContext({URLSearchParams,Blob,document:{querySelector:element,addEventListener(type,handler){if(type==="click")this.click=handler}},fetch:()=>new Promise(()=>{}),clearTimeout(){},AbortSignal});
+ const ctx=vm.createContext({URLSearchParams,Blob,crypto:webcrypto,document:{querySelector:element,addEventListener(type,handler){if(type==="click")this.click=handler}},fetch:()=>new Promise(()=>{}),clearTimeout(){},AbortSignal});
  const run=s=>vm.runInContext(s,ctx);
  for(const name of ["restore","archive-review","archive-restore","operations","accounts","settings","drills","connections","wizard","freshness","lifecycle","inspections","reports","templates","flow","guard","replica-freshness","backfill","replica-retention","health","incidents","reminders","diagnostics","task-calendar","app"])run(readFileSync(new URL("../../internal/console/web/"+name+".js",import.meta.url),"utf8"));
  run(`data={me:{Role:"admin",Name:"owner"},runs:[],versions:[],jobs:[{id:"first",name:"<demo>",host:"files",due:"0"}],replicas:[],alarms:[],
@@ -495,8 +496,9 @@ test("switching to a deleted path rechecks same-name destinations while the base
 test("primary downloads do not save a delayed response in a new session",async()=>{
  for(const change of ["","data=null",'data.me.CSRF="new"']){
   const run=await openDeletedPath();
-  run(`let saved="";
+  const pending=run(`let saved="";
    file.Bytes=3;
+   file.SHA256="${createHash("sha256").update("abc").digest("hex")}";
    api=async(path,method,body)=>{calls.push({path,body});return new Blob(["abc"])};
    data.me.CSRF="old";
    document.createElement=()=>({click(){saved=this.download}});
@@ -504,7 +506,7 @@ test("primary downloads do not save a delayed response in a new session",async()
    globalThis.setTimeout=()=>{};
    form.onclick({target:{closest:()=>({dataset:{download:"0"}})}})`);
   run(change);
-  await new Promise(setImmediate);
+  await pending;
   assert.equal(run("calls.at(-1).path"),"restores/download");
   assert.equal(run("saved"),change?"":"old");
  }
@@ -518,12 +520,51 @@ test("primary downloads compare decoded bytes with the selected manifest entry b
   globalThis.setTimeout=()=>{};
   const download=()=>form.onclick({target:{closest:()=>({dataset:{download:"0"}})}})`);
  for(const [expected,actual] of [[3,2],[3,4],[3,0],[0,1],[0,0],[3,3]]){
-  run(`file.Bytes=${expected};bytes=${actual};saved=0;download()`);
-  await new Promise(setImmediate);
+  const hash=createHash("sha256").update(Buffer.alloc(expected)).digest("hex");
+  await run(`file.Bytes=${expected};file.SHA256="${hash}";bytes=${actual};saved=0;download()`);
   assert.equal(run("saved"),Number(expected===actual));
   if(expected!==actual)assert.match(run('$("#dialogError").textContent'),/下载不完整/);
   else assert.equal(run('$("#dialogError").textContent'),"");
  }
+});
+test("primary downloads reject same-length changes and missing verification before creating a URL",async()=>{
+ const run=await openDeletedPath();
+ const digest=createHash("sha256").update("abc").digest("hex");
+ run(`let content="abd",urls=0,requests=0;
+  file.Bytes=3;file.SHA256="${digest}";
+  api=async()=>{requests++;return new Blob([content])};
+  document.createElement=()=>({click(){}});
+  globalThis.URL={createObjectURL:()=>{urls++;return "blob:local"}};
+  globalThis.setTimeout=()=>{};
+  const download=()=>form.onclick({target:{closest:()=>({dataset:{download:"0"}})}})`);
+ await run("download()");
+ assert.equal(run("urls"),0);
+ assert.match(run('$("#dialogError").textContent'),/下载不完整.*SHA-256/);
+ await run('content="abc";delete file.SHA256;download()');
+ assert.equal(run("urls"),0);
+ assert.match(run('$("#dialogError").textContent'),/清单/);
+ await run(`file.SHA256="${digest}";crypto=undefined;download()`);
+ assert.equal(run("urls"),0);
+ assert.match(run('$("#dialogError").textContent'),/HTTPS/);
+ assert.equal(run("requests"),1);
+ await run('crypto={subtle:{digest:async()=>{throw Error("unavailable")}}};download()');
+ assert.equal(run("requests"),2);
+ assert.equal(run("urls"),0);
+ assert.match(run('$("#dialogError").textContent'),/未保存文件.*隔离恢复/);
+});
+test("session change during browser verification prevents saving the primary download",async()=>{
+ const run=await openDeletedPath();
+ await run(`file.Bytes=3;file.SHA256="${createHash("sha256").update("abc").digest("hex")}";
+  api=async()=>new Blob(["abc"]);data.me.CSRF="first";
+  const subtle=crypto.subtle;
+  crypto={subtle:{digest(...args){data.me.CSRF="second";return subtle.digest(...args)}}};
+  let urls=0;
+  globalThis.URL={createObjectURL:()=>{urls++;return "blob:local"}};
+  document.createElement=()=>({click(){}});
+  globalThis.setTimeout=()=>{};
+  form.onclick({target:{closest:()=>({dataset:{download:"0"}})}})`);
+ assert.equal(run("data.me.CSRF"),"second");
+ assert.equal(run("urls"),0);
 });
 test("late apply and rollback failures leave the new dialog intact",async()=>{
  for(const rollback of [true,false])for(const switched of [true,false]){

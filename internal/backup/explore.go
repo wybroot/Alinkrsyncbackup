@@ -258,6 +258,7 @@ func (s *Store) Browse(ctx context.Context, q Delivery, offset int) (Matches, er
 
 type FileItem struct {
 	Path, Kind, Change string
+	SHA256             string `json:",omitempty"`
 	MatchedPath        string `json:",omitempty"`
 	Bytes, Modified    int64
 	Attributes         FileAttributes
@@ -310,7 +311,7 @@ func (s *Store) Lookup(ctx context.Context, q Delivery) (FilePage, error) {
 	if !found {
 		return page, errors.New("版本中找不到指定条目")
 	}
-	return FilePage{Items: []FileItem{fileItem(index.entries[n], "")}, Hidden: index.hidden}, nil
+	return FilePage{Items: []FileItem{primaryFileItem(index.entries[n], "")}, Hidden: index.hidden}, nil
 }
 
 // Explore lists one directory, searches all paths, or merges two sorted
@@ -340,7 +341,7 @@ func (s *Store) ExploreFiltered(ctx context.Context, q Delivery, base *Delivery,
 		}
 		versions = append(versions, v)
 	}
-	page, err = filePage(ctx, current, old, base != nil, q.Path, dir, filter, offset)
+	page, err = filePage(ctx, current, old, base != nil, q.Path, dir, filter, offset, primaryFileItem)
 	if err != nil {
 		return FilePage{}, err
 	}
@@ -350,13 +351,13 @@ func (s *Store) ExploreFiltered(ctx context.Context, q Delivery, base *Delivery,
 	return page, nil
 }
 
-func filePage(ctx context.Context, current, old indexedManifest, compare bool, query, dir, filter string, offset int) (FilePage, error) {
+func filePage(ctx context.Context, current, old indexedManifest, compare bool, query, dir, filter string, offset int, makeItem func(Entry, string) FileItem) (FilePage, error) {
 	page := FilePage{Items: []FileItem{}}
 	page.Hidden = current.hidden + old.hidden
 	if compare {
 		var err error
 		page.Counts, page.Next, err = changePage(ctx, current, old, query, filter, offset, func(e, previous Entry, change, matched string) {
-			item := fileItem(e, change)
+			item := makeItem(e, change)
 			item.MatchedPath = matched
 			if change != "deleted" && change != "added" {
 				prior := fileAttributes(previous)
@@ -393,7 +394,7 @@ func filePage(ctx context.Context, current, old indexedManifest, compare bool, q
 			break
 		}
 		if seen >= offset {
-			page.Items = append(page.Items, fileItem(e, ""))
+			page.Items = append(page.Items, makeItem(e, ""))
 		}
 		seen++
 	}
@@ -401,6 +402,16 @@ func filePage(ctx context.Context, current, old indexedManifest, compare bool, q
 		return FilePage{}, err
 	}
 	return page, nil
+}
+
+// Bind browser downloads to the signed entry selected before the transfer.
+// Deleted entries must be opened in their original version first.
+func primaryFileItem(e Entry, change string) FileItem {
+	item := fileItem(e, change)
+	if change != "deleted" && e.Mode&unix.S_IFMT == unix.S_IFREG {
+		item.SHA256 = e.SHA256
+	}
+	return item
 }
 
 func fileItem(e Entry, change string) FileItem {

@@ -652,18 +652,22 @@ async function main() {
     assert.ok((await page.locator("#restoreForm .review").textContent()).includes(versions[0]));
     assert.equal(await page.locator("#fileResults [data-pick]:checked").count(),0);
     assert.match(await page.locator("#chosenPaths").textContent(),/已选 0/);
-    // A truncated response can still have a matching HTTP Content-Length.
+    // Both responses have a matching HTTP Content-Length. The second
+    // also has the expected file size, but differs in the final byte.
     const primaryDownload=page.locator("#fileResults [data-download]");
     const expectedFile=Buffer.alloc(256 * 1024,42);
-    await page.route("**/api/v1/restores/download",async route=>{
-      const response=await route.fetch();
-      const original=await response.body();
-      assert.deepEqual(original,expectedFile);
-      const body=original.subarray(0,original.length-1);
-      await route.fulfill({status:200,headers:{"content-type":"application/octet-stream","content-length":String(body.length)},body});
-    },{times:1});
-    await primaryDownload.click();
-    await page.locator("#dialogError").filter({hasText:"下载不完整"}).waitFor();
+    for(const truncate of [true,false]){
+      await page.route("**/api/v1/restores/download",async route=>{
+        const response=await route.fetch();
+        const original=await response.body();
+        assert.deepEqual(original,expectedFile);
+        const body=truncate?original.subarray(0,original.length-1):Buffer.from(original);
+        if(!truncate)body[body.length-1]^=1;
+        await route.fulfill({status:200,headers:{"content-type":"application/octet-stream","content-length":String(body.length)},body});
+      },{times:1});
+      await primaryDownload.click();
+      await page.locator("#dialogError").filter({hasText:truncate?"下载不完整":"SHA-256"}).waitFor();
+    }
     const downloadedFile=page.waitForEvent("download");
     await primaryDownload.click();
     assert.deepEqual(fs.readFileSync(await (await downloadedFile).path()),expectedFile);

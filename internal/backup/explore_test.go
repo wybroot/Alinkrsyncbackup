@@ -43,11 +43,14 @@ func TestExplorePagesAndSignedBase(t *testing.T) {
 	if len(first.Items) != 100 || len(last.Items) != 5 || last.Next != 0 || last.Items[0].Path != "folder/b-100" {
 		t.Fatal(first.Next, last)
 	}
+	if first.Items[0].SHA256 != digest(nil) || last.Items[4].SHA256 != digest(nil) {
+		t.Fatal("missing download checksum in directory listing")
+	}
 	lookup := current
 	lookup.Path = "folder/b-104"
 	exact, err := s.Lookup(t.Context(), lookup)
 	must(t, err)
-	if len(exact.Items) != 1 || exact.Items[0].Path != lookup.Path {
+	if len(exact.Items) != 1 || exact.Items[0].Path != lookup.Path || exact.Items[0].SHA256 != digest(nil) {
 		t.Fatal(exact)
 	}
 	for _, bad := range []string{"folder/b-10", "../folder", "folder/b-105", ""} {
@@ -61,6 +64,11 @@ func TestExplorePagesAndSignedBase(t *testing.T) {
 		must(t, err)
 		if n == 0 && page.Items[0].Change != "deleted" || n == 1 && page.Items[5].Change != "added" || n == 2 && (len(page.Items) != 10 || page.Next != 0) {
 			t.Fatal(page)
+		}
+		for _, item := range page.Items {
+			if item.Change == "deleted" && item.SHA256 != "" || item.Change == "added" && item.SHA256 != digest(nil) {
+				t.Fatal(item)
+			}
 		}
 	}
 	for _, offset := range []int{0, 100, 105} {
@@ -98,7 +106,7 @@ func TestSelectDirectoryUnion(t *testing.T) {
 
 func comparisonPage(t *testing.T, current, old indexedManifest, query, dir, filter string, offset int) FilePage {
 	t.Helper()
-	page, err := filePage(t.Context(), current, old, true, query, dir, filter, offset)
+	page, err := filePage(t.Context(), current, old, true, query, dir, filter, offset, primaryFileItem)
 	must(t, err)
 	return page
 }
@@ -128,6 +136,9 @@ func TestFileAttributesComparison(t *testing.T) {
 	old := indexedManifest{entries: []Entry{e}}
 	now := indexedManifest{entries: []Entry{other}}
 	item := comparisonPage(t, now, old, "", "", "", 0).Items[0]
+	if item.SHA256 != other.SHA256 || fileItem(other, "").SHA256 != "" {
+		t.Fatal("expected only the primary download to expose the current checksum")
+	}
 	if item.Change != "content" || item.Previous == nil || item.Previous.Permissions != "0644" || item.Previous.UID != 1001 || item.Attributes.Permissions != "4750" || item.Attributes.GID != 1004 || item.Previous.ModifiedUTC == item.Attributes.ModifiedUTC {
 		t.Fatal(item)
 	}

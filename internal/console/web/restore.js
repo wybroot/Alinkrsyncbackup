@@ -91,6 +91,17 @@ function sameRestoreDestination(a,b){
  return a&&b&&["id","type","original","replace","owners"].every(key=>a[key]===b[key]);
 }
 
+async function verifyDownloadedFile(blob,expected){
+ let hash;
+ try{
+  hash=await crypto.subtle.digest("SHA-256",await blob.arrayBuffer());
+ }catch{
+  throw Error("浏览器无法完成 SHA-256 校验，未保存文件。大文件请改用隔离恢复。");
+ }
+ const actual=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,"0")).join("");
+ if(actual!==expected)throw Error("下载不完整或内容与清单中的 SHA-256 不符，未保存文件。请重新下载或校验版本。");
+}
+
 function restoreEditor(id,initial=null){
  const version=initial?.version||data.versions.find(v=>v.id===id);
  const job=data.jobs.find(j=>j.id===version.job);
@@ -214,13 +225,18 @@ function restoreEditor(id,initial=null){
    const previousTarget=choices.find(t=>t.id===form.elements.Target?.value);
    restoreEditor(v.id,{version:{job:version.job,name:version.name,id:v.id,dataTime:v.time,bytes:v.bytes},next,result,previousTarget});
   },"正在核对基准版本与路径…");
-  if(d.download!==undefined)run(async()=>{
-   const {Path,Bytes}=items[Number(d.download)],session=data.me.CSRF;
+  if(d.download!==undefined)return run(async()=>{
+   const {Path,Bytes,SHA256}=items[Number(d.download)],session=data.me.CSRF;
+   if(!/^[0-9a-f]{64}$/.test(SHA256))throw Error("缺少清单中的 SHA-256，请刷新版本后重试");
+   if(!globalThis.crypto?.subtle)throw Error("浏览器无法校验下载内容，请通过 HTTPS 或本机回环地址访问控制台");
    const b=await api("restores/download","POST",{Version:id,Path});
    if(!data||data.me.CSRF!==session)return;
    // A proxy may omit or recompute Content-Length. The signed manifest
    // provides the expected size after the browser decodes the body.
    if(b.size!==Bytes)throw Error(incompleteDownload);
+   status.textContent="正在核对下载文件的 SHA-256…";
+   await verifyDownloadedFile(b,SHA256);
+   if(!data||data.me.CSRF!==session)return;
    const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=Path.split("/").pop();a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
   },"正在校验并下载文件…");
  };

@@ -98,7 +98,7 @@ func (s *Store) ExploreReplica(ctx context.Context, want ReplicaPoint, dir, quer
 	if err != nil {
 		return FilePage{}, err
 	}
-	return filePage(ctx, visibleEntries(ctx, entries), indexedManifest{}, false, query, dir, "", offset)
+	return filePage(ctx, visibleEntries(ctx, entries), indexedManifest{}, false, query, dir, "", offset, fileItem)
 }
 func visibleEntries(ctx context.Context, entries []Entry) indexedManifest {
 	var current indexedManifest
