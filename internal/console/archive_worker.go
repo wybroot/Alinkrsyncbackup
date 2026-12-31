@@ -65,7 +65,7 @@ func (c *Console) finishArchive(row []string, result backup.ArchiveResult, runEr
 	} else if state == "partial" {
 		msg = "已发布，部分属性有差异或链接被跳过"
 	}
-	return c.db.Transaction(func() error {
+	return c.saveArchiveOutcome(archiveRestoreWork, row[0], func() error {
 		if err := c.db.Exec("UPDATE replica_restores SET state=?,phase=?,ended=unixepoch(),restored=?,warnings=? WHERE id=?", state, msg, strconv.Itoa(result.Restored), strconv.Itoa(len(result.Warnings)), row[0]); err != nil {
 			return err
 		}

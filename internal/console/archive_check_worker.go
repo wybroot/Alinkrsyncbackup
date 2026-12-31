@@ -22,7 +22,7 @@ func (c *Console) checkPermission(row []string) (archivePreview, error) {
 }
 
 func (c *Console) finishCheck(row []string, state, msg string) error {
-	return c.db.Transaction(func() error {
+	return c.saveArchiveOutcome(archiveCheckWork, row[0], func() error {
 		if err := c.db.Exec("UPDATE archive_checks SET state=?,phase=?,ended=unixepoch() WHERE id=?", state, msg, row[0]); err != nil {
 			return err
 		}

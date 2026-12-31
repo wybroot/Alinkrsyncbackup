@@ -162,7 +162,7 @@ func (c *Console) reviewOne(parent context.Context) (bool, error) {
 		return c.reviewSource(active, id)
 	}
 	finish := func(state, phase, body string) error {
-		return c.db.Transaction(func() error {
+		return c.saveArchiveOutcome(archiveReviewWork, key, func() error {
 			if body == "" {
 				if e := c.db.Exec("DELETE FROM restore_review_issues WHERE review=?", key); e != nil {
 					return e
