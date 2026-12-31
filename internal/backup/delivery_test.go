@@ -282,7 +282,7 @@ func TestDirectoryOwnerDenied(t *testing.T) {
 	path := filepath.Join(root, "nested")
 	must(t, os.Mkdir(path, 0700))
 	m := move{Name: "nested", Entry: Entry{Mode: syscall.S_IFDIR | 0750, UID: 0, GID: 0, MtimeNS: 1700000000123456789}}
-	err = dirMeta(int(dir.Fd()), m, true)
+	err = dirMeta(int(dir.Fd()), m, true, nil)
 	if err == nil || !strings.Contains(err.Error(), "设置属主和属组失败") || !strings.Contains(err.Error(), "预期 0750 0:0") || !strings.Contains(err.Error(), "实际 0750") {
 		t.Fatalf("missing ownership difference: %v", err)
 	}

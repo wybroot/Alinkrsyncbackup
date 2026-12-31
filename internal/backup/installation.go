@@ -34,6 +34,7 @@ type installation struct {
 	root, work   int
 	previewRoot  fileState
 	journalStamp reviewStamp
+	payload      []reviewStamp
 	dir          string
 	result       *DeliveryReport
 	moves        []move
@@ -419,7 +420,10 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 		}
 	}
 	dest := i.root
+	var children map[string]int
 	if i.Isolated {
+		i.payload = make([]reviewStamp, len(i.moves))
+		children = make(map[string]int)
 		if err = unix.Mkdirat(fd, "payload", 0700); err != nil {
 			return err
 		}
@@ -443,6 +447,7 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 			return err
 		}
 		if i.Isolated {
+			children[filepath.Dir(m.Name)]++
 			staged++
 		}
 	}
@@ -461,13 +466,17 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 			}
 			continue
 		}
-		if !i.Isolated {
-			if err := i.checkLive(fd); err != nil {
+		if i.Isolated {
+			// Count children before applying restrictive directory modes.
+			i.payload[n], err = checkStagedDirectory(ctx, dest, m.Name, children[m.Name])
+			if err != nil {
 				return err
 			}
+		} else if err := i.checkLive(fd); err != nil {
+			return err
 		}
-		if err = dirMeta(dest, m, i.Delivery.Owners); err != nil {
-			if errors.Is(err, changed) {
+		if err = dirMeta(dest, m, i.Delivery.Owners, i.payloadStamp(n)); err != nil {
+			if errors.Is(err, changed) || errors.Is(err, ErrRestoreStageChanged) {
 				return fmt.Errorf("设置目录 %q 属性失败: %w", m.Name, err)
 			}
 			i.warn(m.Name, err)
@@ -478,6 +487,9 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 			return err
 		}
 		if err = unix.Fsync(dest); err != nil {
+			return err
+		}
+		if err = i.verifyPayload(ctx, dest, children["."]); err != nil {
 			return err
 		}
 		if !i.current(fd) || !archiveRootCurrent(dest, filepath.Join(stage, "payload")) {
@@ -502,6 +514,34 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 		i.result.State = "partial"
 	}
 	return nil
+}
+
+func (i *installation) payloadStamp(n int) *reviewStamp {
+	if !i.Isolated {
+		return nil
+	}
+	return &i.payload[n]
+}
+
+// The receiver has already hashed each installed file. Recheck the same
+// objects just before publishing without rereading all file contents.
+func (i *installation) verifyPayload(ctx context.Context, dest, children int) error {
+	root, err := checkStagedDirectory(ctx, dest, ".", children)
+	if err != nil {
+		return err
+	}
+	for n, m := range i.moves {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if m.Action != "skip" && !i.payload[n].current(dest, m.Name) {
+			return ErrRestoreStageChanged
+		}
+	}
+	if !root.current(dest, ".") {
+		return ErrRestoreStageChanged
+	}
+	return ctx.Err()
 }
 
 // A live rename or mkdir is visible even when the following sync fails.
@@ -553,7 +593,7 @@ func (i *installation) warn(name string, err error) {
 	r.Details[i.warnings] = fmt.Sprintf("%q 属性差异 · %s", name, err)
 	i.warnings++
 }
-func dirMeta(root int, m move, owners bool) error {
+func dirMeta(root int, m move, owners bool, observed *reviewStamp) error {
 	fd, err := directory(root, m.Name)
 	if err != nil {
 		return errors.Join(changed, err)
@@ -566,6 +606,9 @@ func dirMeta(root int, m move, owners bool) error {
 		}
 	}
 	e := m.Entry
+	if observed != nil && *observed != stampRestored(&st) {
+		return ErrRestoreStageChanged
+	}
 	// Apply each supported attribute even if ownership cannot be changed.
 	// Keep using the pinned descriptor for both updates and readback.
 	var ownerErr error
@@ -576,6 +619,12 @@ func dirMeta(root int, m move, owners bool) error {
 	stamp := unix.NsecToTimespec(e.MtimeNS)
 	timeErr := unix.UtimesNanoAt(fd, "", []unix.Timespec{stamp, stamp}, unix.AT_EMPTY_PATH)
 	checkErr := attributeError("读回属性", unix.Fstat(fd, &st))
+	if observed != nil {
+		if checkErr != nil {
+			return ErrRestoreStageChanged
+		}
+		*observed = stampRestored(&st)
+	}
 	if checkErr == nil {
 		actual := fileState{Mode: st.Mode, UID: st.Uid, GID: st.Gid, Time: st.Mtim.Nano()}
 		checkErr = attributeDifference(e, actual, owners, "")
@@ -682,7 +731,7 @@ func (i *installation) installOne(ctx context.Context, root, stage, n int, m *mo
 	// Finish verifying and syncing the exchange before honoring a
 	// cancellation. A racing write may still require an immediate undo.
 	ctx = context.WithoutCancel(ctx)
-	actual, err := stateAt(ctx, parent, base)
+	actual, err := observeState(ctx, parent, base, i.payloadStamp(n))
 	if err != nil || actual != after {
 		return false, changed
 	}

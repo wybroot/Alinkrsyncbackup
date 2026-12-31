@@ -201,7 +201,10 @@ func (s *restoreStage) checkDirectories(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		stamp, err := s.checkDirectory(ctx, name, d.children)
+		stamp, err := checkStagedDirectory(ctx, s.fd, name, d.children)
+		if errors.Is(err, ErrRestoreStageChanged) {
+			return s.changed()
+		}
 		if err != nil {
 			return err
 		}
@@ -213,16 +216,16 @@ func (s *restoreStage) checkDirectories(ctx context.Context) error {
 	return nil
 }
 
-func (s *restoreStage) checkDirectory(ctx context.Context, name string, count int) (reviewStamp, error) {
-	fd, err := directory(s.fd, name)
+func checkStagedDirectory(ctx context.Context, root int, name string, count int) (reviewStamp, error) {
+	fd, err := directory(root, name)
 	if err != nil {
-		return reviewStamp{}, s.changed()
+		return reviewStamp{}, ErrRestoreStageChanged
 	}
 	dir := os.NewFile(uintptr(fd), "stage")
 	defer dir.Close()
 	var st unix.Stat_t
 	if unix.Fstat(fd, &st) != nil {
-		return reviewStamp{}, s.changed()
+		return reviewStamp{}, ErrRestoreStageChanged
 	}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -234,7 +237,7 @@ func (s *restoreStage) checkDirectory(ctx context.Context, name string, count in
 			return stampRestored(&st), nil
 		}
 		if err != nil || count < 0 {
-			return reviewStamp{}, s.changed()
+			return reviewStamp{}, ErrRestoreStageChanged
 		}
 	}
 }

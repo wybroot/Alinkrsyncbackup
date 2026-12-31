@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -145,5 +146,84 @@ func TestInstallationRollbackWorkReplaced(t *testing.T) {
 	}
 	if data, err := os.ReadFile(filepath.Join(i.dir, "0")); err != nil || string(data) != "old" {
 		t.Fatalf("rollback copy changed: %q %v", data, err)
+	}
+}
+
+func TestInstallationPayloadChanged(t *testing.T) {
+	for _, tc := range []string{"content", "missing", "mode", "extra", "nested", "late-directory", "unchanged"} {
+		t.Run(tc, func(t *testing.T) {
+			p := AgentPolicy{Root: t.TempDir(), Work: privateWork(t)}
+			i := testInstallation(t, p, Delivery{ID: newID(), Policy: "skip", Operation: "apply", Isolated: true})
+			entries := []Entry{
+				{Path: []byte("资料"), Mode: unix.S_IFDIR | 0750, MtimeNS: 1700000000123456789},
+				{Path: []byte("资料/first"), Mode: unix.S_IFREG | 0600, Size: 3, SHA256: digest([]byte("one"))},
+				{Path: []byte("资料/last"), Mode: unix.S_IFREG | 0600, Size: 3, SHA256: digest([]byte("two"))},
+				{Path: []byte("资料/link"), Mode: unix.S_IFLNK | 0777, Link: []byte("first")},
+			}
+			for n := range entries {
+				entries[n].UID, entries[n].GID = uint32(os.Getuid()), uint32(os.Getgid())
+			}
+			must(t, i.plan(t.Context(), entries))
+			i.Before = i.result.Before
+			payload := filepath.Join(i.dir, "payload")
+			dir := filepath.Join(payload, "资料")
+			first := filepath.Join(dir, "first")
+			ctx := &installChangeContext{Context: t.Context(), when: func() bool {
+				if tc == "late-directory" {
+					info, err := os.Stat(dir)
+					return err == nil && info.Mode().Perm() == 0750
+				}
+				_, err := os.Stat(first)
+				return err == nil
+			}, change: func() {
+				switch tc {
+				case "content":
+					info, err := os.Stat(first)
+					must(t, err)
+					// Preserve size and mtime across different filesystem clock ticks.
+					time.Sleep(10 * time.Millisecond)
+					must(t, os.WriteFile(first, []byte("bad"), 0600))
+					must(t, os.Chtimes(first, info.ModTime(), info.ModTime()))
+				case "missing":
+					must(t, os.Remove(first))
+				case "mode":
+					must(t, os.Chmod(first, 0644))
+				case "extra":
+					must(t, os.WriteFile(filepath.Join(payload, "extra"), []byte("other"), 0600))
+				case "nested":
+					must(t, os.WriteFile(filepath.Join(dir, "extra"), []byte("other"), 0600))
+				case "late-directory":
+					must(t, os.Chmod(dir, 0700))
+				}
+			}}
+			err := i.apply(ctx, strings.NewReader("onetwo"))
+			if !ctx.fired {
+				t.Fatalf("payload not reached: %v", err)
+			}
+			dest := filepath.Join(i.Root, i.ID)
+			if tc == "unchanged" {
+				must(t, err)
+				if i.result.Written != 3 || i.result.State != "partial" || i.result.Skipped != 1 {
+					t.Fatal(i.result)
+				}
+				for name, want := range map[string]string{"first": "one", "last": "two"} {
+					b, err := os.ReadFile(filepath.Join(dest, "资料", name))
+					must(t, err)
+					if string(b) != want {
+						t.Fatal("wrong content", name)
+					}
+				}
+				return
+			}
+			if !errors.Is(err, ErrRestoreStageChanged) || i.result.Written != 0 || i.result.State == "succeeded" {
+				t.Errorf("changed payload: written=%d state=%q err=%v", i.result.Written, i.result.State, err)
+			}
+			if _, err := os.Lstat(dest); !os.IsNotExist(err) {
+				t.Error("published changed payload")
+			}
+			if _, err := os.Stat(payload); err != nil {
+				t.Error("lost evidence", err)
+			}
+		})
 	}
 }
