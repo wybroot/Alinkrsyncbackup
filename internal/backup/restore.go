@@ -261,48 +261,30 @@ func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection,
 			return result, err
 		}
 		name := string(e.Path)
+		// Paths are raw Linux names, including names outside UTF-8.
+		if name == "." || !filepath.IsLocal(name) || filepath.Clean(name) != name || len(name) >= unix.PathMax {
+			return result, errors.New("恢复条目路径无效")
+		}
 		if selection != "" && name != selection && !strings.HasPrefix(name, selection+"/") {
 			if e.Mode&unix.S_IFMT != unix.S_IFDIR || !strings.HasPrefix(selection, name+"/") {
 				continue
 			}
 			ancestors++
 		}
+		if e.Mode&unix.S_IFMT == unix.S_IFLNK && unsafeRestoreLink(string(e.Link)) {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("%q 跳过不安全链接", name))
+			continue
+		}
 		item := stagedEntry{entry: &entries[i]}
-		target := filepath.Join(stage, name)
-		if err = os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+		if err = pending.write(&item, copyEntry); err != nil {
 			return result, err
-		}
-		switch e.Mode & unix.S_IFMT {
-		case unix.S_IFDIR:
-			err = os.Mkdir(target, 0700)
-		case unix.S_IFREG:
-			err = copyEntry(target, e, &item.stamp)
-		case unix.S_IFLNK:
-			link := string(e.Link)
-			if unsafeRestoreLink(link) {
-				result.Warnings = append(result.Warnings, fmt.Sprintf("%q 跳过不安全链接", name))
-				continue
-			}
-			err = os.Symlink(link, target)
-		default:
-			err = errors.New("不支持的条目类型")
-		}
-		if err != nil {
-			return result, err
-		}
-		if e.Mode&unix.S_IFMT != unix.S_IFREG {
-			var st unix.Stat_t
-			if unix.Lstat(target, &st) != nil || st.Mode&unix.S_IFMT != e.Mode&unix.S_IFMT {
-				return result, pending.changed()
-			}
-			item.stamp = stampRestored(&st)
 		}
 		written = append(written, item)
 	}
 	if len(written) == ancestors {
 		return result, errors.New("没有可恢复的条目")
 	}
-	if err = pending.checkDirectories(ctx, written); err != nil {
+	if err = pending.checkDirectories(ctx); err != nil {
 		return result, err
 	}
 	var attributeWarnings []string
@@ -312,6 +294,11 @@ func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection,
 		}
 		item := &written[i]
 		e := item.entry
+		if e.Mode&unix.S_IFMT == unix.S_IFDIR {
+			// The final check will use the stamp after metadata restoration.
+			item.stamp = pending.dirs[string(e.Path)].stamp
+			delete(pending.dirs, string(e.Path))
+		}
 		if !item.stamp.current(pending.fd, string(e.Path)) {
 			return result, pending.changed()
 		}

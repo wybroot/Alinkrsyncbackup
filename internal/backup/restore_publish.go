@@ -59,8 +59,7 @@ type restoreStage struct {
 	name      string
 	published bool
 	retain    bool
-	// Root and implicit parents of sampled files have no manifest entry.
-	parents map[string]reviewStamp
+	dirs      map[string]*stagedDirectory
 }
 
 func (d restoreDirs) stage() (*restoreStage, error) {
@@ -76,7 +75,7 @@ func (d restoreDirs) stage() (*restoreStage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &restoreStage{restoreDirs: d, fd: fd, name: name}, nil
+	return &restoreStage{restoreDirs: d, fd: fd, name: name, dirs: map[string]*stagedDirectory{".": {}}}, nil
 }
 
 func (s *restoreStage) close() {
@@ -102,34 +101,103 @@ func (s *restoreStage) changed() error {
 	return ErrRestoreStageChanged
 }
 
+type stagedDirectory struct {
+	stamp    reviewStamp
+	children int
+}
+
+// Samples can omit their parent entries. Only create missing parents once.
+// An existing name must still refer to the directory we created.
+func (s *restoreStage) openParent(name string) (int, error) {
+	if name == "." {
+		return s.fd, nil
+	}
+	if s.dirs[name] == nil {
+		parent, err := s.openParent(filepath.Dir(name))
+		if err != nil {
+			return -1, err
+		}
+		err = s.mkdir(parent, name)
+		if parent != s.fd {
+			unix.Close(parent)
+		}
+		if err != nil {
+			return -1, err
+		}
+	}
+	fd, err := directory(s.fd, name)
+	if err != nil {
+		return -1, s.changed()
+	}
+	var st unix.Stat_t
+	prev := s.dirs[name].stamp
+	if unix.Fstat(fd, &st) != nil || uint64(st.Dev) != prev.dev || st.Ino != prev.ino {
+		unix.Close(fd)
+		return -1, s.changed()
+	}
+	return fd, nil
+}
+
+func (s *restoreStage) mkdir(parent int, name string) error {
+	base := filepath.Base(name)
+	if err := unix.Mkdirat(parent, base, 0700); err != nil {
+		if errors.Is(err, unix.EEXIST) {
+			return s.changed()
+		}
+		return err
+	}
+	var st unix.Stat_t
+	if unix.Fstatat(parent, base, &st, unix.AT_SYMLINK_NOFOLLOW) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return s.changed()
+	}
+	s.dirs[name] = &stagedDirectory{stamp: stampRestored(&st)}
+	s.dirs[filepath.Dir(name)].children++
+	return nil
+}
+
+// Keep the checked parent open until the write has finished.
+func (s *restoreStage) write(item *stagedEntry, copyEntry stageCopy) error {
+	e := item.entry
+	name := string(e.Path)
+	dir, base := filepath.Dir(name), filepath.Base(name)
+	parent, err := s.openParent(dir)
+	if err != nil {
+		return err
+	}
+	if parent != s.fd {
+		defer unix.Close(parent)
+	}
+	switch e.Mode & unix.S_IFMT {
+	case unix.S_IFDIR:
+		return s.mkdir(parent, name)
+	case unix.S_IFREG:
+		err = copyEntry(filepath.Join(dirFDPath(parent), base), *e, &item.stamp)
+	case unix.S_IFLNK:
+		err = unix.Symlinkat(string(e.Link), parent, base)
+		if err == nil {
+			var st unix.Stat_t
+			if unix.Fstatat(parent, base, &st, unix.AT_SYMLINK_NOFOLLOW) != nil || st.Mode&unix.S_IFMT != unix.S_IFLNK {
+				return s.changed()
+			}
+			item.stamp = stampRestored(&st)
+		}
+	default:
+		return errors.New("不支持的条目类型")
+	}
+	if errors.Is(err, unix.EEXIST) {
+		return s.changed()
+	}
+	if err == nil {
+		s.dirs[dir].children++
+	}
+	return err
+}
+
 // Children change their parent's timestamps as we populate the tree.
 // Count them before setting restrictive permissions. Individual identity
 // checks account for every expected name, so an extra name cannot fit.
-func (s *restoreStage) checkDirectories(ctx context.Context, written []stagedEntry) error {
-	type dir struct {
-		children int
-		item     *stagedEntry
-	}
-	dirs := map[string]*dir{".": {}}
-	for i := range written {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		item := &written[i]
-		name := string(item.entry.Path)
-		if item.entry.Mode&unix.S_IFMT == unix.S_IFDIR {
-			dirs[name] = &dir{item: item}
-		}
-		for parent := filepath.Dir(name); ; parent = filepath.Dir(parent) {
-			if d := dirs[parent]; d != nil {
-				d.children++
-				break
-			}
-			dirs[parent] = &dir{children: 1}
-		}
-	}
-	s.parents = make(map[string]reviewStamp)
-	for name, d := range dirs {
+func (s *restoreStage) checkDirectories(ctx context.Context) error {
+	for name, d := range s.dirs {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -137,13 +205,10 @@ func (s *restoreStage) checkDirectories(ctx context.Context, written []stagedEnt
 		if err != nil {
 			return err
 		}
-		if d.item == nil {
-			s.parents[name] = stamp
-		} else if prev := d.item.stamp; prev.dev != stamp.dev || prev.ino != stamp.ino {
+		if name != "." && (d.stamp.dev != stamp.dev || d.stamp.ino != stamp.ino) {
 			return s.changed()
-		} else {
-			d.item.stamp = stamp
 		}
+		d.stamp = stamp
 	}
 	return nil
 }
@@ -186,11 +251,12 @@ func (s *restoreStage) publish(ctx context.Context, dest string, written []stage
 			return s.changed()
 		}
 	}
-	for name, stamp := range s.parents {
+	// Root and implicit sample parents have no manifest entry.
+	for name, dir := range s.dirs {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !stamp.current(s.fd, name) {
+		if !dir.stamp.current(s.fd, name) {
 			return s.changed()
 		}
 	}

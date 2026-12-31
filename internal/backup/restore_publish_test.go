@@ -221,3 +221,80 @@ func TestArchiveStagedContentChanged(t *testing.T) {
 		})
 	}
 }
+
+func TestRestoreStagedParentReplaced(t *testing.T) {
+	for _, explicit := range []bool{true, false} {
+		name := "implicit"
+		if explicit {
+			name = "explicit"
+		}
+		t.Run(name, func(t *testing.T) {
+			out, work := t.TempDir(), privateWork(t)
+			dirs, err := openRestoreDirs(out, work)
+			must(t, err)
+			defer dirs.close()
+			var entries []Entry
+			if explicit {
+				entries = append(entries, Entry{Path: []byte("dir"), Mode: unix.S_IFDIR | 0700})
+			}
+			for _, path := range []string{"dir/a", "dir/b"} {
+				entries = append(entries, Entry{Path: []byte(path), Mode: unix.S_IFREG | 0600, Size: 4, SHA256: digest([]byte("keep"))})
+			}
+			var replacement string
+			moved := filepath.Join(t.TempDir(), "old")
+			copyEntry := func(path string, e Entry, stamp *reviewStamp) error {
+				if err := writeFileContext(t.Context(), strings.NewReader("keep"), path, e, stamp); err != nil {
+					return err
+				}
+				if string(e.Path) == "dir/a" {
+					items, err := os.ReadDir(work)
+					must(t, err)
+					if len(items) != 1 {
+						t.Fatal(items)
+					}
+					replacement = filepath.Join(work, items[0].Name(), "dir")
+					must(t, os.Rename(replacement, moved))
+					must(t, os.Mkdir(replacement, 0700))
+				}
+				return nil
+			}
+			r, err := restoreTreeFrom(t.Context(), newID(), entries, "", filepath.Join(out, "result"), dirs, false, copyEntry, nil)
+			if !errors.Is(err, ErrRestoreStageChanged) || r.State != "failed" || r.Restored != 0 {
+				t.Fatalf("directory change accepted: %+v, %v", r, err)
+			}
+			items, err := os.ReadDir(replacement)
+			must(t, err)
+			if len(items) != 0 {
+				t.Error("wrote into a replacement directory", items)
+			}
+			data, err := os.ReadFile(filepath.Join(moved, "a"))
+			must(t, err)
+			if string(data) != "keep" {
+				t.Fatal("original file changed")
+			}
+		})
+	}
+}
+
+func TestRestoreStagedNames(t *testing.T) {
+	for _, name := range []string{".", "/file", "../file", "a/../file", "a//file", "a/"} {
+		dest := filepath.Join(t.TempDir(), "result")
+		e := Entry{Path: []byte(name), Mode: unix.S_IFDIR | 0700}
+		r, err := restoreTree(t.Context(), newID(), []Entry{e}, "", dest, false, nil)
+		if err == nil || r.State != "failed" || r.Restored != 0 {
+			t.Fatalf("accepted invalid entry %q", name)
+		}
+	}
+	// Drill selections contain only files. Preserve arbitrary Linux names.
+	dest := filepath.Join(t.TempDir(), "sample")
+	e := Entry{Path: []byte("a/b/\xff"), Mode: unix.S_IFREG | 0600, Size: 4, SHA256: digest([]byte("keep")), UID: uint32(os.Getuid()), GID: uint32(os.Getgid())}
+	r, err := restoreTree(t.Context(), newID(), []Entry{e}, "", dest, false, func(path string, e Entry, stamp *reviewStamp) error {
+		return writeFileContext(t.Context(), strings.NewReader("keep"), path, e, stamp)
+	})
+	must(t, err)
+	data, err := os.ReadFile(filepath.Join(dest, string(e.Path)))
+	must(t, err)
+	if r.State != "succeeded" || r.Restored != 1 || string(data) != "keep" {
+		t.Fatalf("implicit parents: %+v", r)
+	}
+}
