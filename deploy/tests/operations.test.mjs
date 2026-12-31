@@ -1571,6 +1571,95 @@ test("readback retry must match every filtered file in the displayed report",asy
  assert.equal(run("archiveView.check.Items.length"),102);
 });
 
+function archivePollUI(){
+ const {run}=consoleUI();
+ run(`page="versions";dialog.open=true;archiveView={seq:0};
+ let poll=null,requests=[],failure=null,state="running";
+ globalThis.setTimeout=(fn,ms)=>{if(ms===3000)return poll=fn};
+ globalThis.clearTimeout=id=>{if(id===poll)poll=null};
+ const tick=()=>{const fn=poll;poll=null;return fn()};
+ api=async(path,method="GET")=>{
+  requests.push(method+" "+path);
+  if(failure)throw failure;
+  const row={id:"r",phase:"phase-"+state,state,total:"1",passed:"0",failed:"0"};
+  if(path.startsWith("archive-restores?"))return {Items:[{...row,state:"succeeded",reviewState:state}]};
+  if(path.startsWith("archive-checks?"))return {Items:[row]};
+  if(path.includes("/directories?"))return {Review:"r",Filter:"active",Counts:{active:state==="running"?1:0},Items:[]};
+  return {Run:row,Items:[]};
+ };`);
+ return run;
+}
+
+test("archive polling recovers from transient reads and stops on completion",async()=>{
+ for(const [op,id] of [["archive-report","r"],["archive-check-report","r"],["archive-check-history","50"],["archive-review-show","r"],["archive-dir-filter","active"]]){
+  const run=archivePollUI();
+  await run(`archiveView.directories={data:{Review:"r"},pages:[""]};archiveCommand("${op}","${id}")`);
+  const first=run('$("#detail").innerHTML');
+  assert.equal(run("typeof poll"),"function",op);
+  for(const error of ['new TypeError("offline")','Object.assign(Error("unavailable"),{status:503})']){
+   await run(`failure=${error};tick()`);
+   assert.equal(run('$("#detail").innerHTML'),first);
+   assert.match(run('$("#dialogError").textContent'),/正在重连/,op);
+   assert.equal(run("typeof poll"),"function",op);
+  }
+  await run('failure=null;state="interrupted";tick()');
+  assert.equal(run("poll"),null);
+  assert.equal(run('$("#dialogError").textContent'),"");
+  assert.notEqual(run('$("#detail").innerHTML'),first);
+  assert.equal(run('requests.length===4&&requests.every(r=>r===requests[0]&&r.startsWith("GET "))'),true);
+ }
+});
+
+test("archive retries only the status read after a review submission",async()=>{
+ const run=archivePollUI();
+ run('globalThis.confirm=()=>true;failure=new TypeError("connection lost")');
+ await assert.rejects(run('archiveCommand("archive-review-start","a")'),/connection lost/);
+ assert.equal(run("poll"),null);
+ assert.equal(run('requests.join()'),"POST archive-restores/a/reviews");
+ await run(`requests=[];
+  const read=api;
+  api=async(path,method="GET")=>{
+   if(method==="GET")return read(path,method);
+   requests.push(method+" "+path);return {id:"r"};
+  };
+  archiveCommand("archive-review-start","a")`);
+ assert.match(run('$("#detail").innerHTML'),/复查已入队/);
+ await run('failure=null;state="succeeded";tick()');
+ assert.equal(run("poll"),null);
+ assert.equal(run('requests.join("|")'),"POST archive-restores/a/reviews|GET restore-reviews/r|GET restore-reviews/r");
+});
+
+test("archive history follows an active review on a completed restore without losing its filter",async()=>{
+ const run=archivePollUI();
+ await run('archiveView.historyFilter="retry";archiveCommand("archive-history","100")');
+ assert.equal(run("typeof poll"),"function");
+ await run('state="interrupted";tick()');
+ assert.equal(run("poll"),null);
+ assert.match(run('$("#detail").innerHTML'),/中断/);
+ assert.equal(run('requests.join("|")'),"GET archive-restores?before=100&filter=retry|GET archive-restores?before=100&filter=retry");
+});
+
+test("archive polling clears revoked reports and ignores expired callbacks",async()=>{
+ for(const status of [403,404]){
+  const run=archivePollUI();
+  await run('archiveCommand("archive-report","r")');
+  await run(`failure=Object.assign(Error("denied"),{status:${status}});tick()`);
+  assert.equal(run("poll"),null);
+  assert.equal(run('$("#detail").innerHTML'),"");
+  assert.equal(run("archiveView"),null);
+  assert.match(run('$("#dialogError").textContent'),/权限/);
+ }
+ for(const change of ['dialog.open=false','data.me.CSRF="new"','stopArchiveView()','page="jobs"','archiveView.seq++']){
+  const run=archivePollUI();
+  await run('archiveCommand("archive-report","r")');
+  const pending=run('let reject;api=()=>new Promise((_,fail)=>reject=fail);tick()');
+  run(change+';$("#dialogError").textContent="new";reject(new TypeError("offline"))');
+  await pending;
+  assert.equal(run("poll"),null);
+  assert.equal(run('$("#dialogError").textContent'),"new");
+ }
+});
+
 test("archive exports preserve scheduled and in-flight report refreshes",async()=>{
  for(const batch of [true,false]){
   const {run}=consoleUI();
@@ -1590,10 +1679,11 @@ test("archive exports preserve scheduled and in-flight report refreshes",async()
   assert.match(run('$("#detail").innerHTML'),/每 3 秒刷新/);
   await run(`archiveCommand("${op}")`);
   assert.equal(run("typeof poll"),"function");
-  run("api=()=>new Promise(resolve=>finish=resolve);poll()");
+  const refresh=run("api=()=>new Promise(resolve=>finish=resolve);poll()");
   await run(`archiveCommand("${op}")`);
   assert.equal(run("downloads"),2);
-  await run(`finish({...report,Run:{...report.Run,${batch?'copyState:"succeeded",warningSince:""':'state:"succeeded"'}}})`);
+  run(`finish({...report,Run:{...report.Run,${batch?'copyState:"succeeded",warningSince:""':'state:"succeeded"'}}})`);
+  await refresh;
   assert.doesNotMatch(run('$("#detail").innerHTML'),/每 3 秒刷新|待整版复核/);
  }
 });

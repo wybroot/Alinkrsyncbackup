@@ -457,8 +457,16 @@ async function main() {
     assert.equal(complete.Completed,105);
     assert.equal(complete.Pending,0);
     await row(batch.id).getByRole("button",{name:"查看恢复结果"}).click();
+    // The submission succeeds, but the first read of its report loses the connection.
+    const reviewURL=/\/api\/v1\/restore-reviews\/[^/?]+$/;
+    await page.route(reviewURL,interrupted);
     await action("archive-review-start").click();
+    await page.locator("#dialogError").filter({hasText:"正在重连"}).waitFor();
+    assert.equal(await action("archive-review-start").count(),0);
+    await page.unroute(reviewURL,interrupted);
     await page.getByText(/所选条目复查通过/).waitFor();
+    assert.equal(await page.locator("#dialogError").textContent(),"");
+    assert.equal((await request("archive-restores/"+batch.id)).Reviews.length,1);
     await page.getByRole("button",{name:"返回恢复详情"}).click();
     await page.getByRole("button",{name:"来源复查报告"}).click();
     await row(series[0]).getByRole("checkbox").check();

@@ -136,7 +136,7 @@ async function openCopyAlternatives(id,watch){
  dialog.scrollTop=0;
 }
 
-async function archiveCommand(op,id=""){
+async function archiveCommand(op,id="",automatic=false){
  if(!["admin","restorer"].includes(data?.me.Role))return;
  if(page!=="versions"&&archiveView?.entryPage!==page)return;
  const opening=op==="archive-open"||op==="archive-records"||op==="archive-check-records";
@@ -196,7 +196,18 @@ async function archiveCommand(op,id=""){
   }
   return true;
  };
- $("#dialogError").textContent="";
+ const schedule=()=>{
+  v.timer=setTimeout(()=>{
+   if(!current()||!dialog.open)return;
+   return archiveCommand(op,id,true).catch(e=>{
+    if(v===archiveView&&v.seq===seq+1&&dialog.open)$("#dialogError").textContent=e.message;
+   });
+  },3000);
+ };
+ // Only a failed status GET may be repeated. Never replay a submission or preview.
+ let statusFailed=false;
+ const readStatus=path=>api(path).catch(err=>{statusFailed=true;throw err});
+ if(!automatic)$("#dialogError").textContent="";
  let html,watch=false,reportStart=false;
  try{
  if(op==="archive-retry"){
@@ -253,12 +264,12 @@ async function archiveCommand(op,id=""){
    v.plan=plan;html=archivePreviewHTML(plan);
   }
  }else if(op==="archive-check-history"){
-  const list=await api("archive-checks"+(id?"?before="+encodeURIComponent(id):""));
+  const list=await readStatus("archive-checks"+(id?"?before="+encodeURIComponent(id):""));
   if(!valid())return;
   v.checkCursor=id;watch=list.Items.some(active);
   html=checkHistoryHTML(list,id);
  }else if(op==="archive-check-report"){
-  const report=await api("archive-checks/"+encodeURIComponent(id));
+  const report=await readStatus("archive-checks/"+encodeURIComponent(id));
   if(!valid())return;
   if(v.checked?.Run.id!==id){v.checkFilter="all";v.checkPage=0}
   v.checked=report;watch=active(report.Run)||Boolean(report.Run.warningSince&&["queued","running"].includes(report.Run.copyState));
@@ -318,7 +329,7 @@ async function archiveCommand(op,id=""){
   if(op==="archive-dir-next"&&prev.data.Next)pages.push(prev.data.Next);
   if(op==="archive-dir-prev"&&pages.length>1)pages.pop();
   const params=new URLSearchParams({filter,before:pages.at(-1)});
-  const result=await api("restore-reviews/"+encodeURIComponent(key)+"/directories?"+params);
+  const result=await readStatus("restore-reviews/"+encodeURIComponent(key)+"/directories?"+params);
   if(!valid())return;
   if(result.Review!==key||result.Filter!==filter)throw Error("目录列表已变化，请重新打开");
   if(filter==="active"&&!result.Counts.active&&v.directories?.submitted){
@@ -377,6 +388,7 @@ async function archiveCommand(op,id=""){
    result=await api(start?"archive-restores/"+encodeURIComponent(id)+"/reviews":"restore-reviews/"+encodeURIComponent(id)+"/cancel","POST",{});
   }finally{v.writing=false}
   if(!valid())return;
+  $("#detail").innerHTML="<p>"+(start?"目录复查已入队":"已请求取消复查")+"</p>"+button("archive-review-show","查看复查报告",start?result.id:id);
   return archiveCommand("archive-review-show",start?result.id:id);
  }else if(["archive-review-show","archive-review-pending","archive-review-filter","archive-review-search","archive-review-reset","archive-review-next","archive-review-prev"].includes(op)){
   const key=op==="archive-review-show"?id:v.review.Run.id;
@@ -397,10 +409,11 @@ async function archiveCommand(op,id=""){
   if(page.filter!=="all")params.set("kind",page.filter);
   if(page.query)params.set("q",page.query);
   if(page.pages.at(-1))params.set("from",page.pages.at(-1));
-  const report=await api("restore-reviews/"+encodeURIComponent(key)+(params.size?"?"+params:""));
+  const report=await readStatus("restore-reviews/"+encodeURIComponent(key)+(params.size?"?"+params:""));
   if(!valid())return;
   if(v.review?.Run.id===key&&reviewLimit)page.limit=reviewLimit.value;
   v.review=report;v.reviewPage=page;watch=active(report.Run);
+  if(watch){op="archive-review-show";id=key}
   html=reviewHTML(report,page);
  }else if(["archive-review-page-add","archive-review-page-remove","archive-review-add-all"].includes(op)){
   const page=v.reviewPage;
@@ -452,13 +465,13 @@ async function archiveCommand(op,id=""){
   const q=new URLSearchParams();
   if(id)q.set("before",id);
   if(v.historyFilter&&v.historyFilter!=="all")q.set("filter",v.historyFilter);
-  const result=await api("archive-restores"+(q.toString()?"?"+q:""));
+  const result=await readStatus("archive-restores"+(q.toString()?"?"+q:""));
   if(!valid())return;
   v.report=null;
-  v.cursor=id;watch=result.Items.some(active);
+  v.cursor=id;watch=result.Items.some(r=>active(r)||active({state:r.reviewState}));
   html=archiveHistoryHTML(result,id,v.historyFilter);
  }else if(op==="archive-report"){
-  const report=await api("archive-restores/"+encodeURIComponent(id));
+  const report=await readStatus("archive-restores/"+encodeURIComponent(id));
   if(!valid())return;
   const previous=v.report?.Run;
   reportStart=previous?.id!==id||(previous.state!==report.Run.state&&["failed","interrupted"].includes(report.Run.state));
@@ -599,9 +612,19 @@ async function archiveCommand(op,id=""){
   html=archiveListHTML(points,search,cursor,destSelect?.value??v.dest);
  }
  }catch(err){
-  if(valid())throw err;
+  if(!valid())return;
+  if(!statusFailed||opening)throw err;
+  if([401,403,404].includes(err.status)){
+   stopArchiveView();
+   $("#detail").replaceChildren();
+   $("#dialogError").textContent="记录不存在或权限已变更。";
+  }else if(!err.status||err.status>=500||[408,429].includes(err.status)){
+   $("#dialogError").textContent="任务状态暂时不可用，正在重连。当前内容可能已过期。";
+   schedule();
+  }else throw err;
   return;
  }
+ $("#dialogError").textContent="";
  if(opening)show(op==="archive-check-history"?"我的批量读回":"异地副本恢复与读回",html);
  else {
   const scroll=op==="archive-pick"?$("#archiveRestore .scroll")?.scrollTop:0;
@@ -609,11 +632,7 @@ async function archiveCommand(op,id=""){
   if(scroll)$("#archiveRestore .scroll").scrollTop=scroll;
   if(reportStart||!["archive-pick","archive-remove","archive-history","archive-report","archive-check-history","archive-check-report"].includes(op))dialog.scrollTop=0;
  }
- if(watch)v.timer=setTimeout(()=>{
-  if(current()&&dialog.open)archiveCommand(op,id).catch(e=>{
-   if(v===archiveView&&v.seq===seq+1&&dialog.open)$("#dialogError").textContent=e.message;
-  });
- },3000);
+ if(watch)schedule();
 }
 
 function archiveScopeHTML(scope){
