@@ -20,7 +20,7 @@ func TestArchiveCandidatePagination(t *testing.T) {
 	// Put more than a page of newer copies ahead of the two stable points.
 	must(t, c.db.Exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<53)
  INSERT INTO copies(id,replica,origin,data_time,digest,bytes,state,checked)
- SELECT n,CASE WHEN n<=2 THEN ? ELSE 'second' END,'v'||n,'2026-01-01T00:00:00Z','digest',11,'succeeded',1 FROM seq`, stable))
+ SELECT n,CASE WHEN n<=2 THEN ? ELSE 'second' END,printf('%032x',n),'2026-01-01T00:00:00Z',printf('%064x',n),11,'succeeded',1 FROM seq`, stable))
 	check := func(url, ids string) {
 		t.Helper()
 		var page struct {

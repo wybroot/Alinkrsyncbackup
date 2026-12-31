@@ -264,7 +264,7 @@ func TestReportYear(t *testing.T) {
 	must(t, f.c.db.Exec(numbers+`INSERT INTO queue(id,job,actor,created,ended,state)
  SELECT printf('%032x',i),?,'test',unixepoch()-86400*(i%365),unixepoch()-86400*(i%365),'succeeded' FROM num`, strconv.Itoa(n), job))
 	must(t, f.c.db.Exec(`INSERT INTO copies(replica,origin,data_time,digest,bytes,state,checked)
- SELECT ?,id,'2026-01-01T12:00:00Z','sample',4,'succeeded',unixepoch() FROM queue WHERE job=?`, rep, job))
+ SELECT ?,id,'2026-01-01T12:00:00Z',printf('%064x',rowid),4,'succeeded',unixepoch() FROM queue WHERE job=?`, rep, job))
 	must(t, f.c.db.Exec("INSERT INTO replica_cleanup(copy,ticket,state,due) SELECT id,'test','waiting',unixepoch()+86400 FROM copies WHERE id%4=0"))
 	today := time.Now().In(reportZone)
 	from := today.AddDate(0, 0, -365).Format(time.DateOnly)

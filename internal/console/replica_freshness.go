@@ -48,6 +48,18 @@ func targetBindings(targets map[string]backup.Target) (string, error) {
 const configuredReplicas = `SELECT r.id FROM json_each(?) t JOIN replicas r ON r.target=t.key
  WHERE r.pool=json_extract(t.value,'$.Pool') AND r.config=json_extract(t.value,'$.Config')`
 
+// After primary expiry there may be no snapshot left for replica_differences
+// to compare. Reject malformed catalog fields before ranking or paginating.
+// The signed archive is still checked on read.
+const validCopyBytes = "(typeof(c.bytes)='integer' AND c.bytes>=0)"
+const validCopyMetadata = `(` + validCopyBytes + `
+ AND typeof(c.origin)='text' AND length(c.origin)=32 AND c.origin NOT GLOB '*[^0-9a-f]*' AND instr(c.origin,char(0))=0
+ AND typeof(c.digest)='text' AND length(c.digest)=64 AND c.digest NOT GLOB '*[^0-9a-f]*' AND instr(c.digest,char(0))=0)`
+
+// A malformed size cannot offset space used by other copies or turn an
+// integer total into a floating-point value in the health dashboard.
+const copyByteSum = `coalesce(sum(c.bytes) FILTER (WHERE ` + validCopyBytes + `),0)`
+
 // SQLite accepts impossible dates, hour 24 and whitespace in timestamps
 // that the signed copy reader rejects. Normalize only the local whole second
 // to validate the calendar without rounding a fraction or applying the zone.
@@ -70,6 +82,7 @@ const copyIssue = `CASE
  WHEN EXISTS(SELECT 1 FROM replica_cleanup WHERE copy=c.id AND state IN ('waiting','deleting')) THEN '副本已申请清理'
  WHEN EXISTS(SELECT 1 FROM readback_warnings WHERE copy=c.id) THEN '文件读回失败，待整版复核'
  WHEN EXISTS(SELECT 1 FROM replica_differences WHERE id=c.id) THEN '主副本记录不一致'
+ WHEN NOT ` + validCopyMetadata + ` THEN '副本版本、摘要或字节数异常'
  WHEN ` + invalidCopyCheck + ` THEN '副本数据时间或读回校验时间异常，请核对时钟并复核'
  ELSE '' END`
 
@@ -94,9 +107,9 @@ func (c *Console) replicaOverviewWithBindings(scope, id string, at int64, bindin
 	rows, err := c.records("id job name target enabled cron zone due recheck days pending bytes oldest latest used warnMiB lagHours maxHours revision sourceOrigin sourceState latestOrigin lastChecked mismatch primaryDue primaryCron primaryZone primaryHours graceMinutes readbackCount configured published sourceIssue latestState drillable",
 		`SELECT r.id,r.job,p.name,r.target,r.enabled,r.cron,r.zone,r.due,r.recheck,coalesce((SELECT days FROM inspection_plans WHERE job=r.job AND replica=r.id),30*r.recheck),
  (SELECT count(*) FROM copies WHERE replica=r.id AND checked=0 AND state IN ('waiting','queued','running','failed')),
- (SELECT coalesce(sum(bytes),0) FROM copies WHERE replica=r.id AND checked=0 AND state IN ('waiting','queued','running','failed')),
+ (SELECT `+copyByteSum+` FROM copies c WHERE c.replica=r.id AND checked=0 AND state IN ('waiting','queued','running','failed')),
  (SELECT min(created) FROM copies WHERE replica=r.id AND checked=0 AND state IN ('waiting','queued','running','failed')),
- good.data_time,(SELECT coalesce(sum(bytes),0) FROM copies WHERE replica=r.id AND checked>0),
+ good.data_time,(SELECT `+copyByteSum+` FROM copies c WHERE c.replica=r.id AND checked>0),
  coalesce((SELECT warn_mib FROM replica_retention WHERE replica=r.id),0),
  coalesce(l.lag_hours,24),coalesce(l.max_hours,0),coalesce(l.revision,'initial'),
  src.id,CASE WHEN c.state='succeeded' AND EXISTS(SELECT 1 FROM readback_warnings WHERE copy=c.id) THEN 'unverified' ELSE c.state END,good.origin,good.checked,

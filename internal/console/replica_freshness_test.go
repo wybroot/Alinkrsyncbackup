@@ -229,7 +229,7 @@ func TestReplicaAvailabilityAcrossViews(t *testing.T) {
 		}
 	}
 	check("healthy", latest, 2, "")
-	checked, err := c.db.Query("SELECT checked,data_time FROM copies ORDER BY id")
+	checked, err := c.db.Query("SELECT checked,data_time,bytes FROM copies ORDER BY id")
 	must(t, err)
 	must(t, c.db.Exec("UPDATE copies SET checked=unixepoch()+3600 WHERE id=2"))
 	check("future check", old, 1, "时间")
@@ -247,14 +247,18 @@ func TestReplicaAvailabilityAcrossViews(t *testing.T) {
 	if preview.(replicaPreview).Candidates != 0 {
 		t.Error("a copy checked before its data time authorized cleanup")
 	}
-	run := a.post(t, "replicas/"+rep+"/drills/run", "{}")
-	ran, err := c.runDrillLane(t.Context(), copyLane)
-	must(t, err)
-	result, err := c.db.Query("SELECT version,state FROM replica_drills WHERE id=?", run)
-	must(t, err)
-	if !ran || len(result) != 1 || result[0][0] != old || result[0][1] != "succeeded" {
-		t.Error("did not drill independent older copy", result)
+	drillOlder := func() {
+		t.Helper()
+		run := a.post(t, "replicas/"+rep+"/drills/run", "{}")
+		ran, err := c.runDrillLane(t.Context(), copyLane)
+		must(t, err)
+		result, err := c.db.Query("SELECT version,state FROM replica_drills WHERE id=?", run)
+		must(t, err)
+		if !ran || len(result) != 1 || result[0][0] != old || result[0][1] != "succeeded" {
+			t.Error("did not drill independent older copy", result)
+		}
 	}
+	drillOlder()
 	must(t, c.db.Exec("UPDATE copies SET checked=unixepoch()+3600"))
 	check("all checks in future", "", 0, "时间")
 	must(t, c.db.Exec("UPDATE copies SET checked=CASE id WHEN 1 THEN ? ELSE ? END", checked[0][0], checked[1][0]))
@@ -285,6 +289,34 @@ func TestReplicaAvailabilityAcrossViews(t *testing.T) {
 	c.targets["vault"] = vault
 	must(t, c.db.Exec("INSERT INTO removals SELECT id,1 FROM runs WHERE job=?", job))
 	check("expired primaries", latest, 2, "")
+	// Once the primary is gone, a malformed catalog entry must not mask
+	// an independently recoverable older point.
+	saved, err := c.db.Query("SELECT digest,bytes FROM copies WHERE id=2")
+	must(t, err)
+	for _, tc := range []struct{ field, value string }{
+		{"digest", strings.Repeat("g", 64)}, {"digest", "abc"},
+		{"bytes", "-1"}, {"bytes", "1.5"}, {"bytes", "unknown"}, {"origin", strings.Repeat("A", 32)},
+	} {
+		must(t, c.db.Exec("UPDATE copies SET "+tc.field+"=? WHERE id=2", tc.value))
+		check(tc.field, old, 1, "副本版本、摘要或字节数异常")
+		points, e := c.db.Query("SELECT c.id"+archiveEligible, "*")
+		must(t, e)
+		if len(points) != 1 || points[0][0] != "1" {
+			t.Errorf("%s: unexpected recovery points %v", tc.field, points)
+		}
+		if tc.field == "bytes" {
+			rows, e := c.replicaOverview("*", rep, now())
+			must(t, e)
+			if rows[0]["used"] != checked[0][2] {
+				t.Errorf("invalid size %q changed known usage to %s", tc.value, rows[0]["used"])
+			}
+		}
+		if tc.value == "abc" {
+			drillOlder()
+		}
+		must(t, c.db.Exec("UPDATE copies SET origin=?,digest=?,bytes=? WHERE id=2", latest, saved[0][0], saved[0][1]))
+	}
+	check("repaired catalog", latest, 2, "")
 	must(t, c.db.Exec("UPDATE copies SET data_time='invalid'"))
 	check("invalid times", "", 0, "时间")
 	// Once the primary expires there is no live primary timestamp to compare.

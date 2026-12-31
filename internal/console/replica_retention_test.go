@@ -67,6 +67,11 @@ func TestReplicaRetention(t *testing.T) {
 		}
 	}
 	budget(1)
+	// A damaged size must not cancel the alert for the other full copy.
+	must(t, c.db.Exec("UPDATE copies SET bytes=-1048576 WHERE origin=?", first))
+	must(t, c.replicaBudget(rep))
+	budget(1)
+	must(t, c.db.Exec("UPDATE copies SET bytes=? WHERE origin=?", stamp(v.CandidateBytes), first))
 	must(t, c.db.Exec("UPDATE replica_copy_facts SET locked_through=unixepoch()+3600"))
 	apply(v, 403)
 	v = query(nil)
@@ -182,9 +187,12 @@ func TestReplicaRetentionAfterPrimaryExpiry(t *testing.T) {
 		t.Fatal("invalid version ID counted toward recent copies")
 	}
 	must(t, c.db.Exec("UPDATE copies SET origin=? WHERE origin='invalid'", ids[1]))
-	must(t, c.db.Exec("UPDATE copies SET bytes=-1 WHERE origin=?", ids[1]))
-	if got := preview(); got.Candidates != 0 || got.Used != v.Used-v.Versions[1].Bytes {
-		t.Fatalf("negative size counted toward recent copies, candidates=%d", got.Candidates)
+	for _, invalid := range []string{"-1", "1.5", "unknown"} {
+		must(t, c.db.Exec("UPDATE copies SET bytes=? WHERE origin=?", invalid, ids[1]))
+		got := preview()
+		if got.Candidates != 0 || got.Used != v.Used-v.Versions[1].Bytes || !strings.Contains(got.Versions[1].Reason, "字节数异常") {
+			t.Errorf("invalid size %q counted toward retention: %+v", invalid, got)
+		}
 	}
 	must(t, c.db.Exec("UPDATE copies SET bytes=?,digest=? WHERE origin=?", stamp(v.Versions[1].Bytes), strings.Repeat("z", 64), ids[1]))
 	if got := preview(); got.Candidates != 0 {

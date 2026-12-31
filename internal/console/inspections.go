@@ -236,7 +236,7 @@ func (c *Console) inspectionView(s session, out map[string]any, job string) erro
  ), points AS (
  SELECT r.job,'' replica,b.id origin,k.checked,k.requested pending,b.status='suspect' failed,b.bytes
  FROM runs r JOIN snapshots b USING(id) JOIN protection k USING(id) WHERE b.id NOT IN(SELECT id FROM removals)
- UNION ALL SELECT r.job,c.replica,c.origin,c.checked,c.state IN ('queued','running'),c.state='failed',c.bytes
+ UNION ALL SELECT r.job,c.replica,c.origin,c.checked,c.state IN ('queued','running'),c.state='failed',CASE WHEN `+validCopyBytes+` THEN c.bytes END
  FROM copies c JOIN replicas r ON r.id=c.replica WHERE c.checked>0 AND c.state NOT IN ('abandoned','expired','retiring')
  )
  SELECT p.id,p.name,l.replica,l.target,l.enabled,coalesce(i.days,l.days),

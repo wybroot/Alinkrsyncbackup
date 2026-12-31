@@ -43,7 +43,7 @@ type replicaPreview struct {
 // Budget alerts are separate from primary retention freezes.
 func (c *Console) replicaBudget(id string) error {
 	rows, err := c.db.Query(`SELECT r.job,p.warn_mib>0 AND
- (SELECT coalesce(sum(bytes),0) FROM copies WHERE replica=r.id AND checked>0)>=p.warn_mib*1048576
+ (SELECT `+copyByteSum+` FROM copies c WHERE c.replica=r.id AND checked>0)>=p.warn_mib*1048576
  FROM replicas r JOIN replica_retention p ON p.replica=r.id WHERE r.id=?`, id)
 	if err != nil || len(rows) == 0 {
 		return err
@@ -53,20 +53,6 @@ func (c *Console) replicaBudget(id string) error {
 		return c.db.Exec("INSERT OR IGNORE INTO incidents(job,kind,opened) VALUES(?,?,unixepoch())", rows[0][0], kind)
 	}
 	return c.db.Exec("UPDATE incidents SET closed=unixepoch() WHERE job=? AND kind=? AND closed IS NULL", rows[0][0], kind)
-}
-
-// Source version IDs and manifest digests are stored as lowercase hex. Intermediate
-// points that count towards Recent are not read by PrepareRemoval.
-func validCopyHex(value string, size int) bool {
-	if len(value) != size {
-		return false
-	}
-	for _, ch := range value {
-		if !(ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 func (c *Console) replicaRetention(s session, id string, in action) (any, error) {
@@ -107,10 +93,10 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 		return nil, problem("请检查保留份数、天数与容量预警阈值")
 	}
 	view := replicaPreview{Driver: target.Driver, Target: r[0], Policy: p, Mode: target.ObjectLockMode, Versions: []replicaPoint{}}
-	copies, err := c.db.Query(`SELECT c.origin,c.state,c.data_time,c.bytes,c.checked,coalesce(g.published,c.checked),coalesce(g.locked_through,0),
+	copies, err := c.db.Query(`SELECT c.origin,c.state,c.data_time,CASE WHEN `+validCopyBytes+` THEN c.bytes ELSE -1 END,c.checked,coalesce(g.published,c.checked),coalesce(g.locked_through,0),
  coalesce(k.locked,0),coalesce(k.requested,0),coalesce(b.status,''),
  EXISTS(SELECT 1 FROM deliveries WHERE origin=c.origin AND state IN ('running','previewing','downloading'))
- OR `+replicaInUse+`,x.state,x.ticket,x.detail,coalesce(x.due,0),EXISTS(SELECT 1 FROM readback_warnings WHERE copy=c.id),coalesce(l.protected_until,0),c.digest,
+ OR `+replicaInUse+`,x.state,x.ticket,x.detail,coalesce(x.due,0),EXISTS(SELECT 1 FROM readback_warnings WHERE copy=c.id),coalesce(l.protected_until,0),`+validCopyMetadata+`,
  b.id IS NULL OR `+backup.ValidProtectionSQL+`
  FROM copies c LEFT JOIN replica_cleanup x ON x.copy=c.id LEFT JOIN replica_copy_facts g ON g.copy=c.id
  LEFT JOIN replica_lock_checks l ON l.copy=c.id AND l.checked=c.checked LEFT JOIN protection k ON k.id=c.origin
@@ -176,7 +162,7 @@ func (c *Console) replicaRetention(s session, id string, in action) (any, error)
 			reasons = append(reasons, "保留全部")
 		}
 		d.ReadbackWarning = v[15] == "1"
-		valid := d.Bytes >= 0 && validCopyHex(d.Origin, 32) && validCopyHex(v[17], sha256.Size*2)
+		valid := v[17] == "1"
 		checkTimeInvalid := d.Checked > at || d.Checked > 0 && d.Checked < times[pos].Unix()
 		// The first successful publication starts the retention period.
 		// A later readback does not correct an impossible start time.
