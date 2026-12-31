@@ -2078,6 +2078,44 @@ test("directory acceptance shows coverage, pending and blocked locations",()=>{
  const empty=run(`directoryHTML({Review:"k",Filter:"pending",Counts:{},Items:[]},[""])`);
  assert.doesNotMatch(empty,/预览批量复查|导出本页|<progress/);
 });
+test("directory preview checks the current selection after a delayed response",async()=>{
+ const {run}=consoleUI();
+ run(`page="versions";dialog.open=true;
+  const items=[{id:"a"},{id:"b"}];
+  archiveView={seq:0,directories:{data:{Review:"k",Items:items}}};
+  let checked=["a"],release;
+  document.querySelectorAll=()=>checked.map(value=>({value}));
+  api=(_,method,{Origins})=>new Promise(resolve=>release=()=>resolve({
+   Review:"k",Token:"test",Items:items.filter(x=>Origins.includes(x.id))
+  }));`);
+ for(const updated of [[],["b"],["a","b"]]){
+  const pending=run('checked=["a"];archiveCommand("archive-dir-preview")');
+  run(`checked=${JSON.stringify(updated)};release()`);
+  await assert.rejects(pending,/已选目录发生变化/);
+  assert.equal(run("archiveView.directories.plan"),undefined);
+ }
+ await run('checked=["b"];const final=archiveCommand("archive-dir-preview");release();final');
+ assert.equal(run("archiveView.directories.plan.Items[0].id"),"b");
+ assert.match(run('$("#detail").innerHTML'),/确认提交复查/);
+});
+
+test("directory preview rejects stale rows even when a newer review has the same state",async()=>{
+ const {run}=consoleUI();
+ run(`page="versions";dialog.open=true;
+  const current={id:"a",review:"old",state:"succeeded",destination:"safe",files:"1",bytes:"9"};
+  const other={id:"b"};
+  archiveView={seq:0,directories:{data:{Review:"k",Items:[current,other]}}};
+  document.querySelectorAll=()=>[{value:"a"},{value:"b"}];
+  let update;
+  api=async()=>({Review:"k",Token:"test",Items:[{...current,...update},other]});`);
+ for(const update of [{review:"new"},{state:"failed"},{destination:"other"},{bytes:"10"}]){
+  await assert.rejects(run(`update=${JSON.stringify(update)};archiveCommand("archive-dir-preview")`),/刷新/);
+  assert.equal(run("archiveView.directories.plan"),undefined);
+ }
+ await run('Object.assign(current,update);archiveCommand("archive-dir-preview")');
+ assert.equal(run("archiveView.directories.plan.Items.length"),2);
+});
+
 test("directory preview displays read estimates and excludes the submission token",()=>{
  const {run}=consoleUI();
  const html=run(`directoryPreviewHTML({Token:"private-token",Bytes:300,Files:5,Items:[{id:"a",pool:"<pool>",destination:"<d>"},{id:"b"}]})`);

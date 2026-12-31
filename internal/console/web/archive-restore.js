@@ -362,11 +362,20 @@ async function archiveCommand(op,id="",automatic=false){
   return;
  }else if(op==="archive-dir-preview"){
   const dirs=v.directories.data;
-  const ids=Array.from(document.querySelectorAll("#archiveRestore .review-dir:checked"),x=>x.value);
+  const selected=()=>Array.from(document.querySelectorAll("#archiveRestore .review-dir:checked"),x=>x.value);
+  const ids=selected();
   if(!ids.length||ids.length>20)throw Error("请选择 1 至 20 个目录");
+  const rows=dirs.Items.filter(r=>ids.includes(r.id));
+  if(rows.length!==ids.length||rows.some((r,i)=>r.id!==ids[i]||active(r)||r.blocked))throw Error("目录范围已变化，请刷新");
   const plan=await api("restore-reviews/"+encodeURIComponent(dirs.Review)+"/directories/preview","POST",{Origins:ids});
   if(!valid())return;
-  if(plan.Review!==dirs.Review||!plan.Token||plan.Items.length!==ids.length||plan.Items.some((r,i)=>r.id!==ids[i]))throw Error("目录范围已变化，请刷新");
+  const currentIDs=selected();
+  if(currentIDs.length!==ids.length||currentIDs.some((id,i)=>id!==ids[i]))throw Error("已选目录发生变化，请重新预览");
+  // A new review may have completed with the same outcome since the list was loaded.
+  const fields=["id","copy","pool","destination","published","files","bytes","review","state"];
+  if(plan.Review!==dirs.Review||!plan.Token||plan.Items.length!==rows.length||
+     rows.some((row,i)=>fields.some(key=>row[key]!==plan.Items[i]?.[key])))
+   throw Error("目录范围或复查记录已变化，请刷新验收进度后重新选择");
   v.directories.plan=plan;html=directoryPreviewHTML(plan);
  }else if(op==="archive-dir-apply"){
   const plan=v.directories.plan;

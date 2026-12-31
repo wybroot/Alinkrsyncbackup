@@ -511,6 +511,23 @@ async function main() {
     assert.equal(await page.locator(".review-dir:checked").count(),0);
     fs.unlinkSync(path.join(nextDir,series[1]));
     await action("archive-dir-select").click();
+    // Change the selection while the completed preview is still in transit.
+    let releasePreview;
+    const heldPreview=new Promise(resolve=>releasePreview=resolve);
+    const previewURL="**/api/v1/restore-reviews/"+exported.Run.id+"/directories/preview";
+    await page.route(previewURL,async route=>{
+      const response=await route.fetch();
+      await heldPreview;
+      await route.fulfill({response});
+    },{times:1});
+    try{
+      await Promise.all([page.waitForRequest(previewURL),action("archive-dir-preview").click()]);
+      await page.locator(".review-dir").first().uncheck();
+    }finally{releasePreview()}
+    await page.locator("#dialogError").filter({hasText:"已选目录发生变化"}).waitFor();
+    assert.equal(await action("archive-dir-apply").count(),0);
+    assert.equal(await page.locator(".review-dir:checked").count(),1);
+    await action("archive-dir-select").click();
     await action("archive-dir-preview").click();
     await page.getByText(/2 个目录 · 5 个文件 · 预计读取/).waitFor();
     await action("archive-dir-apply").click();
