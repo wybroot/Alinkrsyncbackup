@@ -53,16 +53,26 @@ function attributeChanges(before,after){
  return fields.filter(([key])=>before[key]!==after[key]).map(([key,title])=>
   "<small>"+title+" "+esc(before[key])+" → "+esc(after[key])+"</small>").join("");
 }
+// HTML collapses whitespace and normalizes CR to LF. Quote ambiguous
+// names for display only, keeping literal quotes and backslashes distinct.
+function pathLabel(path){
+ if(!path||!/(^|\/) | ( |\/|$)|["\\\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069]|[^\S ]/.test(path))return path;
+ return JSON.stringify(path).replace(/[\s\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069]/g,
+  ch=>"\\u"+ch.charCodeAt(0).toString(16).padStart(4,"0"));
+}
+function pathHTML(path){
+ return esc(pathLabel(path));
+}
 function matchedPath(item){
  if(!item.MatchedPath)return "";
- return "<small>内容相同，可能改名或移动 · "+(item.Change==="deleted"?"当前路径 ":"基准路径 ")+esc(item.MatchedPath)+"</small>";
+ return "<small>内容相同，可能改名或移动 · "+(item.Change==="deleted"?"当前路径 ":"基准路径 ")+pathHTML(item.MatchedPath)+"</small>";
 }
 function fileRows(items,chosen,flat){
  return items.map((item,i)=>{
   const removed=item.Change==="deleted",dir=item.Kind==="dir",link=item.Kind==="link";
-  const path=esc(flat?item.Path:item.Path.split("/").pop());
+  const path=pathHTML(flat?item.Path:item.Path.split("/").pop());
   const title=dir&&!removed?`<button type="button" class="file-open" data-open="${i}">${path}</button>`:`<span>${path}</span>`;
-  const checkbox=removed||link?"":`<input type="checkbox" aria-label="选择 ${esc(item.Path)}" data-pick="${i}" ${chosen.has(item.Path)?"checked":""}>`;
+  const checkbox=removed||link?"":`<input type="checkbox" aria-label="选择 ${pathHTML(item.Path)}" data-pick="${i}" ${chosen.has(item.Path)?"checked":""}>`;
   const meta=[changes[item.Change],dir?"目录":link?"链接 · 在线恢复跳过":size(item.Bytes),new Date(item.Modified).toLocaleString("zh-CN")];
   return `<div class="file-row"><div>${checkbox}</div><div>${title}<small>${esc(meta.filter(Boolean).join(" · "))}</small>${attributeChanges(item.Previous,item.Attributes)}${matchedPath(item)}</div>
   ${removed&&!link?'<button type="button" data-previous="'+i+'">查看基准版本</button>':!removed&&!dir&&!link?'<button type="button" data-download="'+i+'">下载</button>':""}</div>`;
@@ -75,7 +85,7 @@ function restoreSelection(chosen,whole){
  return {Paths:[...chosen]};
 }
 function selectionSummary(paths){
- return paths?'<ol class="selected-paths">'+paths.map(p=>"<li>"+esc(p)+"</li>").join("")+"</ol>":"<strong>整个版本</strong>";
+ return paths?'<ol class="selected-paths">'+paths.map(p=>"<li>"+pathHTML(p)+"</li>").join("")+"</ol>":"<strong>整个版本</strong>";
 }
 function sameRestoreDestination(a,b){
  return a&&b&&["id","type","original","replace","owners"].every(key=>a[key]===b[key]);
@@ -133,7 +143,7 @@ function restoreEditor(id,initial=null){
   results.querySelectorAll("[data-pick]").forEach(box=>{box.disabled=all;box.checked=chosen.has(items[Number(box.dataset.pick)].Path)});
   $("#chosenPaths").innerHTML=all?'<p class="alert">将恢复整个版本，包括未显示的内容。</p>':
    '<p class="hint">已选 '+chosen.size+' / 100 个路径 · 目录包含所有下级内容，跨页保留选择。</p>'+
-   (chosen.size?'<div class="selected-paths">'+[...chosen].map((p,i)=>'<div><button type="button" data-remove="'+i+'">移除</button> '+esc(p)+'</div>').join("")+'</div>':"");
+   (chosen.size?'<div class="selected-paths">'+[...chosen].map((p,i)=>'<div><button type="button" data-remove="'+i+'">移除</button> '+pathHTML(p)+'</div>').join("")+'</div>':"");
  }
  function load(next,prefetched){
   return run(async()=>{
@@ -147,8 +157,8 @@ function restoreEditor(id,initial=null){
    filter.value=query.Filter||"";
    const flat=Boolean(query.Compare||query.Path);
    const parts=query.Dir?query.Dir.split("/"):[];
-   location.innerHTML=flat?'<p class="hint">'+(query.Compare?"仅显示差异。打开基准版本可查看已删除的文件或目录，切换时清空勾选。":query.Exact?"基准版本中的原路径":"搜索结果")+(query.Path?" · "+esc(query.Path):"")+'</p>':
-    '<div class="file-crumbs">'+["根目录",...parts].map((p,n)=>'<button type="button" data-level="'+n+'">'+esc(p)+'</button>').join(" / ")+"</div>";
+   location.innerHTML=flat?'<p class="hint">'+(query.Compare?"仅显示差异。打开基准版本可查看已删除的文件或目录，切换时清空勾选。":query.Exact?"基准版本中的原路径":"搜索结果")+(query.Path?" · "+pathHTML(query.Path):"")+'</p>':
+    '<div class="file-crumbs">'+["根目录",...parts].map((p,n)=>'<button type="button" data-level="'+n+'">'+pathHTML(p)+'</button>').join(" / ")+"</div>";
    if(result.Hidden)location.innerHTML+='<p class="alert">清单中有 '+result.Hidden+' 个非 UTF-8 路径无法在网页显示。主池在线恢复不能包含这些路径，请单选可见文件，或联系管理员用命令行隔离恢复。</p>';
    results.innerHTML=fileRows(items,chosen,flat);
    if(!scope)results.querySelectorAll("[data-pick]").forEach(box=>box.remove());

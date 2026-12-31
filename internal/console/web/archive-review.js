@@ -74,7 +74,7 @@ function reviewRepairsHTML(repairs){
 function reviewChoices(chosen){
  return '<span aria-live="polite">已选 '+chosen.size+' / '+maxReviewFiles+'</span>'+
   (chosen.size?button("archive-review-clear","清空选择")+'<details><summary>核对已选路径</summary><ol class="selected-paths">'+
-   Array.from(chosen,([index,path])=>"<li>"+esc(path)+button("archive-review-remove","移除",index)+"</li>").join("")+"</ol></details>":"");
+   Array.from(chosen,([index,path])=>"<li>"+pathHTML(path)+button("archive-review-remove","移除",index)+"</li>").join("")+"</ol></details>":"");
 }
 
 function toggleReviewFile(chosen,item,checked){
@@ -103,7 +103,7 @@ function repairFileHTML({Review,Path,Items,Next,Published},pages){
  const rows=Items.map(r=>{
   const check={matched:"该文件一致",different:"该文件有差异",unchecked:"未复查",unknown:"结果未确认"}[r.check]||"结果未确认";
   const kinds=(r.kinds||"").split(",").map(k=>esc(reviewKinds[k]||k)).join("、");
-  const location=r.relative?esc(r.relative):["queued","canceled","stopped"].includes(r.state)?"未发布":
+  const location=r.relative?pathHTML(r.relative):["queued","canceled","stopped"].includes(r.state)?"未发布":
    r.state==="running"?"等待发布结果":"发布结果待核对";
   return [when(r.created)+"<small>"+esc(r.id)+(r.retryOf?" · 重试自 "+esc(r.retryOf):"")+"</small>",
    esc(r.pool)+" → "+esc(r.destination)+"<small>"+location+"</small>",
@@ -111,7 +111,7 @@ function repairFileHTML({Review,Path,Items,Next,Published},pages){
    check+(kinds?" · "+kinds:"")+(r.review?"<small>整批 "+badge(r.reviewState)+" "+when(r.reviewed)+"</small>":""),
    button("archive-report","查看恢复结果",r.id)+(r.review?button("archive-review-show","查看复查报告",r.review):"")];
  });
- return '<section id="archiveRestore"><h3>文件恢复去向</h3><p>'+esc(Path)+'</p>'+
+ return '<section id="archiveRestore"><h3>文件恢复去向</h3><p>'+pathHTML(Path)+'</p>'+
   '<p class="hint">位置来自发布记录。复查结果仅反映当次检查，文件之后可能变化。如需确认现状，请在恢复结果中重新复查。</p>'+
   '<div class="pager">'+button("archive-review-show","返回原复查报告",Review)+
   button("archive-file-toggle",Published?"显示全部尝试":"仅看已发布")+button("archive-file-refresh","刷新去向")+"</div>"+
@@ -127,7 +127,7 @@ function reviewHTML({Run:r,Result:x,Next,Stored,Truncated,Repairs,Coverage,FileS
   x.Issues.forEach((item,i)=>{
    const index=item.Index??i;
    const status={active:"排队或执行中",partial:"已发布有提示",succeeded:"恢复成功"}[FileStates?.[index]]||"待恢复";
-   rows.push([esc(item.Path),item.Kinds.map(k=>esc(reviewKinds[k]||k)).join("、"),
+   rows.push([pathHTML(item.Path),item.Kinds.map(k=>esc(reviewKinds[k]||k)).join("、"),
     item.Recoverable?'<label><input type="checkbox" class="review-file" value="'+index+'"'+(chosen.has(index)?" checked":"")+'> 选择</label>':"仅核对",
     item.Recoverable?(Coverage?status+" ":"")+button("archive-file-history","恢复去向",index):"—"]);
   });

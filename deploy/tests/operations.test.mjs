@@ -1524,6 +1524,34 @@ test("previous restore report names each change",()=>{
  assert.match(view,/&lt;v&gt;/);assert.match(view,/&lt;a&gt;/);
 });
 
+test("path labels distinguish hidden whitespace from literal escapes without changing selections",()=>{
+ const {run}=consoleUI();
+ const paths=["报告 甲","报告  甲","报告\t甲","报告\n甲","报告\r甲","报告\\n甲"," 报告 甲","报告 甲 ",'"报告\\n甲"', "报告\u200b甲","目录 /文件","目录/ 文件","甲\u202e乙","甲\u00a0乙","甲\u0001乙"];
+ const labels=run("const paths="+JSON.stringify(paths)+";paths.map(pathLabel)");
+ assert.equal(labels[0],paths[0]);
+ assert.equal(new Set(labels.map(x=>x.trim().replace(/\s+/g," "))).size,paths.length);
+ for(const [i,label] of labels.entries()){
+  assert.doesNotMatch(label,/[\t\r\n\u200b\u202e\u00a0\u0001]|  /);
+  if(i)assert.equal(JSON.parse(label),paths[i]);
+ }
+ assert.deepEqual(Array.from(run("restoreSelection(new Set(paths),false).Paths")),paths);
+});
+test("file tables, previews and review reports use the same escaped path labels",()=>{
+ const {run}=consoleUI();
+ run(`const Path="<x>\\\\n\\n a",item={Path,Kind:"file",Bytes:1,Index:0,Recoverable:true,Kinds:["content"]};
+  const f={dir:"",query:"",page:{Items:[item]},chosen:new Set([Path])};
+  const check={Run:{state:"failed"},Items:[{...item,State:"failed"}]};`);
+ for(const view of ["fileRows([item],f.chosen,false)","selectionSummary([Path])","matchedPath({MatchedPath:Path})",
+  "archiveFilesHTML(f)","archiveScopeHTML({Paths:[Path]})","archiveTimelineHTML({Path,Items:[]})",
+  "checkPreviewHTML(check)","checkReportHTML(check)","reviewChoices(new Map([[0,Path]]))",
+  "reviewHTML({Run:{},Result:{Differences:1,Counts:{},Issues:[item]}})","repairFileHTML({Path,Items:[]},[''])"]){
+  const html=run(view);
+  assert.ok(html.includes(run("esc(pathLabel(Path))")),view);
+  assert.doesNotMatch(html,/<x>/);
+ }
+ assert.equal(run("check.Items[0].Path"),"<x>\\n\n a");
+});
+
 test("batch check progress counts completed files and offers cancellation while active",()=>{
  const {run}=consoleUI();
  const html=run(`checkHistoryHTML({Next:"4",Items:[{id:"a",state:"running",passed:"2",failed:"1",total:"6",phase:"<phase>"},{id:"b",state:"canceling",passed:"0",failed:"0",total:"2"}]},"")`);

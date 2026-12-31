@@ -678,14 +678,14 @@ function archiveScopeHTML(scope){
 function archiveFilesHTML(f){
  const rows=f.page.Items.map((x,i)=>[
   x.Kind==="link"?"链接":button("archive-pick",f.chosen.has(x.Path)?"已选 · 移除":"选择",String(i),f.chosen.has(x.Path)?"primary":""),
-  esc(f.query?x.Path:x.Path.split("/").at(-1))+(x.Kind==="dir"?button("archive-dir","打开",String(i)):""),
+  pathHTML(f.query?x.Path:x.Path.split("/").at(-1))+(x.Kind==="dir"?button("archive-dir","打开",String(i)):""),
   x.Kind==="dir"?"目录":x.Kind==="link"?"链接":size(x.Bytes),new Date(x.Modified).toLocaleString("zh-CN"),button("archive-timeline","路径历史",String(i))
  ]);
- const picked=[...f.chosen].map((path,i)=>"<li>"+esc(path)+button("archive-remove","移除",String(i))+"</li>").join("");
+ const picked=[...f.chosen].map((path,i)=>"<li>"+pathHTML(path)+button("archive-remove","移除",String(i))+"</li>").join("");
  return '<section id="archiveRestore"><h3>副本文件 · 隔离目标 '+esc(f.dest)+'</h3>'+
   '<div class="file-tools"><input type="search" aria-label="在副本中搜索路径" id="archiveFileQuery" value="'+esc(f.query)+'" placeholder="在整个副本中搜索路径">'+button("archive-find","搜索")+button("archive-root","根目录")+(f.dir?button("archive-up","上级目录"):"")+"</div>"+
   (f.page.Hidden?'<p class="alert">有 '+f.page.Hidden+" 个非 UTF-8 路径无法显示，选择父目录会包含这些条目。</p>":"")+
-  table(f.query?"搜索结果":"/"+f.dir,["选择","名称","类型或大小","修改时间","历史"],rows,"没有匹配的条目")+
+  table(f.query?"搜索结果":pathLabel("/"+f.dir),["选择","名称","类型或大小","修改时间","历史"],rows,"没有匹配的条目")+
   '<div class="pager">'+(f.offset?button("archive-filepage","上一页",String(f.offset-100)):"")+"第 "+(f.offset/100+1)+" 页"+(f.page.Next?button("archive-filepage","下一页",String(f.page.Next)):"")+"</div>"+
   '<p class="hint">可跨页选择。恢复目录会包含全部子项。批量读回会展开目录、跳过链接，展开去重后最多 1000 个普通文件，每 100 个一批，不写入恢复目录。</p>'+
   (picked?'<ol class="selected-paths">'+picked+"</ol>":"")+
@@ -740,13 +740,13 @@ function archiveBasesHTML(b,before){
 function archiveDiffHTML(f){
  const item=x=>x?(x.Kind==="link"?"链接":x.Kind==="dir"?"目录":size(x.Bytes))+"<small>"+new Date(x.Modified).toLocaleString("zh-CN")+"</small>":"—";
  const rows=f.page.Items.map((x,i)=>[
-  esc(x.Path)+matchedPath(x),esc(changes[x.Change])+attributeChanges(x.Before?.Attributes,x.After?.Attributes),item(x.Before),item(x.After),
+  pathHTML(x.Path)+matchedPath(x),esc(changes[x.Change])+attributeChanges(x.Before?.Attributes,x.After?.Attributes),item(x.Before),item(x.After),
   (x.Before&&(x.Before.Kind==="file"||x.Change==="deleted"&&x.Before.Kind==="dir")?button("archive-pick",f.chosen.has(x.Path)?"已选 · 移除":x.Change==="deleted"?"选择找回":"选择旧版",String(i),f.chosen.has(x.Path)?"primary":""):"")+
   button("archive-timeline","路径历史",String(i))
  ]);
  const filters=Object.entries({"":"全部",...changes}).map(([k,label])=>
   button("archive-difffilter",label+(k?" "+Number(f.page.Counts[k]||0):""),k,f.filter===k?"primary":"")).join("");
- const picked=[...f.chosen].map((x,i)=>"<li>"+esc(x)+button("archive-remove","移除",String(i))+"</li>").join("");
+ const picked=[...f.chosen].map((x,i)=>"<li>"+pathHTML(x)+button("archive-remove","移除",String(i))+"</li>").join("");
  return '<section id="archiveRestore"><h3>基准版本 → 对比版本 · '+esc(f.current.Name)+"</h3>"+
   table("对比方向",["版本","数据时间","副本池","源版本 ID"],[
    ["基准 · 找回来源",when(f.base.time),esc(f.base.pool),esc(f.base.origin)],
@@ -776,7 +776,7 @@ function archiveTimelineHTML(t,before,checking=-1){
    r.Item?(file?size(r.Item.Bytes):r.Item.Kind==="dir"?"目录":"链接")+"<small>"+new Date(r.Item.Modified).toLocaleString("zh-CN")+"</small>":r.Change==="unavailable"?"未知":"不存在",
    (r.Verified?'<span class="tag succeeded">读回通过</span>':"")+(file?'<details><summary>SHA-256</summary><small>'+esc(r.Digest)+"</small></details>":"—"),actions||"—"];
  });
- return '<section id="archiveRestore"><h3>路径历史 · '+esc(t.Name)+" → "+esc(t.Pool)+'</h3><p>'+esc(t.Path)+'</p>'+
+ return '<section id="archiveRestore"><h3>路径历史 · '+esc(t.Name)+" → "+esc(t.Pool)+'</h3><p>'+pathHTML(t.Path)+'</p>'+
   '<p class="hint">同一复制任务按数据时间从新到旧排列，每行与上一份更早的副本比较。摘要来自签名清单。单文件读回会重新读取对应分卷，不写入恢复目录。</p>'+
   table("历史版本",["数据时间 / 源版本","变化","类型 / 修改时间","内容核对","操作"],rows,"暂无可用记录")+
   '<div class="pager">'+button("archive-edit","返回原列表")+(before?button("archive-timeline-page","最新记录"):"")+(t.Next?button("archive-timeline-page","更早记录",t.Next):"")+'</div></section>';
@@ -798,7 +798,7 @@ function checkPreviewHTML(p,run,index=0){
   '<p class="hint">共享分卷只计算一次。预估不含清单、重试和协议开销。</p>'+
   '<p class="hint">只读所需分卷，核对文件 SHA-256。不写入恢复目录，不更新整版复核时间。</p>'+
   (p.Batches>1?"<p>分 "+esc(p.Batches)+" 批执行，每批最多 "+esc(p.BatchSize)+" 个文件。确认后将提交全部页面。</p>":"")+
-  page.pager+table("签名清单",["路径","大小","预期 SHA-256"],page.rows.map(x=>[esc(x.Path),size(x.Bytes),"<small>"+esc(x.Digest)+"</small>"]))+
+  page.pager+table("签名清单",["路径","大小","预期 SHA-256"],page.rows.map(x=>[pathHTML(x.Path),size(x.Bytes),"<small>"+esc(x.Digest)+"</small>"]))+
   '<div class="pager">'+(run?button("archive-check-report","返回原报告",run.id):button("archive-edit","修改选择"))+
   button("archive-check-apply","确认批量读回","","primary")+"</div></section>";
 }
@@ -838,7 +838,7 @@ function checkReportHTML({Run:r,Items:items},before,filter="all",index=0){
  const page=checkPage(filter==="all"?items:scope,index,"archive-check-page");
  const filters=Object.entries({all:"全部",unresolved:"失败和未完成",failed:"仅失败",pending:"仅未完成"}).map(([key,label])=>
   button("archive-check-filter",label,key,filter===key?"primary":"")).join("");
- const rows=page.rows.map(x=>[esc(x.Path),size(x.Bytes),"<small>"+esc(x.Digest)+"</small>",
+ const rows=page.rows.map(x=>[pathHTML(x.Path),size(x.Bytes),"<small>"+esc(x.Digest)+"</small>",
   (x.State==="passed"?'<span class="tag succeeded">通过</span>':x.State==="failed"?'<span class="tag failed">失败</span>':"未完成")+"<small>"+esc(x.Detail)+"</small>"]);
  return '<section id="archiveRestore"><h3>批量读回 · '+esc(r.name)+"</h3><p>"+esc(r.pool)+" · "+esc(r.origin)+" · "+badge(r.state)+"</p>"+
   "<p>"+when(r.created)+" 至 "+when(r.ended)+"</p>"+checkReviewHTML(r)+checkProgress(r)+

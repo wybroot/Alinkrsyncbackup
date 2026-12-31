@@ -41,6 +41,8 @@ async function main() {
   try {
     const src = dir("src"), dest = dir("out");
     fs.writeFileSync(path.join(src, "报告"), "only this file");
+    const similarNames=["样本 甲","样本\t甲","样本\\t甲"];
+    for(const name of similarNames)fs.writeFileSync(path.join(src,name),name);
     fs.writeFileSync(path.join(src, "不选"), Buffer.alloc(256 * 1024, 42));
     const series = Array.from({length:105}, (_,i) => "合同_" + String(i).padStart(3,"0"));
     const seriesDir = path.join(src, "合同目录");
@@ -249,6 +251,13 @@ async function main() {
     await page.locator('nav [data-id="versions"]').click();
     await action("archive-open").click();
     await action("archive-files", row("vault")).click();
+    const labels=similarNames.map((name,i)=>i?JSON.stringify(name):name);
+    for(const label of labels)await action("archive-pick",row(label)).click();
+    await action("archive-check-preview").click();
+    await action("archive-check-apply").waitFor();
+    assert.deepEqual((await page.locator("#detail tbody td:first-child").allInnerTexts()).sort(),[...labels].sort());
+    await action("archive-edit").click();
+    await action("archive-clear").click();
     await action("archive-pick", row("报告")).click();
     await page.getByRole("button", { name: /预览所选 · 1/ }).click();
     await action("archive-apply").waitFor();
@@ -595,6 +604,7 @@ async function main() {
     await page.evaluate(()=>refresh());
     await page.locator('nav [data-id="versions"]').click();
     await page.locator('[data-do="restore"][data-id="'+current+'"]').click();
+    for(const label of labels)await page.locator("#fileResults").getByText(label,{exact:true}).waitFor();
     await page.locator("#fileBase").selectOption(versions[0]);
     const change=page.locator("#fileChange");
     await change.waitFor();
