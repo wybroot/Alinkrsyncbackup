@@ -706,7 +706,7 @@ function archiveReportHTML({Run:r,Scope:s,Result:x,Progress,Reviews=[],CanReview
   (ScopeUnconfirmed?'<p class="alert">无法核对原恢复范围，请从副本列表重新选择版本和路径。</p>':archiveScopeHTML(s))+
   (r.state==="stopped"&&!ScopeUnconfirmed?'<p class="hint">已停止，未发布隔离目录。重试会按原范围从头恢复。</p>':"")+
   (counts?"<p>"+counts+"</p>":"")+
-  (x?.Notes?.length?'<details open><summary>提示明细，最多 100 条</summary><ol>'+x.Notes.map(n=>"<li>"+esc(n)+"</li>").join("")+"</ol></details>":"")+
+  (x?.Notes?.length?'<details open><summary>提示明细，最多 100 条</summary><ol class="restore-notes">'+x.Notes.map(n=>"<li>"+esc(n)+"</li>").join("")+"</ol></details>":"")+
   (!x&&!Progress?'<p class="hint">此记录没有读回统计。</p>':"")+
   reviewHistoryHTML(r,Reviews,CanReview)+
   (RetryAvailable&&["failed","interrupted"].includes(r.state)?'<p class="hint">重试会创建新目录，请先核对原恢复目录和存储状态。</p>':"")+

@@ -38,8 +38,8 @@ function reportHTML(r,operation){
  return `${summary}
  ${r.Rollback?"<small>回退记录 "+esc(r.Rollback)+"</small>":""}
  ${(r.Details||[]).length>=100?"<p class=hint>最多显示 100 条提示，请同时核对重名、跳过或属性差异的总数。</p>":""}
- <div class="scroll">${(r.Details||[]).map(x=>"<p>"+esc(x)+"</p>").join("")}</div>
- ${r.Error?"<p class=alert>"+esc(r.Error)+"</p>":""}`;
+ <div class="scroll restore-notes">${(r.Details||[]).map(x=>"<p>"+esc(x)+"</p>").join("")}</div>
+ ${r.Error?'<p class="alert restore-notes">'+esc(r.Error)+"</p>":""}`;
 }
 const changes={added:"新增",deleted:"已删除",content:"内容变化",metadata:"属性变化",type:"类型变化"};
 function changeOptions(counts){

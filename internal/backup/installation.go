@@ -215,8 +215,10 @@ func (i *installation) plan(ctx context.Context, entries []Entry) error {
 						return errors.New("另存文件名冲突")
 					}
 					names[m.Name] = true
+					r.note(fmt.Sprintf("%q 重名 · 另存为 %q", name, m.Name))
+				} else {
+					r.note(fmt.Sprintf("%q 重名 · %s", name, map[string]string{"skip": "跳过", "replace": "覆盖"}[m.Action]))
 				}
-				r.note(fmt.Sprintf("%q 重名 · %s", name, map[string]string{"skip": "跳过", "replace": "覆盖", "rename": "另存为 " + m.Name}[m.Action]))
 			}
 		default:
 			return errors.New("不支持的文件类型")

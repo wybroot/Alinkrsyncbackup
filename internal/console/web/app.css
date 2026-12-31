@@ -84,6 +84,7 @@ dialog:has(#restoreForm){width:min(96%,760px)}
 .file-row input{width:17px;height:17px;accent-color:#105d57}
 #restoreForm .file-row .file-open,#restoreForm .file-crumbs button{background:transparent;color:#096358;border:0;font-weight:650;text-align:left;padding:4px 0;overflow-wrap:anywhere}
 .file-crumbs,.selected-paths{margin:9px 0;overflow-wrap:anywhere}
+.restore-notes{white-space:pre-wrap;overflow-wrap:anywhere}
 .file-crumbs button,.file-row span,.file-row .file-open,.selected-paths{white-space:pre-wrap}
 .selected-paths{max-height:145px;overflow:auto;font-size:13px}
 .selected-paths div{margin:3px 0}

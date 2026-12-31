@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -65,6 +66,34 @@ func TestDelivery(t *testing.T) {
 		})
 	}
 }
+func TestDeliveryRenameDetails(t *testing.T) {
+	s, src := setup(t)
+	d := Destination{Root: t.TempDir(), Work: privateWork(t)}
+	names := []string{"甲 乙", "甲  乙", "甲\r\n乙", "甲\\n乙", "甲\t乙"}
+	for _, name := range names {
+		must(t, os.WriteFile(filepath.Join(src, name), []byte("saved"), 0600))
+		must(t, os.WriteFile(filepath.Join(d.Root, name), []byte("existing"), 0600))
+	}
+	v := save(t, s, src)
+	q := Delivery{ID: newID(), Target: "docs", Version: v.ID, Job: v.Job, Digest: v.Digest,
+		Policy: "rename", Paths: names, Expires: time.Now().Unix() + 600}
+	for _, op := range []string{"preview", "apply"} {
+		q.Operation = op
+		r, err := s.Deliver(t.Context(), d, q, nil)
+		must(t, err)
+		q.Before = r.Before
+		if len(r.Details) != len(names) {
+			t.Fatalf("%s: got %d details", op, len(r.Details))
+		}
+		for _, name := range names {
+			expected := fmt.Sprintf("%q 重名 · 另存为 %q", name, name+".restored-"+q.ID)
+			if !slices.Contains(r.Details, expected) {
+				t.Errorf("%s: missing quoted paths for %q", op, name)
+			}
+		}
+	}
+}
+
 func TestDeliveryRenameLength(t *testing.T) {
 	s, src := setup(t)
 	// The 42-byte suffix fits after 71 three-byte characters on ext4.
