@@ -136,13 +136,13 @@ func (s *Store) Drill(ctx context.Context, run, version string, count int, limit
 		return r, ErrDrillRestore
 	}
 	defer root.Close()
-	result, err := restoreTree(ctx, version, selected, "", filepath.Join(dir, "sample"), false, func(target string, e Entry) error {
+	result, err := restoreTree(ctx, version, selected, "", filepath.Join(dir, "sample"), false, func(target string, e Entry, stamp *reviewStamp) error {
 		in, e1 := root.OpenFile(string(e.Path), os.O_RDONLY|unix.O_NOFOLLOW, 0)
 		if e1 != nil {
 			return e1
 		}
 		defer in.Close()
-		if e1 = writeFileContext(ctx, io.LimitReader(in, e.Size+1), target, e); e1 != nil {
+		if e1 = writeFileContext(ctx, io.LimitReader(in, e.Size+1), target, e, stamp); e1 != nil {
 			return e1
 		}
 		r.Restored++

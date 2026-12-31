@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func TestArchivePublishedFailureReport(t *testing.T) {
+func TestArchivePublicationFailureReport(t *testing.T) {
 	f, a, job, _ := replicaSetup(t)
 	c := f.c
 	root, work := t.TempDir(), t.TempDir()
@@ -22,7 +22,7 @@ func TestArchivePublishedFailureReport(t *testing.T) {
 	_, err = c.copyOne(t.Context())
 	must(t, err)
 	const point = "archive-points/1/"
-	for _, failure := range []error{backup.ErrRestoreSync, backup.ErrRestorePublishedChanged} {
+	for _, failure := range []error{backup.ErrRestoreStageChanged, backup.ErrRestoreSync, backup.ErrRestorePublishedChanged} {
 		var p archivePreview
 		must(t, json.Unmarshal([]byte(a.call(t, "POST", point+"preview", `{"Target":"safe"}`, 200)), &p))
 		id := a.post(t, point+"apply", `{"Token":"`+p.Token+`"}`)

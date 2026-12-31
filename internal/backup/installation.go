@@ -309,7 +309,7 @@ func (i *installation) apply(ctx context.Context, in io.Reader) error {
 			}
 			continue
 		}
-		if err = writeFileContext(ctx, io.LimitReader(in, m.Entry.Size), path, m.Entry); err != nil {
+		if err = writeFileContext(ctx, io.LimitReader(in, m.Entry.Size), path, m.Entry, nil); err != nil {
 			return err
 		}
 		if err = metadata(path, m.Entry, i.Delivery.Owners); err != nil {

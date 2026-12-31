@@ -667,7 +667,7 @@ func (t Target) readArchive(ctx context.Context, cfg Config, id, dest string, ow
 	if _, err = os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
 		return nil, errors.New("需要新的隔离恢复目录")
 	}
-	return restoreTree(ctx, id, idx.Files, "", dest, owners, func(path string, e Entry) error {
-		return writeFileContext(ctx, io.LimitReader(&a, e.Size), path, e)
+	return restoreTree(ctx, id, idx.Files, "", dest, owners, func(path string, e Entry, stamp *reviewStamp) error {
+		return writeFileContext(ctx, io.LimitReader(&a, e.Size), path, e, stamp)
 	})
 }

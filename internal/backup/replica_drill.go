@@ -87,12 +87,12 @@ func (s *Store) DrillReplica(ctx context.Context, point ReplicaPoint, run string
 	}
 	sort.Slice(selected, func(i, j int) bool { return offsets[string(selected[i].Path)] < offsets[string(selected[j].Path)] })
 	a = archiveReader{ctx: ctx, o: o, r: receipt, idx: idx}
-	result, err := restoreTree(ctx, v.ID, selected, "", filepath.Join(dir, "sample"), false, func(path string, e Entry) error {
+	result, err := restoreTree(ctx, v.ID, selected, "", filepath.Join(dir, "sample"), false, func(path string, e Entry, stamp *reviewStamp) error {
 		pos := offsets[string(e.Path)]
 		if err := a.advanceTo(pos); err != nil {
 			return err
 		}
-		if err := writeFileContext(ctx, io.LimitReader(&a, e.Size), path, e); err != nil {
+		if err := writeFileContext(ctx, io.LimitReader(&a, e.Size), path, e, stamp); err != nil {
 			return err
 		}
 		r.Restored++

@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -23,13 +22,13 @@ type RestoreResult struct {
 	Warnings []string
 }
 
-func copyFile(ctx context.Context, source *os.Root, target string, e Entry) error {
+func copyFile(ctx context.Context, source *os.Root, target string, e Entry, stamp *reviewStamp) error {
 	in, err := source.OpenFile(string(e.Path), os.O_RDONLY|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	return writeFileContext(ctx, in, target, e)
+	return writeFileContext(ctx, in, target, e, stamp)
 }
 
 type readbackReader struct {
@@ -44,7 +43,7 @@ func (r readbackReader) Read(b []byte) (int, error) {
 	return r.file.Read(b)
 }
 
-func writeFileContext(ctx context.Context, in io.Reader, target string, e Entry) error {
+func writeFileContext(ctx context.Context, in io.Reader, target string, e Entry, stamp *reviewStamp) error {
 	out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
 		return err
@@ -77,6 +76,15 @@ func writeFileContext(ctx context.Context, in io.Reader, target string, e Entry)
 	}
 	if _, err = out.Seek(0, 0); err != nil {
 		return err
+	}
+	// Bind the readback to the open file before any progress callback
+	// can change its name or content. Reading may change atime only.
+	if stamp != nil {
+		var st unix.Stat_t
+		if err = unix.Fstat(int(out.Fd()), &st); err != nil {
+			return err
+		}
+		*stamp = stampRestored(&st)
 	}
 	h := sha256.New()
 	n, err := io.Copy(h, readbackReader{ctx, out})
@@ -120,6 +128,10 @@ func attributeDifference(e Entry, actual fileState, owners bool, reason string) 
 }
 
 func metadata(path string, e Entry, owners bool) error {
+	return applyMetadata(path, e, owners, nil)
+}
+
+func applyMetadata(path string, e Entry, owners bool, observed *reviewStamp) error {
 	var problems []error
 	isLink := e.Mode&unix.S_IFMT == unix.S_IFLNK
 	if owners {
@@ -137,12 +149,14 @@ func metadata(path string, e Entry, owners bool) error {
 	if err := unix.UtimesNanoAt(unix.AT_FDCWD, path, []unix.Timespec{ts, ts}, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		problems = append(problems, attributeError("设置修改时间", err))
 	}
-	info, err := os.Lstat(path)
-	if err != nil {
+	var st unix.Stat_t
+	if err := unix.Lstat(path, &st); err != nil {
 		return errors.Join(append(problems, attributeError("读回属性", err))...)
 	}
-	st := info.Sys().(*syscall.Stat_t)
-	actual := fileState{Mode: st.Mode, UID: st.Uid, GID: st.Gid, Time: info.ModTime().UnixNano()}
+	if observed != nil {
+		*observed = stampRestored(&st)
+	}
+	actual := fileState{Mode: st.Mode, UID: st.Uid, GID: st.Gid, Time: st.Mtim.Nano()}
 	if diff := attributeDifference(e, actual, owners, ""); diff != nil {
 		problems = append(problems, diff)
 	}
@@ -195,8 +209,8 @@ func (s *Store) Restore(ctx context.Context, id, selection, to string, owners bo
 		}
 		return nil
 	}
-	result, err = restoreTreeFrom(ctx, id, entries, selection, dest, dirs, owners, func(target string, e Entry) error {
-		return copyFile(ctx, root, target, e)
+	result, err = restoreTreeFrom(ctx, id, entries, selection, dest, dirs, owners, func(target string, e Entry, stamp *reviewStamp) error {
+		return copyFile(ctx, root, target, e, stamp)
 	}, func() error {
 		if err := s.checkPrimary(v.Primary); err != nil {
 			return err
@@ -220,7 +234,7 @@ func (s *Store) Restore(ctx context.Context, id, selection, to string, owners bo
 	return result, err
 }
 
-func restoreTree(ctx context.Context, id string, entries []Entry, selection, dest string, owners bool, copyEntry func(string, Entry) error) (result RestoreResult, err error) {
+func restoreTree(ctx context.Context, id string, entries []Entry, selection, dest string, owners bool, copyEntry stageCopy) (result RestoreResult, err error) {
 	dirs, err := openRestoreDirs(filepath.Dir(dest), filepath.Dir(dest))
 	if err != nil {
 		return result, err
@@ -229,7 +243,7 @@ func restoreTree(ctx context.Context, id string, entries []Entry, selection, des
 	return restoreTreeFrom(ctx, id, entries, selection, dest, dirs, owners, copyEntry, nil)
 }
 
-func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection, dest string, dirs restoreDirs, owners bool, copyEntry func(string, Entry) error, beforePublish func() error) (result RestoreResult, err error) {
+func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection, dest string, dirs restoreDirs, owners bool, copyEntry stageCopy, beforePublish func() error) (result RestoreResult, err error) {
 	result = RestoreResult{ID: id, Destination: dest, State: "failed"}
 	pending, err := dirs.stage()
 	if err != nil {
@@ -237,11 +251,12 @@ func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection,
 	}
 	defer pending.close()
 	stage := dirFDPath(pending.fd)
-	var written []Entry
+	var written []stagedEntry
 	// A path restore creates its ancestors too. Apply their signed
 	// metadata last, without counting them as explicitly restored items.
 	ancestors := 0
-	for _, e := range entries {
+	for i := range entries {
+		e := entries[i]
 		if err = ctx.Err(); err != nil {
 			return result, err
 		}
@@ -252,6 +267,7 @@ func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection,
 			}
 			ancestors++
 		}
+		item := stagedEntry{entry: &entries[i]}
 		target := filepath.Join(stage, name)
 		if err = os.MkdirAll(filepath.Dir(target), 0700); err != nil {
 			return result, err
@@ -260,7 +276,7 @@ func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection,
 		case unix.S_IFDIR:
 			err = os.Mkdir(target, 0700)
 		case unix.S_IFREG:
-			err = copyEntry(target, e)
+			err = copyEntry(target, e, &item.stamp)
 		case unix.S_IFLNK:
 			link := string(e.Link)
 			if unsafeRestoreLink(link) {
@@ -274,18 +290,38 @@ func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection,
 		if err != nil {
 			return result, err
 		}
-		written = append(written, e)
+		if e.Mode&unix.S_IFMT != unix.S_IFREG {
+			var st unix.Stat_t
+			if unix.Lstat(target, &st) != nil || st.Mode&unix.S_IFMT != e.Mode&unix.S_IFMT {
+				return result, pending.changed()
+			}
+			item.stamp = stampRestored(&st)
+		}
+		written = append(written, item)
 	}
 	if len(written) == ancestors {
 		return result, errors.New("没有可恢复的条目")
+	}
+	if err = pending.checkDirectories(ctx, written); err != nil {
+		return result, err
 	}
 	var attributeWarnings []string
 	for i := len(written) - 1; i >= 0; i-- {
 		if err = ctx.Err(); err != nil {
 			return result, err
 		}
-		e := written[i]
-		if metaErr := metadata(filepath.Join(stage, string(e.Path)), e, owners); metaErr != nil {
+		item := &written[i]
+		e := item.entry
+		if !item.stamp.current(pending.fd, string(e.Path)) {
+			return result, pending.changed()
+		}
+		var after reviewStamp
+		metaErr := applyMetadata(filepath.Join(stage, string(e.Path)), *e, owners, &after)
+		if after.dev != item.stamp.dev || after.ino != item.stamp.ino || after.size != item.stamp.size {
+			return result, pending.changed()
+		}
+		item.stamp = after
+		if metaErr != nil {
 			attributeWarnings = append(attributeWarnings, fmt.Sprintf("%q %s", e.Path, metaErr))
 		}
 	}
@@ -309,7 +345,7 @@ func restoreTreeFrom(ctx context.Context, id string, entries []Entry, selection,
 			return result, err
 		}
 	}
-	if err = pending.publish(ctx, dest); err != nil {
+	if err = pending.publish(ctx, dest, written); err != nil {
 		if errors.Is(err, ErrRestoreSync) {
 			result.Restored = len(written) - ancestors
 		}

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -119,8 +120,8 @@ func TestRestorePublishedSyncFailure(t *testing.T) {
 	dirs := restoreDirs{root: syncTestDir(t, parent, unix.O_PATH), work: syncTestDir(t, work, unix.O_RDONLY), parent: parent, scratch: work}
 	dest := filepath.Join(parent, "out")
 	entry := Entry{Path: []byte("keep"), Mode: unix.S_IFREG | 0640, Size: 4, SHA256: digest([]byte("keep"))}
-	copyEntry := func(path string, e Entry) error {
-		return writeFileContext(t.Context(), strings.NewReader("keep"), path, e)
+	copyEntry := func(path string, e Entry, stamp *reviewStamp) error {
+		return writeFileContext(t.Context(), strings.NewReader("keep"), path, e, stamp)
 	}
 	result, err := restoreTreeFrom(t.Context(), newID(), []Entry{entry}, "", dest, dirs, false, copyEntry, nil)
 	if !errors.Is(err, ErrRestoreSync) || !errors.Is(err, unix.EBADF) || result.State != "failed" || result.Restored != 1 {
@@ -138,5 +139,85 @@ func TestRestorePublishedSyncFailure(t *testing.T) {
 	must(t, err)
 	if len(items) != 0 {
 		t.Fatal("work not empty after collision")
+	}
+}
+
+func TestArchiveStagedContentChanged(t *testing.T) {
+	s, src := setup(t)
+	must(t, os.Mkdir(filepath.Join(src, "目录"), 0700))
+	must(t, os.WriteFile(filepath.Join(src, "目录", "file"), []byte("good"), 0600))
+	v := save(t, s, src)
+	target := Target{Driver: "local", Root: t.TempDir()}
+	probe, err := target.Probe(t.Context(), true, s.Pool)
+	must(t, err)
+	target.ID = probe.ID
+	point := ReplicaPoint{Target: target, Job: v.Job, CopyPoint: v.copyPoint()}
+	_, err = s.Replicate(t.Context(), target, v.ID, nil)
+	must(t, err)
+	must(t, os.Rename(src, src+"-offline"))
+
+	for _, tc := range []string{"progress", "progress-extra", "content", "permissions", "missing", "extra", "nested", "replace"} {
+		t.Run(tc, func(t *testing.T) {
+			d := Destination{Root: t.TempDir(), Work: privateWork(t), Isolated: true}
+			var stage string
+			early := strings.HasPrefix(tc, "progress")
+			change := func() {
+				files, err := os.ReadDir(d.Work)
+				must(t, err)
+				if len(files) != 1 {
+					t.Fatal(files)
+				}
+				stage = filepath.Join(d.Work, files[0].Name())
+				path := filepath.Join(stage, "目录", "file")
+				// Allow ctime to advance even if size and mtime are restored.
+				time.Sleep(10 * time.Millisecond)
+				switch tc {
+				case "content", "progress":
+					info, err := os.Stat(path)
+					must(t, err)
+					must(t, os.WriteFile(path, []byte("edit"), 0600))
+					must(t, os.Chtimes(path, info.ModTime(), info.ModTime()))
+				case "permissions":
+					must(t, os.Chmod(path, 0644))
+				case "missing":
+					must(t, os.Remove(path))
+				case "extra":
+					must(t, os.WriteFile(filepath.Join(stage, "extra"), []byte("extra"), 0600))
+				case "replace":
+					must(t, os.Remove(path))
+					must(t, os.Symlink("keep", path))
+				case "nested", "progress-extra":
+					must(t, os.WriteFile(filepath.Join(stage, "目录", "extra"), []byte("extra"), 0600))
+				}
+			}
+			got, err := s.RestoreReplica(t.Context(), point, d, newID(), nil, func(p CopyProgress) {
+				if early && p.Entries == 2 && stage == "" {
+					change()
+				}
+			}, func() error {
+				if !early {
+					change()
+				}
+				return nil
+			})
+			if stage == "" || got.State != "failed" || got.Restored != 0 || !errors.Is(err, ErrRestoreStageChanged) {
+				t.Fatalf("changed staging accepted: state %q, restored %d, error %v", got.State, got.Restored, err)
+			}
+			items, err := os.ReadDir(d.Root)
+			must(t, err)
+			if len(items) != 0 {
+				t.Fatal("unverified output published")
+			}
+			if _, err := os.Stat(stage); err != nil {
+				t.Fatal("changed staging not retained", err)
+			}
+			retry, err := s.RestoreReplica(t.Context(), point, d, newID(), nil, nil, func() error { return nil })
+			must(t, err)
+			data, err := os.ReadFile(filepath.Join(retry.Destination, "目录", "file"))
+			must(t, err)
+			if retry.State != "succeeded" || string(data) != "good" {
+				t.Fatal("retry did not recover original content")
+			}
+		})
 	}
 }

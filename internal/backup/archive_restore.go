@@ -70,7 +70,7 @@ func (s *Store) RestoreReplica(ctx context.Context, point ReplicaPoint, d Destin
 	}
 	emit(0)
 	dest := filepath.Join(d.Root, "archive-"+run)
-	out.RestoreResult, err = restoreTreeFrom(ctx, v.ID, entries, "", dest, dirs, d.Owners, func(path string, e Entry) error {
+	out.RestoreResult, err = restoreTreeFrom(ctx, v.ID, entries, "", dest, dirs, d.Owners, func(path string, e Entry, stamp *reviewStamp) error {
 		reader.progress = nil
 		// An empty file has no volume dependency. Still create it and
 		// verify its digest against the authenticated entry below.
@@ -83,7 +83,7 @@ func (s *Store) RestoreReplica(ctx context.Context, point ReplicaPoint, d Destin
 		reader.progress = func(p CopyProgress) {
 			emit(out.VerifiedBytes + p.Done - start)
 		}
-		if err := writeFileContext(ctx, io.LimitReader(&reader, e.Size), path, e); err != nil {
+		if err := writeFileContext(ctx, io.LimitReader(&reader, e.Size), path, e, stamp); err != nil {
 			return err
 		}
 		out.VerifiedFiles++

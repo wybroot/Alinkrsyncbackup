@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
 	"golang.org/x/sys/unix"
 )
 
+var ErrRestoreStageChanged = errors.New("恢复暂存内容已变化或无法复核，未发布，请保留现场并核对工作目录后重试")
 var ErrRestoreSync = errors.New("隔离目录已生成，但同步失败，请核对目标目录和存储状态")
 var ErrRestorePublishedChanged = errors.New("隔离目录发布后位置发生变化，请核对原目录和当前目录")
 
@@ -56,6 +58,9 @@ type restoreStage struct {
 	fd        int
 	name      string
 	published bool
+	retain    bool
+	// Root and implicit parents of sampled files have no manifest entry.
+	parents map[string]reviewStamp
 }
 
 func (d restoreDirs) stage() (*restoreStage, error) {
@@ -76,7 +81,7 @@ func (d restoreDirs) stage() (*restoreStage, error) {
 
 func (s *restoreStage) close() {
 	defer unix.Close(s.fd)
-	if s.published {
+	if s.published || s.retain {
 		return
 	}
 	path := filepath.Join(dirFDPath(s.work), s.name)
@@ -85,7 +90,110 @@ func (s *restoreStage) close() {
 	}
 }
 
-func (s *restoreStage) publish(ctx context.Context, dest string) error {
+type stageCopy func(string, Entry, *reviewStamp) error
+
+type stagedEntry struct {
+	entry *Entry
+	stamp reviewStamp
+}
+
+func (s *restoreStage) changed() error {
+	s.retain = true
+	return ErrRestoreStageChanged
+}
+
+// Children change their parent's timestamps as we populate the tree.
+// Count them before setting restrictive permissions. Individual identity
+// checks account for every expected name, so an extra name cannot fit.
+func (s *restoreStage) checkDirectories(ctx context.Context, written []stagedEntry) error {
+	type dir struct {
+		children int
+		item     *stagedEntry
+	}
+	dirs := map[string]*dir{".": {}}
+	for i := range written {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		item := &written[i]
+		name := string(item.entry.Path)
+		if item.entry.Mode&unix.S_IFMT == unix.S_IFDIR {
+			dirs[name] = &dir{item: item}
+		}
+		for parent := filepath.Dir(name); ; parent = filepath.Dir(parent) {
+			if d := dirs[parent]; d != nil {
+				d.children++
+				break
+			}
+			dirs[parent] = &dir{children: 1}
+		}
+	}
+	s.parents = make(map[string]reviewStamp)
+	for name, d := range dirs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		stamp, err := s.checkDirectory(ctx, name, d.children)
+		if err != nil {
+			return err
+		}
+		if d.item == nil {
+			s.parents[name] = stamp
+		} else if prev := d.item.stamp; prev.dev != stamp.dev || prev.ino != stamp.ino {
+			return s.changed()
+		} else {
+			d.item.stamp = stamp
+		}
+	}
+	return nil
+}
+
+func (s *restoreStage) checkDirectory(ctx context.Context, name string, count int) (reviewStamp, error) {
+	fd, err := directory(s.fd, name)
+	if err != nil {
+		return reviewStamp{}, s.changed()
+	}
+	dir := os.NewFile(uintptr(fd), "stage")
+	defer dir.Close()
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil {
+		return reviewStamp{}, s.changed()
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return reviewStamp{}, err
+		}
+		names, err := dir.Readdirnames(256)
+		count -= len(names)
+		if err == io.EOF && count == 0 {
+			return stampRestored(&st), nil
+		}
+		if err != nil || count < 0 {
+			return reviewStamp{}, s.changed()
+		}
+	}
+}
+
+func (s *restoreStage) publish(ctx context.Context, dest string, written []stagedEntry) error {
+	if !archiveRootCurrent(s.fd, filepath.Join(dirFDPath(s.work), s.name)) {
+		return ErrArchiveDestination
+	}
+	for _, item := range written {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !item.stamp.current(s.fd, string(item.entry.Path)) {
+			return s.changed()
+		}
+	}
+	for name, stamp := range s.parents {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !stamp.current(s.fd, name) {
+			return s.changed()
+		}
+	}
 	if !s.current() || !archiveRootCurrent(s.fd, filepath.Join(dirFDPath(s.work), s.name)) {
 		return ErrArchiveDestination
 	}
