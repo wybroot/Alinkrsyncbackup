@@ -44,6 +44,7 @@ func decodeLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) b
 
 type action struct {
 	Path, Before           string
+	PreviousReview         *string
 	Issues                 []int
 	Limit                  int
 	Base, Filter           string
@@ -390,7 +391,7 @@ func (c *Console) api(w http.ResponseWriter, r *http.Request) {
 				out, e = c.enqueueArchive(s, id, in.Token)
 				after = func() { delete(c.archivePreviews, s.CSRF) }
 			case "POST /api/v1/archive-restores/{id}/reviews":
-				out, e = c.startReview(s, id)
+				out, e = c.startReview(s, id, in.PreviousReview)
 			case "POST /api/v1/restore-reviews/{id}/directories/apply":
 				out, e = c.applyDirectoryReviews(s, id, in.Token)
 				after = func() { delete(c.dirPreviews, s.CSRF); c.notify() }

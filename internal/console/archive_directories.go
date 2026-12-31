@@ -188,7 +188,7 @@ func (c *Console) applyDirectoryReviews(s session, key, secret string) ([]record
 		if !maps.Equal(row, latest[i]) {
 			return nil, problem("目录复查记录已变化，请刷新并重新预览")
 		}
-		item, err := c.startReview(s, row["id"])
+		item, err := c.startReview(s, row["id"], nil)
 		if err != nil {
 			return nil, err
 		}

@@ -34,13 +34,30 @@ func TestArchiveReview(t *testing.T) {
 	must(t, err)
 	other.call(t, "POST", start, "{}", 403)
 	const base = "restore-reviews/"
-	key := a.post(t, start, "{}")
+	const first = `{"PreviousReview":""}`
+	key := a.post(t, start, first)
 	checkBusyReplica(t, a, replicaID)
 	other.call(t, "GET", base+key, "", 403)
 	other.call(t, "POST", base+key+"/cancel", "{}", 403)
 	a.call(t, "POST", start, "{}", 403)
 	a.call(t, "POST", base+key+"/cancel", "{}", 200)
 	checkAuditCount(t, c, "boss", key, origin, "canceled", 1)
+	// A stale page cannot start a second review even after the first ends.
+	a.call(t, "POST", start, first, 403)
+	next := `{"PreviousReview":"` + key + `"}`
+	other.call(t, "POST", start, next, 403)
+	second := a.post(t, start, next)
+	ran, err := c.reviewOne(t.Context())
+	must(t, err)
+	if !ran {
+		t.Fatal("missing second review")
+	}
+	a.call(t, "POST", start, next, 403)
+	var refreshed archiveReportData
+	must(t, json.Unmarshal([]byte(a.call(t, "GET", "archive-restores/"+id, "", 200)), &refreshed))
+	if len(refreshed.Reviews) != 2 || refreshed.Reviews[0]["id"] != second || refreshed.Reviews[0]["state"] != "succeeded" {
+		t.Fatal("unexpected review history")
+	}
 	review := func(want string) reviewReport {
 		t.Helper()
 		key := a.post(t, start, "{}")

@@ -1612,21 +1612,37 @@ test("archive polling recovers from transient reads and stops on completion",asy
 
 test("archive retries only the status read after a review submission",async()=>{
  const run=archivePollUI();
- run('globalThis.confirm=()=>true;failure=new TypeError("connection lost")');
- await assert.rejects(run('archiveCommand("archive-review-start","a")'),/connection lost/);
+ run('globalThis.confirm=()=>true;archiveView.report={Run:{id:"a"},CanReview:true};failure=new TypeError("connection lost")');
+ await run('archiveCommand("archive-review-start","a")');
  assert.equal(run("poll"),null);
  assert.equal(run('requests.join()'),"POST archive-restores/a/reviews");
- await run(`requests=[];
+ assert.match(run('$("#detail").innerHTML'),/未能确认.*archive-report.*data-id="a"/);
+ assert.doesNotMatch(run('$("#detail").innerHTML'),/archive-review-start/);
+ await run(`requests=[];archiveView.report={Run:{id:"a"},CanReview:true,Reviews:[{id:"latest"},{id:"older"}]};
+  let sent;
   const read=api;
-  api=async(path,method="GET")=>{
+  api=async(path,method="GET",body)=>{
    if(method==="GET")return read(path,method);
+   sent=body;
    requests.push(method+" "+path);return {id:"r"};
   };
   archiveCommand("archive-review-start","a")`);
+ assert.equal(run("sent.PreviousReview"),"latest");
  assert.match(run('$("#detail").innerHTML'),/复查已入队/);
  await run('failure=null;state="succeeded";tick()');
  assert.equal(run("poll"),null);
  assert.equal(run('requests.join("|")'),"POST archive-restores/a/reviews|GET restore-reviews/r|GET restore-reviews/r");
+});
+
+test("archive review submissions require the displayed restore and preserve explicit rejections",async()=>{
+ const run=archivePollUI();
+ run('globalThis.confirm=()=>true;archiveView.report={Run:{id:"a"},CanReview:true}');
+ await assert.rejects(run('archiveCommand("archive-review-start","b")'),/刷新/);
+ assert.equal(run("requests.length"),0);
+ run('let submitted;api=async(path,method,body)=>{submitted=body;throw Object.assign(Error("记录已变化"),{status:403})}');
+ await assert.rejects(run('archiveCommand("archive-review-start","a")'),/记录已变化/);
+ assert.equal(run("submitted.PreviousReview"),"");
+ assert.equal(run("poll"),null);
 });
 
 test("archive history follows an active review on a completed restore without losing its filter",async()=>{

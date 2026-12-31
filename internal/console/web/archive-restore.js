@@ -154,7 +154,10 @@ async function archiveCommand(op,id="",automatic=false){
  const retrySelect=opening?null:$("#archiveRetryDest");
  if(op==="archive-retry"||op==="archive-alt-restore")v.retryDest=retrySelect?.value;
  if(op==="archive-apply"&&(!v.plan||!confirm("确认从 "+v.plan.Pool+(v.plan.Scope?" 恢复选中的 "+v.plan.Scope.Paths.length+" 个路径到 ":" 恢复整个版本到 ")+v.plan.Destination+" 的新目录？")))return;
- if(op==="archive-review-start"&&!confirm("确认按原范围复查隔离目录？系统会重新读取已恢复文件并核对签名清单。"))return;
+ if(op==="archive-review-start"){
+  if(!v.report?.CanReview||v.report.Run.id!==id)throw Error("请刷新恢复详情后确认复查目录");
+  if(!confirm("确认按原范围复查隔离目录？系统会重新读取已恢复文件并核对签名清单。"))return;
+ }
  if(op==="archive-review-cancel"&&!confirm("确认取消本次复查？"))return;
  if(op==="archive-stop"&&!confirm("停止本次恢复？系统将放弃尚未发布的文件。重试会按原范围从头恢复。"))return;
  if(op==="archive-cancel"&&!confirm("取消仍在排队的副本恢复？"))return;
@@ -207,6 +210,16 @@ async function archiveCommand(op,id="",automatic=false){
  // Only a failed status GET may be repeated. Never replay a submission or preview.
  let statusFailed=false;
  const readStatus=path=>api(path).catch(err=>{statusFailed=true;throw err});
+ // A lost response can follow a committed enqueue. Retire the old action
+ // and let the operator check the record without submitting it again.
+ const submit=async(path,body)=>{
+  v.writing=true;
+  try{return await api(path,"POST",body)}
+  catch(err){
+   if(err.status>=400&&err.status<500&&err.status!==408)throw err;
+   return null;
+  }finally{v.writing=false}
+ };
  if(!automatic)$("#dialogError").textContent="";
  let html,watch=false,reportStart=false;
  try{
@@ -382,12 +395,19 @@ async function archiveCommand(op,id="",automatic=false){
   html=repairFileHTML(result,pages);
  }else if(op==="archive-review-start"||op==="archive-review-cancel"){
   const start=op==="archive-review-start";
-  let result;
-  v.writing=true;
-  try{
-   result=await api(start?"archive-restores/"+encodeURIComponent(id)+"/reviews":"restore-reviews/"+encodeURIComponent(id)+"/cancel","POST",{});
-  }finally{v.writing=false}
+  const result=start?
+   await submit("archive-restores/"+encodeURIComponent(id)+"/reviews",{PreviousReview:v.report.Reviews?.[0]?.id??""}):
+   await submit("restore-reviews/"+encodeURIComponent(id)+"/cancel",{});
   if(!valid())return;
+  if(start)v.report=null;
+  if(start&&!result?.id){
+   $("#detail").innerHTML='<p class="alert">未能确认复查是否入队。请先核对该目录最近的复查记录，避免重复提交。</p>'+button("archive-report","核对恢复详情",id);
+   return;
+  }
+  if(!start&&!result){
+   $("#detail").innerHTML='<p class="alert">未能确认是否已取消复查。</p>'+button("archive-review-show","核对复查报告",id);
+   return;
+  }
   $("#detail").innerHTML="<p>"+(start?"目录复查已入队":"已请求取消复查")+"</p>"+button("archive-review-show","查看复查报告",start?result.id:id);
   return archiveCommand("archive-review-show",start?result.id:id);
  }else if(["archive-review-show","archive-review-pending","archive-review-filter","archive-review-search","archive-review-reset","archive-review-next","archive-review-prev"].includes(op)){

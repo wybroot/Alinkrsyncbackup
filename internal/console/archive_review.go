@@ -47,7 +47,7 @@ func (c *Console) reviewSource(s session, id string) (archivePreview, error) {
 	return p, nil
 }
 
-func (c *Console) startReview(s session, id string) (record, error) {
+func (c *Console) startReview(s session, id string, previous *string) (record, error) {
 	p, err := c.reviewSource(s, id)
 	if err != nil {
 		return nil, err
@@ -58,6 +58,21 @@ func (c *Console) startReview(s session, id string) (record, error) {
 	}
 	if len(rows) > 0 {
 		return nil, problem("该恢复目录已有复查任务")
+	}
+	// The detail view and this transaction must agree on the latest review,
+	// even if it already finished. An empty ID means the view showed none.
+	if previous != nil {
+		latest, err := c.db.Query("SELECT id FROM restore_reviews WHERE run=? ORDER BY rowid DESC LIMIT 1", id)
+		if err != nil {
+			return nil, err
+		}
+		var last string
+		if len(latest) > 0 {
+			last = latest[0][0]
+		}
+		if last != *previous {
+			return nil, problem("目录复查记录已变化，请刷新恢复详情后核对")
+		}
 	}
 	key := token()
 	if err = c.db.Exec(`INSERT INTO restore_reviews(id,run,revision,state,created,phase) VALUES(?,?,?,'queued',unixepoch(),'等待副本队列及维护窗口')`, key, id, s.archiveRevision()); err != nil {
